@@ -5,10 +5,17 @@ import {
   Bell,
   CheckCheck,
   CheckCircle2,
+  Clapperboard,
+  Eraser,
+  Film,
+  Headphones,
+  Image as ImageIcon,
   Info,
   Loader2,
+  MessageSquare,
   Music2,
   Pause,
+  Pin,
   Play,
   SkipBack,
   SkipForward,
@@ -22,7 +29,9 @@ import {
   type OverlayStateSnapshot,
 } from '../../services/overlaySyncBridge';
 import { desktopOverlayApi } from '../../services/desktopOverlayApi';
+import { resolveApiUrl } from '../../services/apiBase';
 import { translations } from '../../i18n/translations';
+import type { NotificationItem } from '../../types';
 import { NotificationMusicVolumeRow } from '../music/player/NotificationMusicVolumeRow';
 
 function formatClock(sec: number | null | undefined): string {
@@ -32,6 +41,71 @@ function formatClock(sec: number | null | undefined): string {
   const rem = total % 60;
   return `${mins}:${rem.toString().padStart(2, '0')}`;
 }
+
+function buildOverlayProxyUrl(rawUrl?: string | null): string | null {
+  const cleaned = typeof rawUrl === 'string' ? rawUrl.trim() : '';
+  if (!cleaned) return null;
+  if (cleaned.startsWith('/api/proxy-image')) return resolveApiUrl(cleaned);
+  if (!/^https?:\/\//i.test(cleaned)) return null;
+  return resolveApiUrl('/api/proxy-image?url=' + encodeURIComponent(cleaned));
+}
+
+function getOverlayKindBadge(
+  kind: string | undefined,
+  t: Record<string, string>,
+  isEn: boolean,
+): { label: string; classes: string; icon: React.ReactNode } | null {
+  switch (kind) {
+    case 'video':
+      return { label: t.kindVideo || (isEn ? 'Video' : 'Vídeo'), classes: 'bg-rose-500/20 border-rose-400/35 text-rose-300', icon: <Film size={9} aria-hidden="true" /> };
+    case 'short':
+      return { label: t.kindShort || 'Short', classes: 'bg-rose-500/20 border-rose-400/35 text-rose-300', icon: <Clapperboard size={9} aria-hidden="true" /> };
+    case 'album':
+      return { label: t.kindAlbum || (isEn ? 'Album' : 'Álbum'), classes: 'bg-brand-500/20 border-brand-400/35 text-brand-300', icon: <ImageIcon size={9} aria-hidden="true" /> };
+    case 'photo':
+      return { label: t.kindPhoto || (isEn ? 'Photo' : 'Foto'), classes: 'bg-sky-500/20 border-sky-400/35 text-sky-300', icon: <ImageIcon size={9} aria-hidden="true" /> };
+    case 'gif':
+      return { label: t.kindGif || 'GIF', classes: 'bg-fuchsia-500/20 border-fuchsia-400/35 text-fuchsia-300', icon: <Film size={9} aria-hidden="true" /> };
+    case 'pin':
+      return { label: t.kindPin || 'Pin', classes: 'bg-rose-500/20 border-rose-400/35 text-rose-300', icon: <Pin size={9} aria-hidden="true" /> };
+    case 'forum_thread':
+      return { label: t.kindForumThread || (isEn ? 'Forum' : 'Fórum'), classes: 'bg-amber-500/20 border-amber-400/35 text-amber-300', icon: <MessageSquare size={9} aria-hidden="true" /> };
+    case 'forum_post':
+      return { label: t.kindForumPost || (isEn ? 'Reply' : 'Resposta'), classes: 'bg-amber-500/20 border-amber-400/35 text-amber-300', icon: <MessageSquare size={9} aria-hidden="true" /> };
+    case 'music_release':
+      return { label: t.kindMusicRelease || (isEn ? 'Music' : 'Música'), classes: 'bg-emerald-500/20 border-emerald-400/35 text-emerald-300', icon: <Music2 size={9} aria-hidden="true" /> };
+    case 'podcast_episode':
+      return { label: t.kindPodcastEpisode || 'Podcast', classes: 'bg-violet-500/20 border-violet-400/35 text-violet-300', icon: <Headphones size={9} aria-hidden="true" /> };
+    default:
+      return null;
+  }
+}
+
+const OverlaySafeImg: React.FC<{
+  rawUrl?: string | null;
+  alt: string;
+  className: string;
+  fallback?: React.ReactNode;
+}> = ({ rawUrl, alt, className, fallback = null }) => {
+  const [failed, setFailed] = useState(false);
+  const src = buildOverlayProxyUrl(rawUrl);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [rawUrl]);
+
+  if (!src || failed) return <>{fallback}</>;
+
+  return (
+    <img
+      src={src}
+      alt={alt}
+      referrerPolicy="no-referrer"
+      onError={() => setFailed(true)}
+      className={className}
+    />
+  );
+};
 
 const EMPTY_SNAPSHOT: OverlayStateSnapshot = {
   language: 'pt-BR',
@@ -72,7 +146,7 @@ export const OverlayNotificationsShell: React.FC = () => {
   const pendingSeekTimerRef = useRef<number | null>(null);
   const lastTrackKeyRef = useRef<string>('');
 
-  const sendCommand = useCallback((cmd: OverlayCommandMessage) => {
+  const sendCommand = useCallback((cmd: OverlayCommandMessage | { type: string; id?: string; isRead?: boolean }) => {
     try {
       channelRef.current?.postMessage(cmd);
     } catch {
@@ -171,7 +245,6 @@ export const OverlayNotificationsShell: React.FC = () => {
     };
 
     const onOverlayClose = () => {
-      // Keep panel mounted & opaque; native Win32 SW_HIDE hides the window cleanly without risking a blank #0b101d panel on reopen.
       setPanelVisible(true);
     };
 
@@ -183,10 +256,6 @@ export const OverlayNotificationsShell: React.FC = () => {
     };
 
     const onWindowBlur = () => {
-      // Evaluate window.pywebview dynamically (it may be injected after initial mount).
-      // Under Windows WS_EX_NOACTIVATE, document.hasFocus() is routinely false while interacting
-      // with the overlay over a borderless game; native _watch_active_game handles outside-click,
-      // Escape, game-exit, and Alt+Tab dismissal reliably without false self-dismissals.
       if (Boolean((window as unknown as { pywebview?: unknown }).pywebview)) return;
       if (Date.now() - openedAtRef.current < 320) return;
       if (blurTimerRef.current !== null) window.clearTimeout(blurTimerRef.current);
@@ -221,16 +290,17 @@ export const OverlayNotificationsShell: React.FC = () => {
   }, [requestClose, sendCommand]);
 
   const isEn = snapshot.language === 'en-US';
-  const t = translations[snapshot.language]?.notifications || translations['en-US'].notifications;
-  const clearAllLabel = (t as Record<string, string>).clearAll || (isEn ? 'Clear all' : 'Limpar tudo');
-  const dismissLabel = (t as Record<string, string>).dismiss || (isEn ? 'Dismiss' : 'Dispensar');
+  const t = (translations[snapshot.language]?.notifications || translations['en-US'].notifications) as Record<string, string>;
+  const clearAllLabel = t.clearAll || (isEn ? 'Clear all' : 'Limpar tudo');
+  const clearReadLabel = t.clearRead || (isEn ? 'Clear read' : 'Limpar lidas');
+  const dismissLabel = t.dismiss || (isEn ? 'Dismiss' : 'Dispensar');
   const hasUnreadNotifications = snapshot.notifications.some((n) => !n.isRead);
+  const hasReadNotifications = snapshot.notifications.some((n) => n.isRead);
   const music = snapshot.music;
   const showMusicCard = Boolean(music.hasTrack && !snapshot.safeModeLocked);
   const safeDuration = music.durationSec && music.durationSec > 0 ? music.durationSec : 0;
   const trackKey = `${music.title}||${music.artist}||${safeDuration}`;
 
-  // Clear any pending optimistic seek once the host confirms a position near target or track changes
   useEffect(() => {
     if (lastTrackKeyRef.current !== trackKey) {
       lastTrackKeyRef.current = trackKey;
@@ -307,7 +377,6 @@ export const OverlayNotificationsShell: React.FC = () => {
     [clientXToSec, commitSeek],
   );
 
-  // Safety fallback: never leave draggingSec stuck if pointer capture is lost or unavailable
   useEffect(() => {
     if (draggingSec === null) return;
     const onGlobalUp = (e: PointerEvent) => finishScrub(true, e.clientX);
@@ -332,6 +401,119 @@ export const OverlayNotificationsShell: React.FC = () => {
     safeDuration > 0 ? Math.min(100, Math.max(0, (shownTimeSec / safeDuration) * 100)) : 0;
   const remainingSec = safeDuration > 0 ? Math.max(0, safeDuration - shownTimeSec) : null;
 
+  const renderNotificationCard = (notif: NotificationItem) => {
+    const kindMeta = getOverlayKindBadge(notif.contentKind, t, isEn);
+    const isRich =
+      notif.category === 'creator' ||
+      Boolean(notif.creatorName || notif.creatorAvatarUrl || notif.thumbnailUrl || notif.contentKind);
+    const creatorLabel = notif.creatorName || notif.title;
+    const initials = (creatorLabel || 'C').trim().charAt(0).toUpperCase();
+    const hasDigest = Array.isArray(notif.groupedItems) && notif.groupedItems.length > 1;
+    const headline = hasDigest
+      ? notif.message || notif.title
+      : notif.creatorName && notif.itemTitle
+        ? notif.itemTitle
+        : notif.title;
+
+    return (
+      <div
+        key={notif.id}
+        onClick={() => {
+          if (!notif.isRead) {
+            sendCommand({ type: 'mark-read', id: notif.id, isRead: true });
+          }
+        }}
+        className={`p-3 rounded-xl border transition-all ${
+          notif.isRead
+            ? 'bg-[#121a2d] border-white/10 text-slate-300'
+            : 'bg-[#16213a] border-brand-400/40 text-slate-100 shadow-sm cursor-pointer'
+        }`}
+      >
+        <div className="flex items-start gap-2.5">
+          {isRich ? (
+            <div className="shrink-0 mt-0.5">
+              <OverlaySafeImg
+                rawUrl={notif.creatorAvatarUrl}
+                alt={creatorLabel}
+                className="w-8 h-8 rounded-full object-cover ring-1 ring-white/15 bg-slate-800"
+                fallback={
+                  <span className="w-8 h-8 rounded-full bg-gradient-to-br from-brand-500 to-indigo-600 text-white text-xs font-bold inline-flex items-center justify-center ring-1 ring-white/15">
+                    {initials}
+                  </span>
+                }
+              />
+            </div>
+          ) : (
+            <div className="mt-0.5 shrink-0">
+              {notif.type === 'success' && <CheckCircle2 size={16} className="text-emerald-400" />}
+              {notif.type === 'warning' && <AlertTriangle size={16} className="text-amber-400" />}
+              {notif.type === 'error' && <AlertCircle size={16} className="text-rose-400" />}
+              {notif.type === 'info' && <Info size={16} className="text-brand-400" />}
+            </div>
+          )}
+
+          <div className="flex-1 min-w-0">
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0 flex-1">
+                {isRich && (
+                  <div className="flex items-center gap-1.5 flex-wrap mb-0.5">
+                    <span className="text-[10.5px] font-semibold text-slate-300 truncate max-w-[120px]">
+                      {creatorLabel}
+                    </span>
+                    {kindMeta && (
+                      <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[9px] font-semibold leading-tight shrink-0 ${kindMeta.classes}`}>
+                        {kindMeta.icon}
+                        <span>{kindMeta.label}</span>
+                      </span>
+                    )}
+                  </div>
+                )}
+                <h4 className={`text-xs font-semibold text-white leading-snug ${isRich ? 'line-clamp-2' : 'truncate'}`}>
+                  {headline}
+                </h4>
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                <span className="text-[10px] font-mono leading-tight tabular-nums text-slate-400">{notif.timestamp}</span>
+                {!notif.isRead && (
+                  <span className="w-1.5 h-1.5 rounded-full bg-brand-400 shrink-0" aria-hidden="true" />
+                )}
+                <button
+                  type="button"
+                  data-overlay-dismiss-notification={notif.id}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    sendCommand({ type: 'dismiss-notification', id: notif.id });
+                  }}
+                  className="w-7 h-7 -mr-1 rounded-lg border border-transparent inline-flex items-center justify-center text-slate-400 hover:text-rose-300 hover:bg-rose-500/15 hover:border-rose-500/30 transition-colors cursor-pointer shrink-0"
+                  aria-label={dismissLabel}
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            </div>
+            {(!isRich || (!notif.itemTitle && !hasDigest)) && notif.message && (
+              <p className="text-[11px] text-slate-200 mt-1 leading-relaxed line-clamp-2">{notif.message}</p>
+            )}
+            {isRich && notif.thumbnailUrl && (
+              <div className="mt-2 relative w-[96px] h-[54px] rounded-lg overflow-hidden bg-slate-900 border border-white/10">
+                <OverlaySafeImg
+                  rawUrl={notif.thumbnailUrl}
+                  alt={headline}
+                  className="w-full h-full object-cover"
+                />
+                {(notif.qualityBadge || (notif.itemCount && notif.itemCount > 1)) && (
+                  <span className="pointer-events-none absolute bottom-0.5 right-0.5 px-1 py-0.5 rounded bg-black/80 text-[8.5px] font-bold font-mono leading-none text-white tabular-nums">
+                    {notif.qualityBadge || `+${(notif.itemCount || 1) - 1}`}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  };
+
   return (
     <div
       data-overlay-notifications-shell="true"
@@ -354,7 +536,7 @@ export const OverlayNotificationsShell: React.FC = () => {
               OVERLAY
             </span>
           </div>
-          <div className="flex items-center gap-1 shrink-0">
+          <div className="flex items-center gap-0.5 shrink-0">
             <button
               type="button"
               onClick={() => sendCommand({ type: 'mark-all-read' })}
@@ -363,6 +545,16 @@ export const OverlayNotificationsShell: React.FC = () => {
               aria-label={t.markAllRead}
             >
               <CheckCheck size={16} />
+            </button>
+            <button
+              type="button"
+              onClick={() => sendCommand({ type: 'clear-read-notifications' })}
+              disabled={!hasReadNotifications}
+              data-overlay-clear-read="true"
+              className="w-9 h-9 rounded-lg border border-transparent text-slate-300 hover:text-white hover:bg-white/10 inline-flex items-center justify-center transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-slate-300"
+              aria-label={clearReadLabel}
+            >
+              <Eraser size={15} />
             </button>
             <button
               type="button"
@@ -433,7 +625,7 @@ export const OverlayNotificationsShell: React.FC = () => {
                 </div>
               </div>
 
-              {/* Scrubber (Pointer-Capture + Optimistic Seek Lock — never freezes or snaps back) */}
+              {/* Scrubber */}
               <div className="mt-3">
                 <div
                   ref={scrubberTrackRef}
@@ -452,7 +644,7 @@ export const OverlayNotificationsShell: React.FC = () => {
                     try {
                       e.currentTarget.setPointerCapture(e.pointerId);
                     } catch {
-                      // Fallback if pointer capture is unavailable
+                      // Fallback
                     }
                     const sec = clientXToSec(e.clientX);
                     draggingSecRef.current = sec;
@@ -598,43 +790,7 @@ export const OverlayNotificationsShell: React.FC = () => {
               </div>
             )
           ) : (
-            snapshot.notifications.map((notif) => (
-              <div
-                key={notif.id}
-                className={`p-3 rounded-xl border transition-all ${
-                  notif.isRead
-                    ? 'bg-[#121a2d] border-white/10 text-slate-300'
-                    : 'bg-[#16213a] border-brand-400/40 text-slate-100 shadow-sm'
-                }`}
-              >
-                <div className="flex items-start gap-2.5">
-                  <div className="mt-0.5 shrink-0">
-                    {notif.type === 'success' && <CheckCircle2 size={16} className="text-emerald-400" />}
-                    {notif.type === 'warning' && <AlertTriangle size={16} className="text-amber-400" />}
-                    {notif.type === 'error' && <AlertCircle size={16} className="text-rose-400" />}
-                    {notif.type === 'info' && <Info size={16} className="text-brand-400" />}
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center justify-between gap-2">
-                      <h4 className="text-xs font-semibold text-white truncate">{notif.title}</h4>
-                      <div className="flex items-center gap-1 shrink-0">
-                        <span className="text-[10px] font-mono leading-tight tabular-nums text-slate-400">{notif.timestamp}</span>
-                        <button
-                          type="button"
-                          data-overlay-dismiss-notification={notif.id}
-                          onClick={() => sendCommand({ type: 'dismiss-notification', id: notif.id })}
-                          className="w-7 h-7 -mr-1 rounded-lg border border-transparent inline-flex items-center justify-center text-slate-400 hover:text-rose-300 hover:bg-rose-500/15 hover:border-rose-500/30 transition-colors cursor-pointer shrink-0"
-                          aria-label={dismissLabel}
-                        >
-                          <X size={13} />
-                        </button>
-                      </div>
-                    </div>
-                    <p className="text-[11px] text-slate-200 mt-1 leading-relaxed">{notif.message}</p>
-                  </div>
-                </div>
-              </div>
-            ))
+            snapshot.notifications.map(renderNotificationCard)
           )}
         </div>
 

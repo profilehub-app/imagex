@@ -42,6 +42,8 @@ const sandbox = {
   AbortController,
   Headers,
   Response,
+  setTimeout,
+  clearTimeout,
   resolveApiUrl: (u) => u,
   videoRequestCredentials: () => 'same-origin',
   fetch: async (url, init) => {
@@ -243,17 +245,110 @@ async function main() {
   assert.equal(helpers.mapOfflineRemuxProgress(100, 100, true), 100);
   assert.equal(helpers.mapOfflineRemuxProgress(0, 65, false), 65);
 
-  // 11. Contract check: videoOfflineDb.ts never mutates video.streamUrl and uses task.effectiveStreamUrl + progress polling
+  // 11. Contract check: videoOfflineDb.ts keeps video.streamUrl immutable, uses ArrayBuffer IDB (INV-006),
+  //     2-phase /prepare, cross-origin guard, and persists effectiveStreamUrl + quality
   assert.ok(
     !sourceCode.includes('video.streamUrl = ') &&
       sourceCode.includes('task.effectiveStreamUrl = ') &&
       sourceCode.includes('fallbackAttemptedThisRun') &&
       sourceCode.includes('readResponseErrorDetail(response)') &&
-      sourceCode.includes('/api/profile-hub/timeline/offline-mp4/progress'),
-    'videoOfflineDb.ts must keep video.streamUrl immutable, track fallback per run, and poll remux progress',
+      sourceCode.includes('/api/profile-hub/timeline/offline-mp4/prepare') &&
+      sourceCode.includes('/api/profile-hub/timeline/offline-mp4/progress') &&
+      sourceCode.includes('thumbnailBlob.arrayBuffer()') &&
+      sourceCode.includes('videoBlob.arrayBuffer()') &&
+      sourceCode.includes('blobFromStoredEntry(') &&
+      sourceCode.includes('isSafeOfflineFetchUrl(resolvedSource)') &&
+      sourceCode.includes('effectiveStreamUrl: task.effectiveStreamUrl') &&
+      sourceCode.includes('quality: task.quality'),
+    'videoOfflineDb.ts must enforce INV-006 ArrayBuffer IDB, 2-phase prepare, cross-origin guard, and resume metadata',
   );
 
-  console.log('PASS: test_video_offline_hls_fallback_unit.cjs (11 runtime & contract checks)');
+  // 12. Quality param mapping (1080p default, 2K/4K supported) & cross-origin fetch guard
+  assert.deepEqual(Object.assign({}, helpers.offlineQualityToRequestParams(undefined)), { quality_mode: 'cap', preferred_height: 1080 });
+  assert.deepEqual(Object.assign({}, helpers.offlineQualityToRequestParams('auto')), { quality_mode: 'cap', preferred_height: 1080 });
+  assert.deepEqual(Object.assign({}, helpers.offlineQualityToRequestParams('best')), { quality_mode: 'best', preferred_height: null });
+  assert.deepEqual(Object.assign({}, helpers.offlineQualityToRequestParams('2160')), { quality_mode: 'cap', preferred_height: 2160 });
+  assert.deepEqual(Object.assign({}, helpers.offlineQualityToRequestParams('1440')), { quality_mode: 'cap', preferred_height: 1440 });
+  assert.deepEqual(Object.assign({}, helpers.offlineQualityToRequestParams('720')), { quality_mode: 'cap', preferred_height: 720 });
+  assert.equal(helpers.isSafeOfflineFetchUrl('/api/proxy-video-stream?url=x'), true);
+  assert.equal(helpers.isSafeOfflineFetchUrl('blob:http://localhost/abc'), true);
+  assert.equal(helpers.isSafeOfflineFetchUrl('https://www.eporner.com/video-xyz/clip/'), false);
+
+  // 13. resolveOfflineFallbackSource forwards preferred_height/quality_mode and throws on 410/403
+  {
+    fetchCalls.length = 0;
+    mockFetchImpl = async (_url, init) => {
+      const body = JSON.parse(init.body);
+      assert.equal(body.preferred_height, 720);
+      assert.equal(body.quality_mode, 'cap');
+      return new Response(JSON.stringify({ detail: 'source_unavailable' }), {
+        status: 410,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    };
+    const video = { id: 'del-1', title: 'Deleted', filename: 'd.mp4', folder: 'F', sourceUrl: BASE_PAGE };
+    await assert.rejects(
+      () => helpers.resolveOfflineFallbackSource(video, BASE_PAGE, new AbortController().signal, undefined, '720'),
+      /resolve_offline_http_410:source_unavailable/,
+    );
+  }
+
+  // 14. formatOfflineVideoError covers 410 source_unavailable and iOS IDB transaction abort
+  assert.match(
+    helpers.formatOfflineVideoError(new Error('resolve_offline_http_410:source_unavailable'), false),
+    /não está mais disponível/i,
+  );
+  assert.match(
+    helpers.formatOfflineVideoError(new Error('video_transaction_aborted'), false),
+    /armazenamento offline/i,
+  );
+
+  // 15. 2-phase prepare -> progress poll -> GET /offline-mp4 (zero 60s header timeout)
+  {
+    fetchCalls.length = 0;
+    let pollStep = 0;
+    mockFetchImpl = async (url) => {
+      if (url.includes('/offline-mp4/prepare')) {
+        return new Response(JSON.stringify({ status: 'running', percent: 1 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/offline-mp4/progress')) {
+        pollStep += 1;
+        return new Response(
+          JSON.stringify({ status: pollStep >= 1 ? 'ready' : 'running', percent: 100 }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('mp4-bytes', { status: 200, headers: { 'Content-Type': 'video/mp4' } });
+    };
+    const fakeTask = { lastPercent: 0, onProgress: () => {} };
+    const prevPush = sandbox.pushVideoTaskActivity;
+    sandbox.pushVideoTaskActivity = () => {};
+    try {
+      const targetUrl =
+        '/api/profile-hub/timeline/offline-mp4?url=' +
+        encodeURIComponent(BASE_HLS) +
+        '&referer=' +
+        encodeURIComponent(BASE_PAGE) +
+        '&preferred_height=720&quality_mode=cap';
+      const out = await sandbox.fetchWithOfflineRemuxProgress(
+        targetUrl,
+        { signal: new AbortController().signal },
+        fakeTask,
+        false,
+      );
+      assert.equal(out.response.status, 200);
+      assert.equal(out.sawServerRemux, true);
+      assert.ok(fetchCalls.some((c) => c.url.includes('/offline-mp4/prepare')));
+      assert.ok(fetchCalls.some((c) => c.url.includes('/offline-mp4/progress')));
+    } finally {
+      sandbox.pushVideoTaskActivity = prevPush;
+    }
+  }
+
+  console.log('PASS: test_video_offline_hls_fallback_unit.cjs (15 runtime & contract checks)');
 }
 
 main().catch((err) => {

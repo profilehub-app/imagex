@@ -67,6 +67,8 @@ import {
   timelineOfflineVideoId,
 } from '../../../services/timelinePlaylistOffline';
 import { VIDEO_OFFLINE_CHANGED_EVENT, getOfflineVideoBlobs } from '../../../services/videoOfflineDb';
+import { OfflineVideoQualityDialog } from '../../common/OfflineVideoQualityDialog';
+import type { OfflineVideoQuality } from '../../../types';
 
 export type ProfileHubLibraryMode = 'history' | 'playlists' | 'favorites' | 'liked';
 
@@ -113,6 +115,12 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
   onOpenMobileMenu,
 }) => {
   const language = useAppStore((state) => state.settings.language);
+  const defaultOfflineQuality = useAppStore((state) =>
+    state.settings.offlineVideoQuality && state.settings.offlineVideoQuality !== 'auto'
+      ? state.settings.offlineVideoQuality
+      : '1080',
+  );
+  const updateSettings = useAppStore((state) => state.updateSettings);
   const isEn = language === 'en-US';
   const navigateToView = useAppStore((state) => state.navigateToView);
   const addNotification = useAppStore((state) => state.addNotification);
@@ -162,6 +170,10 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
   const [offlineVideoIds, setOfflineVideoIds] = useState<Set<string>>(() => new Set());
   const [offlineThumbUrls, setOfflineThumbUrls] = useState<Record<string, string>>({});
   const [offlineBatchProgress, setOfflineBatchProgress] = useState<BatchOfflineProgress | null>(null);
+  const [offlineQualityPrompt, setOfflineQualityPrompt] = useState<{
+    playlist: LibraryPlaylist;
+    subsetItems?: LibraryMediaItem[];
+  } | null>(null);
   const offlineAbortRef = useRef<AbortController | null>(null);
 
   // Hydrate locally cached thumbnail blob URLs so offline playlist covers/cards render without Wi-Fi
@@ -559,7 +571,11 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
     }
   };
 
-  const handleSaveOfflineBatch = async (playlist: LibraryPlaylist, subsetItems?: LibraryMediaItem[]) => {
+  const handleSaveOfflineBatch = async (
+    playlist: LibraryPlaylist,
+    subsetItems?: LibraryMediaItem[],
+    quality?: OfflineVideoQuality,
+  ) => {
     if (offlineBatchProgress && !offlineBatchProgress.done) return;
     const targetItems = (subsetItems ?? playlist.items).filter(isTimelinePlaylistSaveableItem);
     if (targetItems.length === 0) {
@@ -577,6 +593,7 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
       targetItems,
       (progress) => setOfflineBatchProgress(progress),
       controller.signal,
+      quality ? { quality } : undefined,
     );
     offlineAbortRef.current = null;
     try {
@@ -858,7 +875,7 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
                       type="button"
                       data-playlist-save-offline
                       disabled={Boolean(offlineBatchProgress && !offlineBatchProgress.done)}
-                      onClick={() => void handleSaveOfflineBatch(selectedPlaylist)}
+                      onClick={() => setOfflineQualityPrompt({ playlist: selectedPlaylist })}
                       className="h-9 inline-flex items-center justify-center gap-1.5 px-3.5 rounded-full bg-[var(--tl-surface-elevated)] border border-[var(--tl-border)] hover:border-[var(--tl-border-strong)] text-xs font-medium text-[var(--tl-text-secondary)] hover:text-[var(--tl-text-primary)] disabled:opacity-60 leading-tight transition-colors"
                     >
                       {offlineBatchProgress && !offlineBatchProgress.done ? (
@@ -1689,7 +1706,7 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
               disabled={selectedKeys.size === 0 || Boolean(offlineBatchProgress && !offlineBatchProgress.done)}
               onClick={() => {
                 const subset = selectedPlaylist.items.filter((it) => selectedKeys.has(it.key));
-                void handleSaveOfflineBatch(selectedPlaylist, subset);
+                setOfflineQualityPrompt({ playlist: selectedPlaylist, subsetItems: subset });
               }}
               className="h-9 px-3 rounded-full bg-[var(--tl-surface-elevated)] border border-[var(--tl-border)] hover:border-emerald-500/40 text-xs font-medium text-[var(--tl-text-primary)] hover:text-emerald-300 inline-flex items-center gap-1.5 disabled:opacity-40 leading-tight whitespace-nowrap transition-colors"
             >
@@ -1802,6 +1819,28 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
           </div>
         </div>
       )}
+
+      <OfflineVideoQualityDialog
+        open={Boolean(offlineQualityPrompt)}
+        title={offlineQualityPrompt?.playlist.name}
+        itemCount={
+          offlineQualityPrompt
+            ? (offlineQualityPrompt.subsetItems ?? offlineQualityPrompt.playlist.items).filter(isTimelinePlaylistSaveableItem).length
+            : undefined
+        }
+        defaultQuality={defaultOfflineQuality}
+        language={language}
+        onCancel={() => setOfflineQualityPrompt(null)}
+        onConfirm={(quality, saveAsDefault) => {
+          const target = offlineQualityPrompt;
+          setOfflineQualityPrompt(null);
+          if (!target) return;
+          if (saveAsDefault) {
+            updateSettings({ offlineVideoQuality: quality });
+          }
+          void handleSaveOfflineBatch(target.playlist, target.subsetItems, quality);
+        }}
+      />
 
       <PhotoLightboxModal
         lightbox={lightbox}

@@ -369,15 +369,16 @@ def test_source_specific_ffmpeg_commands_and_fallbacks(isolated_cache: Path, mon
     monkeypatch.setattr(tvs, "get_content_safety_service", lambda: safety)
     client = TestClient(app)
 
-    # 1. HLS variants (including _TPL_., media=hls, /multi=) use aac_adtstoasc first and fall back without it
+    # 1. HLS variants: classic MPEG-TS uses aac_adtstoasc first; fMP4 HLS (_TPL_., media=hls4, .mp4/master.m3u8) uses plain -c copy first (INV-019)
     hls_urls = [
-        "https://cdn.example.com/hls/master.m3u8",
-        "https://cdn.example.com/v/media=hls4/multi=1280x720:/_TPL_.av1.mp4",
-        "https://cdn.example.com/hls_variant/video",
-        "https://cdn.example.com/hls_playlist/video",
-        "https://cdn.example.com/video?format=hls",
+        ("https://cdn.example.com/hls/master.m3u8", False),
+        ("https://cdn.example.com/v/media=hls4/multi=1280x720:/_TPL_.av1.mp4", True),
+        ("https://cdn.example.com/hls_variant/video", False),
+        ("https://cdn.example.com/hls_playlist/video", False),
+        ("https://cdn.example.com/video?format=hls", False),
+        ("https://cdn.example.com/hls/video.mp4/master.m3u8", True),
     ]
-    for idx, hls_u in enumerate(hls_urls):
+    for idx, (hls_u, expect_fmp4_plain_first) in enumerate(hls_urls):
         seen: list[list[str]] = []
 
         async def fake_hls(*cmd, _seen=seen, _idx=idx, **kwargs):
@@ -386,15 +387,23 @@ def test_source_specific_ffmpeg_commands_and_fallbacks(isolated_cache: Path, mon
             out_path = Path(cl[-1])
             if _idx == 0 and "-bsf:a" in cl:
                 return _FakeProc(1, stderr=b"Malformed AAC bitstream")
+            if _idx == 1 and "-bsf:a" not in cl:
+                return _FakeProc(1, stderr=b"Needs ADTS to ASC")
             return _FakeProc(0, write_fn=lambda: out_path.write_bytes(payload))
 
         monkeypatch.setattr(tvs.asyncio, "create_subprocess_exec", fake_hls)
         r = client.get("/api/profile-hub/timeline/offline-mp4", params={"url": hls_u, "referer": "https://example.com/p"})
         assert r.status_code == 200, hls_u
-        assert "-bsf:a" in seen[0] and "aac_adtstoasc" in seen[0]
-        if idx == 0:
-            assert len(seen) == 2
-            assert "-bsf:a" not in seen[1]
+        if expect_fmp4_plain_first:
+            assert "-bsf:a" not in seen[0], f"fMP4 HLS must try plain -c copy first: {hls_u}"
+            if idx == 1:
+                assert len(seen) == 2
+                assert "-bsf:a" in seen[1] and "aac_adtstoasc" in seen[1]
+        else:
+            assert "-bsf:a" in seen[0] and "aac_adtstoasc" in seen[0], f"MPEG-TS HLS must try aac_adtstoasc first: {hls_u}"
+            if idx == 0:
+                assert len(seen) == 2
+                assert "-bsf:a" not in seen[1]
 
     # 2. DASH _mux_audio splits video & audio inputs, never uses aac_adtstoasc, exposes clen estimate
     dash_cmds: list[list[str]] = []
@@ -642,3 +651,140 @@ def test_offline_mp4_progress_endpoint_and_hls_duration_parser(monkeypatch: pyte
     assert tvs.parse_hls_playlist_duration_text(vod_m3u8) == pytest.approx(8.008, rel=1e-3)
     live_m3u8 = "#EXTM3U\n#EXTINF:4.004,\nseg1.m4s\n"
     assert tvs.parse_hls_playlist_duration_text(live_m3u8) is None
+
+
+def test_offline_mp4_cache_key_quality_isolation_and_hls_variant_selector():
+    src = "https://cdn.example.com/hls/master.m3u8"
+    ref = "https://example.com/watch/1"
+    key_default = tvs.offline_mp4_cache_key(src, ref)
+    key_auto = tvs.offline_mp4_cache_key(src, ref, None, "auto")
+    assert key_default == key_auto  # Backward-compatible default hash
+    key_720 = tvs.offline_mp4_cache_key(src, ref, 720, "cap")
+    key_1080 = tvs.offline_mp4_cache_key(src, ref, 1080, "cap")
+    key_best = tvs.offline_mp4_cache_key(src, ref, None, "best")
+    assert len({key_default, key_720, key_1080, key_best}) == 4
+
+    master = "\n".join([
+        "#EXTM3U",
+        '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud_main",DEFAULT=YES,URI="audio/en.m3u8"',
+        '#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080,CODECS="av01.0.08M.08,mp4a.40.2",AUDIO="aud_main"',
+        "1080p_av1/index.m3u8",
+        '#EXT-X-STREAM-INF:BANDWIDTH=3500000,RESOLUTION=1920x1080,CODECS="avc1.640028,mp4a.40.2",AUDIO="aud_main"',
+        "1080p_h264/index.m3u8",
+        '#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720,CODECS="avc1.4d401f,mp4a.40.2",AUDIO="aud_main"',
+        "720p_h264/index.m3u8",
+        '#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360,CODECS="avc1.42e01e,mp4a.40.2"',
+        "360p_h264/index.m3u8",
+    ])
+    # Must prefer H.264 over AV1 even when AV1 has higher bandwidth
+    vid_best, aud_best = tvs.select_hls_variant_for_quality(master, src, quality_mode="best")
+    assert vid_best == "https://cdn.example.com/hls/1080p_h264/index.m3u8"
+    assert aud_best == "https://cdn.example.com/hls/audio/en.m3u8"
+
+    vid_720, aud_720 = tvs.select_hls_variant_for_quality(master, src, preferred_height=720, quality_mode="cap")
+    assert vid_720 == "https://cdn.example.com/hls/720p_h264/index.m3u8"
+    assert aud_720 == "https://cdn.example.com/hls/audio/en.m3u8"
+
+    vid_480, _ = tvs.select_hls_variant_for_quality(master, src, preferred_height=480, quality_mode="cap")
+    assert vid_480 == "https://cdn.example.com/hls/360p_h264/index.m3u8"
+
+    # 4K/2K HEVC (hvc1) is kept for iPhone/Safari when no H.264 exists at that resolution, while AV1 is skipped
+    master_4k = "\n".join([
+        "#EXTM3U",
+        '#EXT-X-STREAM-INF:BANDWIDTH=15000000,RESOLUTION=3840x2160,CODECS="av01.0.12M.08,mp4a.40.2"',
+        "2160p_av1/index.m3u8",
+        '#EXT-X-STREAM-INF:BANDWIDTH=12000000,RESOLUTION=3840x2160,CODECS="hvc1.1.6.L150.90,mp4a.40.2"',
+        "2160p_hevc/index.m3u8",
+        '#EXT-X-STREAM-INF:BANDWIDTH=7000000,RESOLUTION=2560x1440,CODECS="hvc1.1.6.L120.90,mp4a.40.2"',
+        "1440p_hevc/index.m3u8",
+        '#EXT-X-STREAM-INF:BANDWIDTH=4000000,RESOLUTION=1920x1080,CODECS="avc1.640028,mp4a.40.2"',
+        "1080p_h264/index.m3u8",
+        '#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720,CODECS="avc1.4d401f,mp4a.40.2"',
+        "720p_h264/index.m3u8",
+    ])
+    vid_4k, _ = tvs.select_hls_variant_for_quality(master_4k, src, preferred_height=2160, quality_mode="cap")
+    assert vid_4k == "https://cdn.example.com/hls/2160p_hevc/index.m3u8"
+    vid_2k, _ = tvs.select_hls_variant_for_quality(master_4k, src, preferred_height=1440, quality_mode="cap")
+    assert vid_2k == "https://cdn.example.com/hls/1440p_hevc/index.m3u8"
+    vid_max, _ = tvs.select_hls_variant_for_quality(master_4k, src, quality_mode="best")
+    assert vid_max == "https://cdn.example.com/hls/2160p_hevc/index.m3u8"
+    vid_def, _ = tvs.select_hls_variant_for_quality(master_4k, src, quality_mode="auto")
+    assert vid_def == "https://cdn.example.com/hls/1080p_h264/index.m3u8"
+
+
+def test_offline_mp4_prepare_endpoint_cache_hit_async_ready_and_safe_mode(
+    isolated_cache: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    payload = _make_payload(256)
+    src = "https://cdn.example.com/hls/async_job.m3u8"
+    ref = "https://example.com/watch/async"
+    ffmpeg_calls = 0
+
+    async def fake_exec(*cmd, **kwargs):
+        nonlocal ffmpeg_calls
+        ffmpeg_calls += 1
+        out_path = Path(cmd[-1])
+        return _FakeProc(0, delay=0.05, write_fn=lambda: out_path.write_bytes(payload))
+
+    monkeypatch.setattr(tvs.asyncio, "create_subprocess_exec", fake_exec)
+    monkeypatch.setattr(tvs, "_fetch_text_sync", lambda *a, **kw: None)
+    app, _saver, safety = _make_app(safety_enabled=False)
+    monkeypatch.setattr(tvs, "get_content_safety_service", lambda: safety)
+
+    async def _run():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            r1 = await client.post(
+                "/api/profile-hub/timeline/offline-mp4/prepare",
+                json={"url": src, "referer": ref, "preferred_height": 720, "quality_mode": "cap"},
+            )
+            r2 = await client.post(
+                "/api/profile-hub/timeline/offline-mp4/prepare",
+                json={"url": src, "referer": ref, "preferred_height": 720, "quality_mode": "cap"},
+            )
+            assert r1.status_code == 200 and r2.status_code == 200
+            assert r1.json()["status"] == "running"
+            assert r1.json()["cache_key"] == r2.json()["cache_key"]
+            # Poll until ready
+            for _ in range(30):
+                rp = await client.get(
+                    "/api/profile-hub/timeline/offline-mp4/progress",
+                    params={"url": src, "referer": ref, "preferred_height": 720, "quality_mode": "cap"},
+                )
+                assert rp.status_code == 200
+                if rp.json()["status"] == "ready":
+                    break
+                await asyncio.sleep(0.03)
+            else:
+                pytest.fail("prepare task did not reach ready state in time")
+
+            # Subsequent prepare call is an immediate cache hit
+            r_hit = await client.post(
+                "/api/profile-hub/timeline/offline-mp4/prepare",
+                json={"url": src, "referer": ref, "preferred_height": 720, "quality_mode": "cap"},
+            )
+            assert r_hit.status_code == 200
+            assert r_hit.json()["status"] == "ready"
+            assert r_hit.json()["size_bytes"] == len(payload)
+
+            # GET serves exact bytes
+            r_get = await client.get(
+                "/api/profile-hub/timeline/offline-mp4",
+                params={"url": src, "referer": ref, "preferred_height": 720, "quality_mode": "cap"},
+            )
+            assert r_get.status_code == 200
+            assert r_get.content == payload
+
+    asyncio.run(_run())
+    assert ffmpeg_calls == 1
+
+    # Safe Mode returns 403 immediately
+    safe_app, _s, safe_obj = _make_app(safety_enabled=True)
+    monkeypatch.setattr(tvs, "get_content_safety_service", lambda: safe_obj)
+    safe_client = TestClient(safe_app)
+    r_blk = safe_client.post(
+        "/api/profile-hub/timeline/offline-mp4/prepare",
+        json={"url": "https://cdn.example.com/blocked/video.m3u8", "referer": ref},
+    )
+    assert r_blk.status_code == 403

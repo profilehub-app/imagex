@@ -598,6 +598,12 @@ class SocialTimeline:
                     break
 
         feed.seen.update(found)
+        if collected and feed.scope in ("following", "profile", "recommended") and items_key == "posts":
+            try:
+                from .x_watch_adapter import record_passive_x_posts
+                record_passive_x_posts(feed.handle if feed.scope == "profile" else None, collected)
+            except Exception:
+                pass
         out = {"status": "ready", "items": collected}
         if feed.scope == "profile" and last_profile:
             out["profile"] = last_profile

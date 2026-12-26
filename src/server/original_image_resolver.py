@@ -156,8 +156,13 @@ def is_image_viewer_url(url: Optional[str]) -> bool:
         if rule.viewer_path_regex and re.search(rule.viewer_path_regex, path_lower, re.IGNORECASE):
             return True
 
-    # Generic HTML viewer subpage extensions or explicit /show/ /view/ paths
+    # Generic HTML viewer subpage extensions or explicit /show/ /view/ /i/<id> /img-<id> routes
     if path_lower.startswith(("/show/", "/view/")) and not any(seg in path_lower for seg in ("/images/", "/thumbs/", "/original/")):
+        return True
+    if not _IMAGE_EXT_RE.search(path_lower) and (
+        re.fullmatch(r"/i/[a-z0-9_-]{3,32}/?", path_lower)
+        or re.fullmatch(r"/img-[a-z0-9_-]{3,64}/?", path_lower)
+    ):
         return True
     if path_lower.endswith((".html", ".htm", ".php")):
         return True

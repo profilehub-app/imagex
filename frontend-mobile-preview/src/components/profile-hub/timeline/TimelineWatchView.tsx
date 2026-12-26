@@ -1242,6 +1242,48 @@ export const TimelineWatchView: React.FC<Props> = ({session, onClose, onChangeVi
               </div>
             );
           })()}
+          {(() => {
+            const rawDate =
+              data?.upload_date ||
+              (data as Record<string, unknown> | undefined)?.uploadDate ||
+              (data as Record<string, unknown> | undefined)?.publishedAt ||
+              session.post.date ||
+              (session.post as unknown as Record<string, unknown>)?.publicationDateRaw ||
+              (session.post as unknown as Record<string, unknown>)?.uploadedAt ||
+              (session.post as unknown as Record<string, unknown>)?.publishedAt;
+            const dateLabel = (() => {
+              if (typeof rawDate !== 'string' || !rawDate.trim()) return null;
+              const trimmed = rawDate.trim();
+              const calMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+              if (calMatch) {
+                const year = Number(calMatch[1]);
+                const month = Number(calMatch[2]);
+                const day = Number(calMatch[3]);
+                const localDate = new Date(year, month - 1, day);
+                if (
+                  localDate.getFullYear() !== year ||
+                  localDate.getMonth() !== month - 1 ||
+                  localDate.getDate() !== day
+                ) {
+                  return null;
+                }
+                return localDate.toLocaleDateString(isEn ? 'en-US' : 'pt-BR', {
+                  day: '2-digit',
+                  month: 'short',
+                  year: 'numeric',
+                });
+              }
+              const parsed = new Date(trimmed);
+              if (!Number.isNaN(parsed.getTime())) {
+                return parsed.toLocaleDateString(isEn ? 'en-US' : 'pt-BR', {
+                  day: '2-digit',
+                  month: 'short',
+                  year: 'numeric',
+                });
+              }
+              return trimmed;
+            })();
+            return (
           <div data-watch-about className="rounded-2xl bg-[var(--tl-surface)] border border-[var(--tl-border)] hover:border-[var(--tl-accent-border)] smooth-transition overflow-hidden">
             <button
               type="button"
@@ -1253,6 +1295,11 @@ export const TimelineWatchView: React.FC<Props> = ({session, onClose, onChangeVi
             >
               <div className="min-w-0 flex-1 flex items-center gap-2">
                 <span className="text-xs font-bold text-[var(--tl-text-primary)] shrink-0">{isEn ? 'About' : 'Sobre'}</span>
+                {dateLabel && (
+                  <span data-watch-publish-date className="text-[11px] font-medium text-[var(--tl-text-muted)] shrink-0">
+                    · {dateLabel}
+                  </span>
+                )}
                 {!aboutExpanded && <span className="text-xs text-[var(--tl-text-muted)] truncate min-w-0">{descriptionText}</span>}
               </div>
               <span className="shrink-0 inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--tl-accent-text)]">
@@ -1263,12 +1310,19 @@ export const TimelineWatchView: React.FC<Props> = ({session, onClose, onChangeVi
             <div id={aboutPanelId} className="watch-about-accordion" data-expanded={aboutExpanded} aria-hidden={!aboutExpanded}>
               <div className="watch-about-accordion-inner">
                 <div className="px-3.5 pb-3.5 pt-1 border-t border-[var(--tl-border)] text-xs text-[var(--tl-text-secondary)] whitespace-pre-wrap break-words leading-relaxed space-y-2">
+                  {dateLabel && (
+                    <p className="text-[11px] font-semibold text-[var(--tl-text-muted)]">
+                      {isEn ? `Published: ${dateLabel}` : `Publicado em: ${dateLabel}`}
+                    </p>
+                  )}
                   <p>{descriptionText}</p>
                   {activeDetails?.error && <div>{retry}</div>}
                 </div>
               </div>
             </div>
           </div>
+            );
+          })()}
           <div hidden={!!wide} data-watch-section-controls className={`${wide ? 'hidden' : 'flex'} items-center gap-2 border-b border-[var(--tl-border)] pb-1 overflow-x-auto no-scrollbar`}>
             {(['related','comments'] as const).map(value => <button key={value} type="button" data-watch-section={value} aria-pressed={activeSection === value} aria-controls={`${panelId}-${value}`} onClick={() => selectSection(value)} className={`flex items-center gap-2 py-2 px-3 border-b-2 font-bold text-xs whitespace-nowrap transition-all focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--tl-accent-hover)] ${disableMotion ? '' : 'cute-press '}${activeSection === value ? 'border-[var(--tl-accent)] text-[var(--tl-accent-text)]' : 'border-transparent text-[var(--tl-text-muted)] hover:text-[var(--tl-text-primary)]'}`}>
               {value === 'related' ? (isEn ? 'Related videos' : 'Vídeos relacionados') : (isEn ? 'Comments' : 'Comentários')}

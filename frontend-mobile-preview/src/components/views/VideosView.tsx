@@ -43,7 +43,7 @@ import { useAppStore, getCanonicalMediaFingerprint } from '../../store/useAppSto
 import { useContentSafetyStore } from '../../store/useContentSafetyStore';
 import { ContentSafetyBadge, ContentSafetyMenuItem } from '../common/ContentSafetyMenuItem';
 import { backendApi } from '../../services/realApi';
-import { VideoItem, Album } from '../../types';
+import { VideoItem, Album, type OfflineVideoQuality } from '../../types';
 import { PullToRefreshPill, usePullToRefresh } from '../common/usePullToRefresh';
 import { formatFileSize } from '../../utils/formatters';
 import { translations } from '../../i18n/translations';
@@ -54,6 +54,7 @@ import { ModalPortal } from '../common/ModalPortal';
 import { VirtualCollection } from '../common/VirtualCollection';
 import { AndroidOfflineStateCard } from '../common/AndroidOfflineStateCard';
 import { OfflineSavedBadge } from '../common/OfflineSavedBadge';
+import { OfflineVideoQualityDialog } from '../common/OfflineVideoQualityDialog';
 import {
   VIDEO_OFFLINE_CHANGED_EVENT,
   hydrateOfflineVideosAsVideoItems,
@@ -144,7 +145,8 @@ export const VideosView: React.FC = () => {
     albums,
     setActiveAlbumFolder,
     addNotification,
-    settings
+    settings,
+    updateSettings
   } = useAppStore(useShallow(state => ({
     videos: state.videos,
     videoFolders: state.videoFolders,
@@ -182,6 +184,7 @@ export const VideosView: React.FC = () => {
     setActiveAlbumFolder: state.setActiveAlbumFolder,
     addNotification: state.addNotification,
     settings: state.settings,
+    updateSettings: state.updateSettings,
   })));
   const isEn = settings?.language === 'en-US';
 
@@ -191,6 +194,10 @@ export const VideosView: React.FC = () => {
   const [offlineVideoIds, setOfflineVideoIds] = useState<Set<string>>(() => new Set());
   const [offlineVideos, setOfflineVideos] = useState<VideoItem[]>([]);
   const [savingOfflineProgress, setSavingOfflineProgress] = useState<Record<string, number>>({});
+  const [offlineQualityPrompt, setOfflineQualityPrompt] = useState<{
+    video: VideoItem;
+    originRect: DOMRect | null;
+  } | null>(null);
   const thumbRefreshTimersRef = useRef<number[]>([]);
 
   useEffect(() => () => {
@@ -261,12 +268,16 @@ export const VideosView: React.FC = () => {
   );
   const sfwVideosCount = displayVideos.length - nsfwVideosCount;
 
-  const handleSaveVideoOffline = useCallback(async (video: VideoItem) => {
+  const handleSaveVideoOffline = useCallback(async (video: VideoItem, quality?: OfflineVideoQuality) => {
     setSavingOfflineProgress(prev => ({ ...prev, [video.id]: 0 }));
     try {
-      await saveVideoOffline(video, (pct) => {
-        setSavingOfflineProgress(prev => ({ ...prev, [video.id]: pct }));
-      });
+      await saveVideoOffline(
+        video,
+        (pct) => {
+          setSavingOfflineProgress(prev => ({ ...prev, [video.id]: pct }));
+        },
+        quality ? { quality } : undefined,
+      );
     } catch {
       // Completion, error, and live retry notifications are emitted by videoOfflineDb.ts.
     } finally {
@@ -2140,8 +2151,10 @@ export const VideosView: React.FC = () => {
                           role="menuitem"
                           disabled={isSaving}
                           onClick={(e) => {
-                            launchFlyToBell(e.currentTarget.getBoundingClientRect(), 'video_offline');
-                            void handleSaveVideoOffline(video);
+                            setOfflineQualityPrompt({
+                              video,
+                              originRect: e.currentTarget.getBoundingClientRect(),
+                            });
                             closeVideoActionMenu();
                           }}
                           className={itemBtnClass}
@@ -3121,6 +3134,30 @@ export const VideosView: React.FC = () => {
           </div>
         </ModalPortal>
       )}
+
+      <OfflineVideoQualityDialog
+        open={Boolean(offlineQualityPrompt)}
+        title={offlineQualityPrompt?.video.title || offlineQualityPrompt?.video.filename}
+        defaultQuality={
+          settings.offlineVideoQuality && settings.offlineVideoQuality !== 'auto'
+            ? settings.offlineVideoQuality
+            : '1080'
+        }
+        language={settings.language}
+        onCancel={() => setOfflineQualityPrompt(null)}
+        onConfirm={(quality, saveAsDefault) => {
+          const target = offlineQualityPrompt;
+          setOfflineQualityPrompt(null);
+          if (!target) return;
+          if (saveAsDefault) {
+            updateSettings({ offlineVideoQuality: quality });
+          }
+          if (target.originRect) {
+            launchFlyToBell(target.originRect, 'video_offline');
+          }
+          void handleSaveVideoOffline(target.video, quality);
+        }}
+      />
 
       {/* Drag & Drop Visual Overlay */}
       {isDragging && (

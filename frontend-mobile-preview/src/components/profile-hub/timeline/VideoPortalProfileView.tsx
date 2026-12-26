@@ -35,9 +35,11 @@ import {
   type TimelinePost,
 } from './timelineModel';
 import { timelinePlaybackRect, type TimelinePlaybackHandoff } from './TimelinePostCard';
+import { formatTimelineDate } from '../../../services/timelineDate';
 import { getTimelineSourceDisplayName } from './timelineSourceNavigation';
 import { SourceAvatar } from '../common/SourceAvatar';
 import { VirtualCollection } from '../../common/VirtualCollection';
+import { CreatorNotificationBell } from '../../common/CreatorNotificationBell';
 import { TimelineSaveVideoButton } from './TimelineSaveVideoButton';
 import { useProfileTimelineStore } from '../../../store/useProfileTimelineStore';
 import {
@@ -138,7 +140,10 @@ const PortalCinemaVideoCard = React.forwardRef<HTMLElement, CinemaVideoCardProps
     setThumbExhausted(false);
   }, [thumbUrl]);
   const formattedViews = formatPortalMetric(post.views, locale);
-  const metaParts = [formattedViews ? `${formattedViews}` : '', post.date].filter(Boolean);
+  const rawDateText = formatTimelineDate(post, isEn ? 'en-US' : 'pt-BR');
+  const isApproxDate = (post as { publicationDatePrecision?: string }).publicationDatePrecision === 'approx_relative';
+  const cleanDatePart = rawDateText && rawDateText !== '—' ? (isApproxDate ? `~${rawDateText}` : rawDateText) : '';
+  const metaParts = [formattedViews ? `${formattedViews}` : '', cleanDatePart].filter(Boolean);
   const watchTarget = post.originalUrl || post.videoUrl;
 
   const triggerPlay = () => {
@@ -525,15 +530,60 @@ export const VideoPortalProfileView: React.FC<VideoPortalProfileViewProps> = ({
     onActiveTabChange?.(tab);
   };
 
-  const filteredVideos = useMemo(() => {
+  const [hydratedDates, setHydratedDates] = useState<Record<string, { publishedAt: string; precision: string }>>({});
+  const attemptedDateUrlsRef = useRef<Set<string>>(new Set());
+
+  const filteredVideos = useMemo((): TimelinePost[] => {
     const q = videoFilter.trim().toLowerCase();
-    if (!q) return videoPosts;
-    return videoPosts.filter(
-      (p) =>
-        p.title.toLowerCase().includes(q) ||
-        (p.tags && p.tags.some((t) => t.toLowerCase().includes(q)))
-    );
-  }, [videoPosts, videoFilter]);
+    const base = !q
+      ? videoPosts
+      : videoPosts.filter(
+          (p) =>
+            p.title.toLowerCase().includes(q) ||
+            (p.tags && p.tags.some((t) => t.toLowerCase().includes(q)))
+        );
+    if (Object.keys(hydratedDates).length === 0) return base;
+    return base.map((p) => {
+      const targetUrl = p.originalUrl || '';
+      const entry = targetUrl ? hydratedDates[targetUrl] : undefined;
+      if (!entry || (p.date && p.date.trim())) return p;
+      return {
+        ...p,
+        date: entry.publishedAt,
+        publicationDatePrecision: entry.precision === 'day' ? ('day' as const) : undefined,
+      };
+    });
+  }, [videoPosts, videoFilter, hydratedDates]);
+
+  useEffect(() => {
+    if (activeTab !== 'videos' || filteredVideos.length === 0) return;
+    const missing = filteredVideos
+      .slice(0, 6)
+      .filter((p) => {
+        const u = p.originalUrl || '';
+        return Boolean(u && /^https:\/\//i.test(u) && (!p.date || !p.date.trim()) && !attemptedDateUrlsRef.current.has(u));
+      })
+      .map((p) => p.originalUrl as string);
+    if (missing.length === 0) return;
+    for (const u of missing) attemptedDateUrlsRef.current.add(u);
+    const controller = new AbortController();
+    void fetch('/api/profile-hub/hydrate-dates', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ urls: missing }),
+      signal: controller.signal,
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((payload) => {
+        if (!payload?.dates || typeof payload.dates !== 'object') return;
+        const incoming = payload.dates as Record<string, { publishedAt: string; precision: string }>;
+        if (Object.keys(incoming).length > 0) {
+          setHydratedDates((prev) => ({ ...prev, ...incoming }));
+        }
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [activeTab, creator.id, filteredVideos]);
 
   useEffect(() => {
     if (
@@ -893,6 +943,17 @@ export const VideoPortalProfileView: React.FC<VideoPortalProfileViewProps> = ({
                     : (isEn ? 'Follow' : 'Seguir')}
                 </span>
               </button>
+
+              {isFollowing && (
+                <div className="contents [&_[data-creator-bell]]:h-10 [&_[data-creator-bell]]:w-10 [&_[data-creator-bell]]:rounded-full [&_[data-creator-bell]]:p-0 max-md:[&_[data-creator-bell]]:h-11 max-md:[&_[data-creator-bell]]:w-11 [@media(pointer:coarse)]:[&_[data-creator-bell]]:h-11 [@media(pointer:coarse)]:[&_[data-creator-bell]]:w-11">
+                  <CreatorNotificationBell
+                    creatorUrl={creator.profileUrl}
+                    source={creator.site || ''}
+                    active={isFollowing}
+                    variant="pill"
+                  />
+                </div>
+              )}
 
               {officialWebsiteUrl && (
                 <a

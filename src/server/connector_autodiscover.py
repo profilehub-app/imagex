@@ -521,13 +521,13 @@ def _detect_native_adapter_from_html(
     profile_paths: list[str] = []
     if tube_signals >= 2:
         matched_id = "portal_tube"
-        profile_paths = [r"/(?:pornstar|model|channels|users)/[^/?#\s]+/?"]
+        profile_paths = [r"/(?:pornstar|model|channels|users)/[^/?#\s]+(?:/(?:videos|photos|playlists|gifs|about|stream))?/?"]
     elif grid_signals >= 2:
         matched_id = "portal_grid"
-        profile_paths = [r"/(?:profile|pornstar|channel)/[^/?#\s]+/?"]
+        profile_paths = [r"/(?:profile|pornstar|channel)/[^/?#\s]+(?:/(?:videos|uploaded-videos|photos|uploaded-pics|playlists))?/?"]
     elif state_signals >= 2:
         matched_id = "portal_state"
-        profile_paths = [r"/(?:users/(?:profiles/)?|creators/|pornstars/|channels/)[^/?#\s]+/?"]
+        profile_paths = [r"/(?:users/(?:profiles/)?|creators/|pornstars/|channels/)[^/?#\s]+(?:/(?:videos|newest|best|photos|galleries|shorts|moments))?/?"]
 
     if not matched_id:
         return None
@@ -915,35 +915,30 @@ def synthesize_descriptor_from_html(
     html_sig = inspect_html_safety(combined_html, url=normalized_url)
     heur_hit, _ = score_metadata_heuristics(url=normalized_url, title=display_name)
     inferred_rating = "nsfw" if (html_sig.is_nsfw or heur_hit) else "auto"
-    has_video_tag = bool(
+    has_explicit_video_tag = bool(
         root_tree.css_first("video, video source") is not None
         or target_tree.css_first("video, video source") is not None
         or target_tree.css_first('meta[property="og:video"], meta[property="og:video:url"]') is not None
-        or _HLS_OR_MP4_RE.search(combined_html)
     )
-    forum_links = len(
-        root_tree.css('a[href*="/threads/"], a[href*="/forums/"], a[href*="showthread"], a[href*="forumdisplay"]')
+    has_mp4_or_hls_text = bool(_HLS_OR_MP4_RE.search(combined_html))
+    trees = (root_tree, target_tree) if target_tree is not root_tree else (root_tree,)
+    thread_links_count = sum(len(t.css('a[href*="/threads/"], a[href*="showthread"]')) for t in trees)
+    forum_dir_links_count = sum(len(t.css('a[href*="/forums/"], a[href*="forumdisplay"]')) for t in trees)
+    forum_links = thread_links_count + forum_dir_links_count
+    has_vbulletin_generator = any(
+        "vbulletin" in (m.attributes.get("content") or "").lower()
+        for t in trees
+        for m in t.css('meta[name="generator"]')
     )
-
-    is_video_portal = (
-        ytdlp_supported
-        or "videoobject" in ld_lower
-        or has_video_tag
-        or duration_cards >= 2
-        or _count_video_card_links(root_tree, origin) >= 3
+    has_strong_forum_dom = bool(
+        has_vbulletin_generator
+        or any(
+            t.css_first('ol#forums, li.threadbit, li.postbitlegacy, div.structItem--thread, html[data-app="public"]')
+            is not None
+            for t in trees
+        )
+        or (forum_links >= 3 and thread_links_count >= 1 and forum_dir_links_count >= 1)
     )
-    is_forum = (
-        not is_video_portal
-        and ("discussionforumposting" in ld_lower or forum_links >= 3)
-    )
-    is_gallery = (
-        not is_video_portal
-        and not is_forum
-        and ("imagegallery" in ld_lower or image_anchors >= 3)
-    )
-
-    if not (is_video_portal or is_forum or is_gallery):
-        return None
 
     native_match = _detect_native_adapter_from_html(
         normalized_url=normalized_url,
@@ -956,6 +951,36 @@ def synthesize_descriptor_from_html(
         target_tree=target_tree,
         combined_html=combined_html,
     )
+
+    has_strong_video_signal = (
+        ytdlp_supported
+        or "videoobject" in ld_lower
+        or has_explicit_video_tag
+        or duration_cards >= 2
+        or _count_video_card_links(root_tree, origin) >= 3
+        or native_match is not None
+    )
+    is_forum = (
+        not has_strong_video_signal
+        and (
+            has_strong_forum_dom
+            or "discussionforumposting" in ld_lower
+            or (not has_mp4_or_hls_text and forum_links >= 3)
+        )
+    )
+    is_video_portal = (
+        not is_forum
+        and (has_strong_video_signal or has_mp4_or_hls_text)
+    )
+    is_gallery = (
+        not is_video_portal
+        and not is_forum
+        and ("imagegallery" in ld_lower or image_anchors >= 3)
+    )
+
+    if not (is_video_portal or is_forum or is_gallery):
+        return None
+
     if native_match is not None:
         return native_match
 
@@ -1064,6 +1089,28 @@ def synthesize_descriptor_from_html(
 
     if is_forum:
         level, handle = _classify_deep_url_level(normalized_url, target_tree, ld_types, "forum_board")
+        all_hrefs_low = {
+            (a.attributes.get("href") or "").strip().lower()
+            for t in trees
+            for a in t.css("a[href]")
+            if (a.attributes.get("href") or "").strip()
+        }
+        has_forum_php = any("forum.php" in h for h in all_hrefs_low)
+        has_search_php = any("search.php" in h for h in all_hrefs_low)
+        is_vbulletin = (
+            has_vbulletin_generator
+            or has_forum_php
+            or has_search_php
+            or any(t.css_first("li.postbitlegacy, li.threadbit") is not None for t in trees)
+        )
+        forum_cfg: dict[str, Any] = {
+            "indexPath": "/forum.php" if has_forum_php else "/",
+            "searchPath": search_tmpl.split("?", 1)[0] or ("/search.php" if is_vbulletin else "/search"),
+        }
+        if is_vbulletin:
+            forum_cfg["dailyPath"] = "/search.php?do=getdaily"
+            forum_cfg["searchProcessPath"] = "/search.php?contenttype=1&do=process"
+            forum_cfg["coalesceTitleSearch"] = True
         descriptor = {
             "id": source_id,
             "displayName": display_name,
@@ -1087,14 +1134,124 @@ def synthesize_descriptor_from_html(
                 "supportsThreadReader": True,
                 "directoryKinds": ["boards"],
             },
-            "forum": {
-                "indexPath": "/",
-                "searchPath": search_tmpl.split("?", 1)[0] or "/search",
+            "urlHints": {
+                "entityPrefixes": ["/threads/", "/forums/", "/members/"],
             },
+            "forum": forum_cfg,
         }
         return "forums", descriptor, level, handle
 
     level, handle = _classify_deep_url_level(normalized_url, target_tree, ld_types, "gallery_catalog")
+    artist_prefixes = [
+        "/pornstars/",
+        "/pornstar/",
+        "/models/",
+        "/model/",
+        "/artists/",
+        "/artist/",
+        "/girls/",
+        "/actresses/",
+        "/performers/",
+    ]
+    channel_prefixes = [
+        "/channels/",
+        "/channel/",
+        "/studios/",
+        "/studio/",
+        "/sites/",
+        "/paysites/",
+        "/creators/",
+        "/producers/",
+    ]
+    all_hrefs_low: list[str] = []
+    for t in trees:
+        for a in t.css("a[href]"):
+            raw_href = (a.attributes.get("href") or "").strip()
+            if raw_href:
+                all_hrefs_low.append(raw_href.lower())
+
+    has_thumbwook = any(t.css_first(".thumbwook") is not None for t in trees)
+    if has_thumbwook:
+        tile_selector = "ul#tiles li.thumbwook, li.thumbwook"
+    elif card_selector and card_selector != "article, li, div":
+        tile_selector = f"{card_selector}, article, .gallery-item, .album-item, li.thumbwook, .thumb"
+    else:
+        tile_selector = "article, .gallery-item, .album-item, li.thumbwook, .thumb"
+
+    album_seg_candidates = ("/galleries/", "/gallery/", "/albums/", "/album/", "/pics/", "/photos/", "/sets/")
+    album_seg_counts: Counter[str] = Counter()
+    gallery_card_paths: set[str] = set()
+    origin_host = (urlsplit(origin).hostname or "").lower().removeprefix("www.")
+    for a in root_tree.css("a[href]"):
+        if a.css_first("img") is None:
+            continue
+        raw_href = (a.attributes.get("href") or "").strip()
+        if not raw_href or raw_href.startswith(("#", "javascript:", "mailto:")):
+            continue
+        linked = urlsplit(urljoin(origin + "/", raw_href))
+        linked_host = (linked.hostname or "").lower().removeprefix("www.")
+        if linked_host and origin_host and linked_host != origin_host:
+            continue
+        path_low = (linked.path or "/").lower()
+        if path_low == "/":
+            continue
+        for seg in album_seg_candidates:
+            if seg in path_low:
+                album_seg_counts[seg] += 1
+        if not any(p in path_low for p in (*artist_prefixes, *channel_prefixes, "/tag/", "/tags/", "/category/", "/categories/", "/page/")):
+            gallery_card_paths.add(path_low)
+
+    album_path_segment = ""
+    if album_seg_counts:
+        best_seg, best_cnt = album_seg_counts.most_common(1)[0]
+        if best_cnt >= 2:
+            album_path_segment = best_seg
+
+    tag_singular_cnt = sum(1 for h in all_hrefs_low if "/tag/" in h)
+    tag_plural_cnt = sum(1 for h in all_hrefs_low if "/tags/" in h)
+    tag_path_segment = "/tag/" if tag_singular_cnt > tag_plural_cnt else "/tags/"
+
+    has_srch_php_api = any(
+        "/search/srch.php" in (s.text() or "").lower()
+        for t in trees
+        for s in t.css("script")
+    )
+    has_thumb_upgrade = "/460/" in combined_html or "/300/" in combined_html
+    has_wp_page_nav = any(re.search(r"/page/\d+/?(?:$|[?#])", h) for h in all_hrefs_low)
+
+    if has_srch_php_api:
+        root_mode = "api_list"
+    elif (album_path_segment and album_seg_counts[album_path_segment] >= 4) or len(gallery_card_paths) >= 4:
+        root_mode = "latest_feed"
+    else:
+        root_mode = "category_first"
+
+    directories: dict[str, dict[str, str]] = {"categories": {"pathTemplate": "/"}}
+    for pref in artist_prefixes:
+        if any(pref in h for h in all_hrefs_low):
+            directories["artists"] = {"pathTemplate": pref}
+            break
+    for pref in channel_prefixes:
+        if any(pref in h for h in all_hrefs_low):
+            directories["channels"] = {"pathTemplate": pref}
+            break
+    if any(tag_path_segment in h for h in all_hrefs_low):
+        directories["tags"] = {"pathTemplate": tag_path_segment}
+
+    browse_cfg: dict[str, Any] = {
+        "searchPathTemplate": search_tmpl,
+        "albumPathSegment": album_path_segment,
+        "tagPathSegment": tag_path_segment,
+        "directories": directories,
+    }
+    if has_srch_php_api:
+        browse_cfg["searchApiPath"] = "/search/srch.php"
+        browse_cfg["rankingSubpaths"] = ["recent", "popular", "rating", "views"]
+    if has_thumb_upgrade:
+        browse_cfg["thumbUpgrade"] = ["/460/", "/1280/"]
+    if has_wp_page_nav:
+        browse_cfg["pagedPathTemplate"] = "/page/{page}/"
+
     descriptor = {
         "id": source_id,
         "displayName": display_name,
@@ -1103,7 +1260,7 @@ def synthesize_descriptor_from_html(
         "autoDiscovered": True,
         "contentRating": inferred_rating,
         "iconKind": "gallery_catalog",
-        "rootMode": "category_first",
+        "rootMode": root_mode,
         "catalogModes": ["popular", "recent", "albums"],
         "defaultCategory": "popular",
         "searchCategories": ["all", "profiles", "albums"],
@@ -1115,14 +1272,20 @@ def synthesize_descriptor_from_html(
             "supportsVideosTab": False,
             "supportsPlaylists": False,
             "supportsArtistProfiles": True,
-            "supportsDirectories": False,
-            "directoryKinds": [],
+            "supportsDirectories": bool(directories),
+            "directoryKinds": list(directories.keys()),
         },
-        "browse": {
-            "searchPathTemplate": search_tmpl,
+        "urlHints": {
+            "entityPrefixes": list(
+                dict.fromkeys([*artist_prefixes, *channel_prefixes, tag_path_segment, "/category/", "/categories/"])
+            ),
         },
+        "browse": browse_cfg,
         "selectors": {
             "cardSelector": card_selector,
+            "tile": tile_selector,
+            "artistPrefixes": artist_prefixes,
+            "channelPrefixes": channel_prefixes,
         },
     }
     return "catalogs", descriptor, level, handle

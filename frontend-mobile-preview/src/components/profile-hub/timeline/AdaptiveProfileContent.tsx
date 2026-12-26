@@ -21,6 +21,7 @@ import { useProfileHubLibraryStore } from '../../../store/useProfileHubLibrarySt
 import { canonicalLibraryMediaKey, normalizeCreatorPlaylistToLibraryItem } from '../../../services/profileHubLibraryModel';
 import { useAppStore } from '../../../store/useAppStore';
 import { handleProxiedImageError } from '../../../services/profileHubImageFallback';
+import { formatTimelineDate } from '../../../services/timelineDate';
 
 interface AdaptiveProfileContentProps {
   creator: TimelineCreator;
@@ -717,7 +718,12 @@ export const AdaptiveProfileContent: React.FC<AdaptiveProfileContentProps> = ({
                       </h4>
                       <div className="flex items-center justify-between text-[10px] text-[var(--tl-text-muted)] mt-1.5 font-mono">
                         <span>{video.views || video.resolution || '—'}</span>
-                        <span>{video.date || (isEn ? 'Unknown date' : 'Data desconhecida')}</span>
+                        {(() => {
+                          const dLabel = formatTimelineDate(video, isEn ? 'en-US' : 'pt-BR');
+                          if (!dLabel || dLabel === '—') return null;
+                          const isApprox = (video as { publicationDatePrecision?: string }).publicationDatePrecision === 'approx_relative';
+                          return <span title={video.date || undefined}>{isApprox ? `~${dLabel}` : dLabel}</span>;
+                        })()}
                       </div>
                     </div>
                   </div>
@@ -1123,9 +1129,15 @@ export const AdaptiveProfileContent: React.FC<AdaptiveProfileContentProps> = ({
                         <h4 className="text-xs font-bold text-white line-clamp-2 leading-tight drop-shadow">
                           {album.title}
                         </h4>
-                        <span className="text-[10px] text-gray-300 font-medium mt-0.5 block">
-                          {album.date || (isEn ? 'Unknown date' : 'Data desconhecida')}
-                        </span>
+                        {(() => {
+                          const dLabel = formatTimelineDate(album, isEn ? 'en-US' : 'pt-BR');
+                          if (!dLabel || dLabel === '—') return null;
+                          return (
+                            <span className="text-[10px] text-gray-300 font-medium mt-0.5 block">
+                              {dLabel}
+                            </span>
+                          );
+                        })()}
                       </div>
                     </div>
                   </div>

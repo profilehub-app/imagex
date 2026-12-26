@@ -59,6 +59,7 @@ import { SafeModeSettingsSection } from '../settings/SafeModeSettingsSection';
 import { NotificationsSettingsSection } from '../settings/NotificationsSettingsSection';
 import { TailscaleRemoteAccessCard } from '../settings/TailscaleRemoteAccessCard';
 import { AndroidServerSettingsCard } from '../settings/AndroidServerSettingsCard';
+import { OFFLINE_VIDEO_QUALITY_OPTIONS } from '../common/OfflineVideoQualityDialog';
 import { isAndroidEmbeddedApp } from '../../services/apiBase';
 import {
   getOpenAnimationClass,
@@ -461,6 +462,65 @@ export const SettingsView: React.FC = () => {
 
       {/* Private Mobile Remote Access (Tailscale HTTPS Serve) */}
       <TailscaleRemoteAccessCard variant="settings" />
+
+      {/* Offline Video Quality Preference */}
+      <div className="glass-panel p-4 sm:p-6 rounded-3xl border border-border space-y-4">
+        <div className="flex items-start gap-3">
+          <IconBadge icon={<Download size={16} />} variant="cyan" size="md" />
+          <div className="space-y-1 min-w-0">
+            <h3 className="font-extrabold text-sm text-[var(--text-primary)]">
+              {t.offlineVideoQualityTitle}
+            </h3>
+            <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
+              {t.offlineVideoQualityDesc}
+            </p>
+          </div>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+          {OFFLINE_VIDEO_QUALITY_OPTIONS.map((opt) => {
+            const currentQuality =
+              settings.offlineVideoQuality && settings.offlineVideoQuality !== 'auto'
+                ? settings.offlineVideoQuality
+                : '1080';
+            const active = currentQuality === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                aria-pressed={active}
+                data-testid={`settings-offline-quality-${opt.id}`}
+                onClick={() => {
+                  updateSettings({ offlineVideoQuality: opt.id });
+                  soundEffects.click(settings.soundEnabled);
+                }}
+                className={`min-h-[60px] px-3.5 py-2.5 rounded-xl border text-left flex items-center justify-between gap-2 transition-colors ${
+                  active
+                    ? 'border-[var(--accent-color)] bg-[var(--accent-color)]/[0.12] text-[var(--text-primary)]'
+                    : 'border-transparent bg-[var(--bg-surface-elevated)] hover:bg-[var(--bg-surface-hover)] text-[var(--text-primary)]'
+                }`}
+              >
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold leading-tight text-[var(--text-primary)]">
+                    {t[opt.labelKey]}
+                  </div>
+                  <div className="text-[11px] leading-tight text-[var(--text-secondary)] mt-0.5">
+                    {t[opt.descKey]}
+                  </div>
+                </div>
+                <span
+                  className={`h-5 w-5 shrink-0 inline-flex items-center justify-center rounded-full border ${
+                    active
+                      ? 'border-[var(--accent-color)] bg-[var(--accent-color)] text-white'
+                      : 'border-[var(--border-color)] bg-transparent'
+                  }`}
+                >
+                  {active && <Check size={12} strokeWidth={3} />}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
 
       {/* Community & Project Support Card */}
       {(() => {

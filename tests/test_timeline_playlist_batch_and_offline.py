@@ -269,3 +269,73 @@ def test_resolve_offline_volatile_cdn_skips_fast_path_and_remuxes_hls(monkeypatc
     assert len(resolve_calls) == 4
     assert res_na["is_hls"] is True
     assert "/api/profile-hub/timeline/offline-mp4?" in res_na["proxy_url"]
+
+
+def test_resolve_offline_gvideo_placeholder_http_410_and_quality_forwarding(monkeypatch: pytest.MonkeyPatch):
+    """Regression: gvideo.eporner.com is rejected, SourceVideoUnavailableError returns HTTP 410, and quality params forward."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from src.server.timeline_video_save import _is_placeholder_video_url, timeline_video_router
+    from src.server.video_playback_diagnostics import SourceVideoUnavailableError
+
+    assert _is_placeholder_video_url("https://gvideo.eporner.com/abc123/abc123.mp4") is True
+
+    fake_safety = _FakeSafety()
+    monkeypatch.setattr(
+        "src.server.timeline_video_save.get_content_safety_service",
+        lambda: fake_safety,
+    )
+
+    seen_kwargs: list[dict] = []
+
+    async def _unavail_resolve(_vid, page, preferred_height=None, quality_mode="auto"):
+        seen_kwargs.append({"page": page, "preferred_height": preferred_height, "quality_mode": quality_mode})
+        if "deleted" in page:
+            raise SourceVideoUnavailableError("removed", status_code=410, source_url=page)
+        return {
+            "stream_url": "https://cdn.example.com/hls/master.m3u8",
+            "duration_seconds": 120,
+        }
+
+    saver = TimelineVideoSaver(
+        MagicMock(),
+        sanitize_folder=lambda s: s,
+        folder_db=Path(":memory:"),
+        resolve=_unavail_resolve,
+    )
+    app = FastAPI()
+    app.include_router(timeline_video_router(saver))
+    client = TestClient(app)
+
+    r_410 = client.post(
+        "/api/profile-hub/timeline/resolve-offline-video",
+        json={
+            "video_id": "del-1",
+            "video_url": "https://www.eporner.com/video-deleted/clip/",
+            "profile_url": "https://www.eporner.com/video-deleted/clip/",
+            "profile_name": "Test",
+            "title": "Deleted",
+            "preferred_height": 720,
+            "quality_mode": "cap",
+        },
+    )
+    assert r_410.status_code == 410
+    assert r_410.json()["detail"] == "source_unavailable"
+    assert seen_kwargs[0]["preferred_height"] == 720
+    assert seen_kwargs[0]["quality_mode"] == "cap"
+
+    r_ok = client.post(
+        "/api/profile-hub/timeline/resolve-offline-video",
+        json={
+            "video_id": "ok-1",
+            "video_url": "https://www.xvideos.com/video.abc/clip",
+            "profile_url": "https://www.xvideos.com/video.abc/clip",
+            "profile_name": "Test",
+            "title": "Live",
+            "preferred_height": 1080,
+            "quality_mode": "cap",
+        },
+    )
+    assert r_ok.status_code == 200
+    assert "preferred_height=1080" in r_ok.json()["proxy_url"]
+    assert "quality_mode=cap" in r_ok.json()["proxy_url"]

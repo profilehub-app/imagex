@@ -31,6 +31,7 @@ import {
   useProfileDirectoryLibraryStore,
 } from '../../../store/useProfileDirectoryLibraryStore';
 import { useAppStore } from '../../../store/useAppStore';
+import { CreatorNotificationBell } from '../../common/CreatorNotificationBell';
 
 export interface CatalogEntityViewProps {
   creator: TimelineCreator;
@@ -157,9 +158,11 @@ export const CatalogEntityView: React.FC<CatalogEntityViewProps> = ({
     ? (isTopicHub ? (isEn ? 'Saved' : 'Salvo') : (isEn ? 'Following' : 'Seguindo'))
     : (isTopicHub
         ? (isEn ? `Save ${entityKindLabel}` : `Salvar ${entityKindLabel}`)
-        : entityKind === 'channel'
-          ? (isEn ? 'Follow Channel' : 'Seguir Canal')
-          : (isEn ? 'Follow Artist' : 'Seguir Artista'));
+        : entityKind === 'subforum'
+          ? (isEn ? 'Follow Community' : 'Seguir Comunidade')
+          : entityKind === 'channel'
+            ? (isEn ? 'Follow Channel' : 'Seguir Canal')
+            : (isEn ? 'Follow Artist' : 'Seguir Artista'));
 
   const handleShare = () => {
     const url = creator.profileUrl;
@@ -205,6 +208,12 @@ export const CatalogEntityView: React.FC<CatalogEntityViewProps> = ({
             {isSaved ? <Check className="h-3.5 w-3.5" /> : <Bookmark className="h-3.5 w-3.5" />}
             <span>{saveLabel}</span>
           </button>
+          <CreatorNotificationBell
+            creatorUrl={creator.profileUrl}
+            source={site}
+            active={isSaved}
+            variant="pill"
+          />
           <button
             type="button"
             onClick={handleShare}

@@ -438,5 +438,5 @@ def test_build_external_push_payload_music_watch_url_and_image():
         discreet=False,
         language="en-US",
     )
-    assert watch_payload["url"] == "/#/watch?url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3Dabc123"
+    assert watch_payload["url"] == "/#/timeline-preview?open=profile&url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3Dabc123&title=Channel"
     assert watch_payload["image"] == "https://i.ytimg.com/vi/abc123/hqdefault.jpg"

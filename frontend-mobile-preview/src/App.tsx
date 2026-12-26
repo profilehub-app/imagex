@@ -11,7 +11,9 @@ import {
 } from './services/backgroundActivityStore';
 import { useScrollRestoration } from './hooks/useScrollRestoration';
 import { useProfileHubStore } from './store/useProfileHubStore';
+import { useProfileTimelineStore } from './store/useProfileTimelineStore';
 import { restoreProfileHubLocation } from './services/profileHubRuntime';
+import { resolveNotificationOpenKind } from './services/notificationNavigation';
 import { Sidebar } from './components/layout/Sidebar';
 import { TopHeader } from './components/layout/TopHeader';
 import { InteractiveMeshBackground } from './components/layout/InteractiveMeshBackground';
@@ -467,14 +469,66 @@ const AppShell: React.FC<AppShellProps> = ({
         return;
       }
 
+      if (hash === 'timeline-preview') {
+        const openParam = params.get('open') || '';
+        const targetUrlParam = (params.get('url') || '').trim();
+        const creatorParam = (params.get('creator') || '').trim();
+        const titleParam = (params.get('title') || '').trim();
+        const sourceParam = (params.get('source') || '').trim();
+        const hasHttpTarget = /^https?:\/\//i.test(targetUrlParam);
+        const hasHttpCreator = /^https?:\/\//i.test(creatorParam);
+
+        if (safetyLocked && (hasHttpTarget || hasHttpCreator)) {
+          navigateToView('home');
+          return;
+        }
+        if (!safetyLocked && hasHttpTarget) {
+          const allowedOpen = ['video', 'album', 'forum_thread', 'profile'];
+          const openKind = (allowedOpen.includes(openParam) ? openParam : resolveNotificationOpenKind(openParam)) as
+            | 'video'
+            | 'album'
+            | 'forum_thread'
+            | 'profile';
+          useProfileTimelineStore.getState().setPendingTimelineDeepLink({
+            open: openKind,
+            url: targetUrlParam,
+            creatorUrl: hasHttpCreator ? creatorParam : undefined,
+            title: titleParam || undefined,
+            source: sourceParam || undefined,
+          });
+          navigateToView('timeline-preview');
+          window.history.replaceState(null, '', '#/timeline-preview');
+          return;
+        }
+        if (!safetyLocked && hasHttpCreator) {
+          useProfileTimelineStore.getState().setPendingCreatorProfileUrl(creatorParam);
+          navigateToView('timeline-preview');
+          window.history.replaceState(null, '', '#/timeline-preview');
+          return;
+        }
+        navigateToView('timeline-preview');
+        return;
+      }
+
       if (hash === 'watch') {
-        const watchUrlParam = params.get('url');
-        if (!safetyLocked && watchUrlParam && /^https?:\/\//i.test(watchUrlParam.trim())) {
-          useProfileHubStore.getState().requestProfileOpen(watchUrlParam.trim());
-          navigateToView('profile-hub');
-          window.history.replaceState(null, '', '#/profile-hub');
+        const watchUrlParam = (params.get('url') || '').trim();
+        const creatorParam = (params.get('creator') || '').trim();
+        const titleParam = (params.get('title') || '').trim();
+        const sourceParam = (params.get('source') || '').trim();
+        if (!safetyLocked && /^https?:\/\//i.test(watchUrlParam)) {
+          useProfileTimelineStore.getState().setPendingTimelineDeepLink({
+            open: 'video',
+            url: watchUrlParam,
+            creatorUrl: /^https?:\/\//i.test(creatorParam) ? creatorParam : undefined,
+            title: titleParam || undefined,
+            source: sourceParam || undefined,
+          });
+          navigateToView('timeline-preview');
+          window.history.replaceState(null, '', '#/timeline-preview');
+        } else if (safetyLocked) {
+          navigateToView('home');
         } else {
-          navigateToView('profile-hub');
+          navigateToView('timeline-preview');
         }
         return;
       }
@@ -532,9 +586,9 @@ const AppShell: React.FC<AppShellProps> = ({
     if (useAppStore.getState().currentView !== currentView) return;
     if (currentView && currentView !== 'album-detail') {
       const expectedHash = `#/${currentView}`;
-      if ((currentView === 'profile-hub' || currentView === 'music-lab') && window.location.hash.split('?')[0] === expectedHash) return;
+      if ((currentView === 'profile-hub' || currentView === 'music-lab' || currentView === 'timeline-preview') && window.location.hash.split('?')[0] === expectedHash) return;
       if (window.location.hash !== expectedHash) {
-        if (window.location.hash.startsWith('#/profile-hub?') || window.location.hash.startsWith('#/music-lab?')) window.history.pushState(null, '', expectedHash);
+        if (window.location.hash.startsWith('#/profile-hub?') || window.location.hash.startsWith('#/music-lab?') || window.location.hash.startsWith('#/timeline-preview?')) window.history.pushState(null, '', expectedHash);
         else window.history.replaceState(null, '', expectedHash);
       }
     }
@@ -618,7 +672,12 @@ const AppShell: React.FC<AppShellProps> = ({
           void useAppStore.getState().syncServerNotifications();
           return;
         }
-        const candidate = parsed.item && typeof parsed.item === 'object' ? parsed.item : parsed;
+        const candidate =
+          parsed.notification && typeof parsed.notification === 'object'
+            ? parsed.notification
+            : parsed.item && typeof parsed.item === 'object'
+              ? parsed.item
+              : parsed;
         if (candidate && typeof candidate.id === 'string' && typeof candidate.title === 'string') {
           useAppStore.getState().ingestServerNotification(candidate);
         }
@@ -636,6 +695,7 @@ const AppShell: React.FC<AppShellProps> = ({
       }
       es.onopen = () => {
         backoffMs = 1500;
+        void useAppStore.getState().syncServerNotifications();
       };
       es.onmessage = (ev) => {
         backoffMs = 1500;
@@ -689,6 +749,16 @@ const AppShell: React.FC<AppShellProps> = ({
       const musicRoute = typeof data.musicRoute === 'string' ? data.musicRoute.trim() : '';
       const creatorUrl = typeof data.creatorUrl === 'string' ? data.creatorUrl.trim() : '';
       const watchUrl = typeof data.watchUrl === 'string' ? data.watchUrl.trim() : '';
+      const creatorName = typeof data.creatorName === 'string' ? data.creatorName.trim() : '';
+      const creatorAvatarUrl = typeof data.creatorAvatarUrl === 'string' ? data.creatorAvatarUrl.trim() : '';
+      const thumbnailUrl = typeof data.thumbnailUrl === 'string' ? data.thumbnailUrl.trim() : '';
+      const contentKind = typeof data.contentKind === 'string' ? data.contentKind.trim() : '';
+      const sourceId = typeof data.sourceId === 'string' ? data.sourceId.trim() : '';
+      const itemTitle = typeof data.itemTitle === 'string'
+        ? data.itemTitle.trim()
+        : typeof data.title === 'string'
+          ? data.title.trim()
+          : '';
       const settingsSection = typeof data.settingsSection === 'string' ? data.settingsSection.trim() : '';
       const rawUrl = typeof data.url === 'string' ? data.url.trim() : '';
 
@@ -703,14 +773,28 @@ const AppShell: React.FC<AppShellProps> = ({
         navigateToView('music-lab');
         return;
       }
-      if (creatorUrl && !safetyLocked && /^https?:\/\//i.test(creatorUrl)) {
-        useProfileHubStore.getState().requestProfileOpen(creatorUrl);
-        navigateToView('profile-hub');
+      if (watchUrl && !safetyLocked && /^https?:\/\//i.test(watchUrl)) {
+        const openKind = resolveNotificationOpenKind(contentKind);
+        useProfileTimelineStore.getState().setPendingTimelineDeepLink({
+          open: openKind,
+          url: watchUrl,
+          creatorUrl: /^https?:\/\//i.test(creatorUrl) ? creatorUrl : undefined,
+          title: itemTitle || undefined,
+          source: sourceId || undefined,
+          thumbnailUrl: thumbnailUrl || undefined,
+          creatorName: creatorName || undefined,
+          creatorAvatarUrl: creatorAvatarUrl || undefined,
+          contentKind: contentKind || undefined,
+        });
+        navigateToView('timeline-preview');
         return;
       }
-      if (watchUrl && !safetyLocked && /^https?:\/\//i.test(watchUrl)) {
-        useProfileHubStore.getState().requestProfileOpen(watchUrl);
-        navigateToView('profile-hub');
+      if (creatorUrl && !safetyLocked && /^https?:\/\//i.test(creatorUrl)) {
+        useProfileTimelineStore.getState().setPendingCreatorProfileUrl(creatorUrl, {
+          name: creatorName || undefined,
+          avatar: creatorAvatarUrl || null,
+        });
+        navigateToView('timeline-preview');
         return;
       }
       if (rawUrl) {
@@ -720,7 +804,7 @@ const AppShell: React.FC<AppShellProps> = ({
           : rawUrl.startsWith('/')
             ? `#${rawUrl}`
             : `#/${rawUrl}`;
-        if (safetyLocked && (normalizedHash.startsWith('#/profile-hub') || normalizedHash.startsWith('#/watch'))) {
+        if (safetyLocked && (normalizedHash.startsWith('#/profile-hub') || normalizedHash.startsWith('#/watch') || normalizedHash.startsWith('#/timeline-preview?'))) {
           navigateToView('home');
           return;
         }

@@ -26,6 +26,8 @@ export const OverlaySyncHost: React.FC = () => {
   const notifications = useAppStore((s) => s.notifications);
   const albums = useAppStore((s) => s.albums);
   const markNotificationsAsRead = useAppStore((s) => s.markNotificationsAsRead);
+  const markNotificationRead = useAppStore((s) => s.markNotificationRead);
+  const clearReadNotifications = useAppStore((s) => s.clearReadNotifications);
   const dismissServerNotification = useAppStore((s) => s.dismissServerNotification);
   const clearAllNotifications = useAppStore((s) => s.clearAllNotifications);
 
@@ -138,6 +140,7 @@ export const OverlaySyncHost: React.FC = () => {
       switch (msg.type) {
         case 'request-state':
           postSnapshot();
+          void useAppStore.getState().syncServerNotifications();
           break;
         case 'toggle-play':
           lastTickBroadcastRef.current = 0;
@@ -191,8 +194,15 @@ export const OverlaySyncHost: React.FC = () => {
         case 'dismiss-notification':
           void dismissServerNotification(msg.id);
           break;
-        default:
+        default: {
+          const extMsg = msg as unknown as { type?: string; id?: string; isRead?: boolean };
+          if (extMsg.type === 'mark-read' && typeof extMsg.id === 'string' && extMsg.id) {
+            void markNotificationRead(extMsg.id, extMsg.isRead ?? true);
+          } else if (extMsg.type === 'clear-read-notifications') {
+            void clearReadNotifications();
+          }
           break;
+        }
       }
     };
 
@@ -204,7 +214,7 @@ export const OverlaySyncHost: React.FC = () => {
       ch.close();
       channelRef.current = null;
     };
-  }, [clearAllNotifications, dismissPlayer, dismissServerNotification, markNotificationsAsRead, postSnapshot]);
+  }, [clearAllNotifications, clearReadNotifications, dismissPlayer, dismissServerNotification, markNotificationRead, markNotificationsAsRead, postSnapshot]);
 
   useEffect(() => {
     postSnapshot();

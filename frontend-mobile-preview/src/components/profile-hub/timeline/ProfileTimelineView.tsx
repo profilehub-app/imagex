@@ -133,6 +133,7 @@ import {
   type TimelineAlgoReason,
 } from '../../../services/timelineAlgoClient';
 import { useAppStore } from '../../../store/useAppStore';
+import { resolveApiUrl } from '../../../services/apiBase';
 
 interface ProfileTimelineViewProps {
   active?: boolean;
@@ -172,6 +173,29 @@ const X_TABS = [
   {scope: 'accounts', en: 'Followed accounts', pt: 'Perfis seguidos'},
 ] as const;
 const xPostId = (post: XPost) => `live-x:${post.id}`;
+
+function buildProxiedDeepLinkImageUrl(rawUrl?: string | null): string | null {
+  const cleaned = typeof rawUrl === 'string' ? rawUrl.trim() : '';
+  if (!cleaned) return null;
+  if (/^data:image\//i.test(cleaned)) return cleaned;
+  if (cleaned.startsWith('/api/proxy-image')) return resolveApiUrl(cleaned);
+  if (!/^https?:\/\//i.test(cleaned)) return null;
+  try {
+    const parsed = new URL(cleaned);
+    if (parsed.pathname === '/api/proxy-image') {
+      const apiBase = resolveApiUrl('/api/proxy-image');
+      const expectedOrigin = /^https?:\/\//i.test(apiBase)
+        ? new URL(apiBase).origin
+        : typeof window !== 'undefined'
+          ? window.location.origin
+          : '';
+      if (expectedOrigin && parsed.origin === expectedOrigin) return cleaned;
+    }
+  } catch {
+    return null;
+  }
+  return resolveApiUrl('/api/proxy-image?url=' + encodeURIComponent(cleaned));
+}
 
 function TimelineFeedNotice({kind, children, action, animate = false}: {
   kind: 'loading' | 'empty' | 'error' | 'end' | 'more';
@@ -281,8 +305,10 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
     pendingCreatorProfileUrl,
     pendingCreatorSeed,
     pendingCreatorReturn,
+    pendingTimelineDeepLink,
     setPendingCreatorProfileUrl,
     setPendingLibraryWatchRestore,
+    setPendingTimelineDeepLink,
     refreshTimeline,
     refreshMissingCreators,
     discoverCreatorCatalog,
@@ -1229,6 +1255,84 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
     const main = timelineRef.current?.closest('main');
     if (main) main.scrollTop = 0;
   }, [closeThreadView, sourceOf]);
+
+  useEffect(() => {
+    if (!active || !pendingTimelineDeepLink) return;
+    const link = pendingTimelineDeepLink;
+    setPendingTimelineDeepLink(null);
+
+    const targetUrl = String(link.url || '').trim();
+    const creatorUrl = String(link.creatorUrl || '').trim();
+    if (!targetUrl && !creatorUrl) return;
+
+    const safeAvatar = buildProxiedDeepLinkImageUrl(link.creatorAvatarUrl);
+    const safeThumb = buildProxiedDeepLinkImageUrl(link.thumbnailUrl);
+
+    if (link.open === 'profile') {
+      const profileTarget = creatorUrl || targetUrl;
+      if (profileTarget) {
+        openWatchCreator(profileTarget, {
+          name: link.creatorName,
+          avatar: safeAvatar,
+        });
+      }
+      return;
+    }
+
+    if (link.open === 'forum_thread') {
+      if (targetUrl) {
+        setGalleryStack([]);
+        void openThreadView(targetUrl, link.title, link.source);
+      }
+      return;
+    }
+
+    const normalizedTarget = targetUrl.replace(/\/+$/, '');
+    const matchedPost = posts.find((p) => {
+      const candidates = [p.originalUrl, p.videoUrl, p.albumUrl, p.streamResolverUrl];
+      return candidates.some((c) => typeof c === 'string' && c.trim().replace(/\/+$/, '') === normalizedTarget);
+    });
+    const resolvedSource = link.source || resolveTimelinePlatform(targetUrl) || 'generic';
+    const syntheticPost: TimelinePost = matchedPost || {
+      id: `notif-${link.open}:${targetUrl}`,
+      creatorId: creatorUrl ? `creator:${creatorUrl}` : `${resolvedSource}:notif`,
+      creatorName: link.creatorName || '',
+      creatorHandle: '',
+      creatorAvatar: safeAvatar || '',
+      type: link.open === 'album' ? 'album' : 'video',
+      source: resolvedSource,
+      sourcePage: creatorUrl || targetUrl,
+      originalUrl: targetUrl,
+      albumUrl: link.open === 'album' ? targetUrl : undefined,
+      videoUrl: link.open === 'video' ? targetUrl : undefined,
+      streamResolverUrl: link.open === 'video' ? targetUrl : undefined,
+      thumbnail: safeThumb || '',
+      title: link.title || '',
+      comments: [],
+      likes: null,
+      date: '',
+      isShort: link.contentKind === 'short',
+    };
+
+    if (link.open === 'album') {
+      openGalleryView(syntheticPost);
+      return;
+    }
+
+    // Default: open video watch viewer directly
+    setGalleryStack([]);
+    closeThreadView();
+    const handoff: TimelinePlaybackHandoff = {
+      currentTime: 0,
+      isMuted: false,
+      isPlaying: true,
+    };
+    openWatchSession({
+      post: syntheticPost,
+      handoff,
+      authorUrl: engagementSourceUrl(creatorUrl || creatorProfiles[syntheticPost.creatorId]?.profileUrl) || undefined,
+    });
+  }, [active, pendingTimelineDeepLink, setPendingTimelineDeepLink, posts, creatorProfiles, openGalleryView, closeThreadView]);
 
   const closeGalleryView = useCallback(() => {
     setGalleryStack((prev) => prev.slice(0, -1));

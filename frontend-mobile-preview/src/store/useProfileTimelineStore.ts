@@ -139,6 +139,20 @@ export interface CreatorWatchReturnTarget {
   preferDesktopPreview?: boolean;
 }
 
+export type TimelineDeepLinkOpenKind = 'video' | 'album' | 'forum_thread' | 'profile';
+
+export interface PendingTimelineDeepLink {
+  open: TimelineDeepLinkOpenKind;
+  url: string;
+  creatorUrl?: string;
+  title?: string;
+  source?: string;
+  thumbnailUrl?: string;
+  creatorName?: string;
+  creatorAvatarUrl?: string;
+  contentKind?: string;
+}
+
 export interface TimelineDirectorySlice {
   items: TimelineDirectoryItem[];
   page: number;
@@ -243,6 +257,7 @@ interface ProfileTimelineState {
   pendingCreatorSeed: { name?: string; avatar?: string | null } | null;
   pendingCreatorReturn: CreatorWatchReturnTarget | null;
   pendingLibraryWatchRestore: CreatorWatchReturnTarget | null;
+  pendingTimelineDeepLink: PendingTimelineDeepLink | null;
   setPendingCreatorProfileUrl: (
     url: string | null,
     seed?: { name?: string; avatar?: string | null } | null,
@@ -250,6 +265,7 @@ interface ProfileTimelineState {
   ) => void;
   setPendingLibraryWatchRestore: (target: CreatorWatchReturnTarget | null) => void;
   clearPendingLibraryWatchRestore: () => void;
+  setPendingTimelineDeepLink: (link: PendingTimelineDeepLink | null) => void;
   toggleFollowCreator: (creator: string | TimelineCreator) => boolean;
   openComments: (postId: string) => void;
   closeComments: () => void;
@@ -613,6 +629,7 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
   pendingCreatorSeed: null,
   pendingCreatorReturn: null,
   pendingLibraryWatchRestore: null,
+  pendingTimelineDeepLink: null,
   setPendingCreatorProfileUrl: (url, seed = null, returnTarget = null) =>
     set({
       pendingCreatorProfileUrl: url,
@@ -621,6 +638,7 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
     }),
   setPendingLibraryWatchRestore: (target) => set({ pendingLibraryWatchRestore: target }),
   clearPendingLibraryWatchRestore: () => set({ pendingLibraryWatchRestore: null }),
+  setPendingTimelineDeepLink: (link) => set({ pendingTimelineDeepLink: link }),
 
   loadTimelineData: () => {
     if (timelineBootstrapRequest) return timelineBootstrapRequest;
@@ -1219,6 +1237,7 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
       pendingCreatorSeed: null,
       pendingCreatorReturn: null,
       pendingLibraryWatchRestore: null,
+      pendingTimelineDeepLink: null,
       searchQuery: '',
     });
   },

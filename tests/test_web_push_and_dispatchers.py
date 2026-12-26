@@ -73,7 +73,7 @@ def test_discreet_payload_strips_creator_details():
     discreet_en = build_external_push_payload(item, discreet=True, language="en-US")
     assert "Artist Name" not in discreet_en["title"]
     assert "Artist Name" not in discreet_en["body"]
-    assert discreet_en["url"] == "/#/profile-hub"
+    assert discreet_en["url"] == "/#/timeline-preview"
 
     normal = build_external_push_payload(item, discreet=False, language="en-US")
     assert normal["title"] == "Artist Name"

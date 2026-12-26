@@ -5,11 +5,12 @@ IDs from the requested profile page are accepted. Missing IDs use the official
 ID method. No credentials, media, disk cache or library writes.
 """
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, tzinfo
 import json
 import re
 from urllib.parse import urlencode, urlsplit, urlunsplit
 import weakref
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpcore
 import httpx
@@ -17,8 +18,69 @@ from selectolax.lexbor import LexborHTMLParser
 from .profile_hub_providers import match_ytdlp_video_id
 
 from src.core.network_profiles import get_enrichment_api_url
+from .media_dates_cache import get_media_dates_cache
 from .profile_directory_transport import DirectoryFetchError, REQUEST_TIMEOUT, _read_bounded_listing
 from .profile_hub_execution import https_url
+
+class _EuropeBerlinTZ(tzinfo):
+    """Pure-Python EU CET/CEST fallback when system/tzdata lacks Europe/Berlin."""
+
+    _CET = timedelta(hours=1)
+    _CEST = timedelta(hours=2)
+    _ZERO = timedelta(0)
+
+    @staticmethod
+    def _last_sunday(year: int, month: int) -> int:
+        last_day = datetime(year, month, 31)
+        return 31 - ((last_day.weekday() + 1) % 7)
+
+    def _is_dst(self, dt: datetime) -> bool:
+        naive = dt.replace(tzinfo=None)
+        year = naive.year
+        spring = datetime(year, 3, self._last_sunday(year, 3), 2, 0, 0)
+        spring_end = spring + timedelta(hours=1)
+        if spring <= naive < spring_end:
+            return dt.fold == 1
+        autumn = datetime(year, 10, self._last_sunday(year, 10), 2, 0, 0)
+        autumn_end = autumn + timedelta(hours=1)
+        if autumn <= naive < autumn_end:
+            return dt.fold == 0
+        return spring_end <= naive < autumn
+
+    def utcoffset(self, dt: datetime | None) -> timedelta | None:
+        if dt is None:
+            return None
+        return self._CEST if self._is_dst(dt) else self._CET
+
+    def dst(self, dt: datetime | None) -> timedelta | None:
+        if dt is None:
+            return None
+        return self._CET if self._is_dst(dt) else self._ZERO
+
+    def tzname(self, dt: datetime | None) -> str | None:
+        if dt is None:
+            return None
+        return "CEST" if self._is_dst(dt) else "CET"
+
+    def fromutc(self, dt: datetime) -> datetime:
+        naive = dt.replace(tzinfo=None)
+        year = naive.year
+        spring_utc = datetime(year, 3, self._last_sunday(year, 3), 1, 0, 0)
+        autumn_utc = datetime(year, 10, self._last_sunday(year, 10), 1, 0, 0)
+        if spring_utc <= naive < autumn_utc:
+            return (naive + self._CEST).replace(tzinfo=self, fold=0)
+        fold = 1 if autumn_utc <= naive < autumn_utc + timedelta(hours=1) else 0
+        return (naive + self._CET).replace(tzinfo=self, fold=fold)
+
+
+def _load_berlin_tz() -> tzinfo:
+    try:
+        return ZoneInfo("Europe/Berlin")
+    except (ZoneInfoNotFoundError, Exception):
+        return _EuropeBerlinTZ()
+
+
+_BERLIN_TZ = _load_berlin_tz()
 
 # Official API protocol bound: provider /api/v2/ . This does not
 # limit the profile catalog; only one already-discovered page is enriched.
@@ -37,8 +99,30 @@ def video_identity(url):
     return match_ytdlp_video_id(url)
 
 
+def normalize_portal_grid_added_to_utc(raw: str) -> dict[str, str]:
+    """Normalize naive Europe/Berlin (CET/CEST) API v2 timestamp to UTC ISO-8601 safely across DST."""
+    naive = datetime.strptime(raw, '%Y-%m-%d %H:%M:%S')
+    day_str = naive.date().isoformat()
+    # Midnight timestamps indicate date-only precision
+    if naive.hour == 0 and naive.minute == 0 and naive.second == 0:
+        return {'day': day_str, 'raw': raw, 'published_at': day_str, 'precision': 'day'}
+    dt_f0 = naive.replace(tzinfo=_BERLIN_TZ, fold=0)
+    dt_f1 = naive.replace(tzinfo=_BERLIN_TZ, fold=1)
+    utc0 = dt_f0.astimezone(timezone.utc)
+    utc1 = dt_f1.astimezone(timezone.utc)
+    if utc0 != utc1:
+        # Ambiguous autumn DST overlap: preserve confirmed calendar day instead of guessing hour
+        return {'day': day_str, 'raw': raw, 'published_at': day_str, 'precision': 'day'}
+    return {
+        'day': day_str,
+        'raw': raw,
+        'published_at': utc0.strftime('%Y-%m-%dT%H:%M:%SZ'),
+        'precision': 'exact',
+    }
+
+
 def publication_record(record, requested):
-    """Keep source day precision; the API datetime has no declared timezone."""
+    """Normalize provider API datetime (CET/CEST -> UTC ISO-8601) preserving exact DST honesty."""
     if not isinstance(record, dict):
         return None
     identity = record.get('id')
@@ -48,10 +132,10 @@ def publication_record(record, requested):
     if not isinstance(raw, str):
         return None
     try:
-        day = datetime.strptime(raw, '%Y-%m-%d %H:%M:%S').date().isoformat()
+        normalized = normalize_portal_grid_added_to_utc(raw.strip())
     except ValueError:
         return None
-    return identity, {'day':day, 'raw':raw}
+    return identity, normalized
 
 
 async def enrich_video_portal_publication_dates(profile, client, desc, known_video_urls=()):
@@ -248,8 +332,23 @@ async def enrich_publication_dates(profile, client, known_video_urls=()):
     for video in profile.get('canonical_videos', []):
         value = dates.get(video_identity(video.get('originalUrl')))
         if value:
+            prec = value.get('precision') or 'day'
+            pub_iso = value.get('published_at') or value['day']
             video.update(uploadedAt=value['day'], timeAgo=value['day'],
-                         publicationDateRaw=value['raw'], publicationDatePrecision='day')
+                         publishedAt=pub_iso,
+                         publicationDateRaw=value['raw'], publicationDatePrecision=prec)
+            try:
+                if video.get('originalUrl'):
+                    get_media_dates_cache().upsert_media_date(
+                        url=video['originalUrl'],
+                        provider='portal_grid',
+                        published_at=pub_iso,
+                        date_precision=prec,
+                        date_source='api_v2',
+                        status='ok',
+                    )
+            except Exception:
+                pass
     diagnostics.update(observed_count=len(dates), unresolved_count=len(needed)-len(dates)+unrecognized,
                        status='complete' if len(dates)==len(needed) and not unrecognized else 'partial')
     profile['publication_dates'] = diagnostics
@@ -354,7 +453,9 @@ def extract_portal_tube_publication_date(html: str, *, now=None):
                 return parsed
     for selector in (
         'meta[property="video:release_date"]',
+        'meta[property="article:published_time"]',
         'meta[itemprop="uploadDate"]',
+        'meta[itemprop="datePublished"]',
         'meta[name="upload_date"]',
     ):
         node = tree.css_first(selector)
@@ -363,6 +464,21 @@ def extract_portal_tube_publication_date(html: str, *, now=None):
         parsed = _parse_portal_tube_date_candidate(node.attributes.get('content'), now=now)
         if parsed is not None:
             return parsed
+    return None
+
+
+def extract_generic_item_publication_date(html: str, *, now=None):
+    """Extract verified publication date from any video, gallery, forum, or article HTML document."""
+    parsed = extract_portal_tube_publication_date(html, now=now)
+    if parsed is not None:
+        return parsed
+    if not isinstance(html, str) or not html:
+        return None
+    tree = LexborHTMLParser(html)
+    time_node = tree.css_first('time[datetime]')
+    if time_node is not None:
+        dt_attr = time_node.attributes.get('datetime')
+        return _parse_portal_tube_date_candidate(dt_attr, now=now)
     return None
 
 

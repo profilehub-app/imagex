@@ -2,10 +2,16 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
 import ipaddress
+import logging
+import random
 import socket
 import ssl
 import time
+from typing import AsyncIterator, Literal
+import weakref
 import zlib
 from urllib.parse import urljoin, urlsplit
 
@@ -322,6 +328,113 @@ async def _fetch_public_httpx_listing(adapter: DirectoryAdapter, url: str, *, ki
         raise DirectoryFetchError('directory_connection_failed', status=503) from exc
 
 
+logger = logging.getLogger(__name__)
+
+_HIGH_COOLDOWN_SECONDS = 2.0
+_LOW_DEFAULT_MAX_WAIT_SECONDS = 10.0
+_HIGH_RETRY_BACKOFFS: tuple[float, ...] = (0.15, 0.60)
+_RETRY_JITTER_FRACTION = 0.20
+_NON_RETRYABLE_STATUS_CODES = frozenset({400, 401, 403, 404, 410, 451})
+
+
+def _normalize_host(host_or_url: str) -> str:
+    raw = (host_or_url or "").strip()
+    if not raw:
+        return "unknown"
+    if "://" in raw:
+        return (urlsplit(raw).hostname or "unknown").lower()
+    return raw.split("/", 1)[0].split(":", 1)[0].lower() or "unknown"
+
+
+@dataclass
+class _HostGateState:
+    high_inflight: int = 0
+    low_inflight: int = 0
+    high_cooldown_until: float = 0.0
+    changed: asyncio.Event = field(default_factory=asyncio.Event)
+
+
+class HostPriorityGate:
+    """Per-event-loop, host-scoped HIGH/LOW priority gate (100% cancel-safe release)."""
+
+    def __init__(self, *, cooldown_seconds: float = _HIGH_COOLDOWN_SECONDS) -> None:
+        self._cooldown_seconds = float(cooldown_seconds)
+        self._loops: weakref.WeakKeyDictionary[
+            asyncio.AbstractEventLoop, dict[str, _HostGateState]
+        ] = weakref.WeakKeyDictionary()
+
+    def _state(self, host_or_url: str) -> _HostGateState:
+        loop = asyncio.get_running_loop()
+        host = _normalize_host(host_or_url)
+        hosts = self._loops.get(loop)
+        if hosts is None:
+            hosts = {}
+            self._loops[loop] = hosts
+        state = hosts.get(host)
+        if state is None:
+            state = _HostGateState()
+            hosts[host] = state
+        return state
+
+    @asynccontextmanager
+    async def high(self, host_or_url: str) -> AsyncIterator[None]:
+        state = self._state(host_or_url)
+        state.high_inflight += 1
+        try:
+            yield
+        finally:
+            # Synchronous release: zero await, immune to CancelledError
+            state.high_inflight = max(0, state.high_inflight - 1)
+            state.high_cooldown_until = max(
+                state.high_cooldown_until,
+                time.monotonic() + self._cooldown_seconds,
+            )
+            state.changed.set()
+
+    @asynccontextmanager
+    async def low(
+        self,
+        host_or_url: str,
+        *,
+        max_wait: float = _LOW_DEFAULT_MAX_WAIT_SECONDS,
+    ) -> AsyncIterator[bool]:
+        state = self._state(host_or_url)
+        deadline = time.monotonic() + max(0.0, float(max_wait))
+        acquired = False
+        try:
+            while True:
+                state.changed.clear()
+                now = time.monotonic()
+                cooldown_left = state.high_cooldown_until - now
+                if state.high_inflight == 0 and state.low_inflight == 0 and cooldown_left <= 0:
+                    state.low_inflight += 1
+                    acquired = True
+                    break
+                remaining = deadline - now
+                if remaining <= 0:
+                    yield False
+                    return
+                wait_for_sec = (
+                    remaining
+                    if (state.high_inflight > 0 or state.low_inflight > 0)
+                    else min(cooldown_left, remaining)
+                )
+                try:
+                    await asyncio.wait_for(state.changed.wait(), timeout=max(0.005, wait_for_sec))
+                except (TimeoutError, asyncio.TimeoutError):
+                    if time.monotonic() >= deadline:
+                        yield False
+                        return
+            yield True
+        finally:
+            if acquired:
+                state.low_inflight = max(0, state.low_inflight - 1)
+                state.changed.set()
+
+
+host_priority_gate = HostPriorityGate()
+
+
 class _SharedRead:
     def __init__(self, task: asyncio.Task):
         self.task = task
@@ -329,21 +442,61 @@ class _SharedRead:
 
 
 def _is_retryable_fetch_error(exc: DirectoryFetchError) -> bool:
-    return exc.status in (503, 504) or exc.code in _RETRYABLE_FETCH_CODES
+    if exc.status in _NON_RETRYABLE_STATUS_CODES:
+        return False
+    return exc.status in (502, 503, 504) or exc.code in _RETRYABLE_FETCH_CODES
 
 
-async def _fetch_with_transient_retry(adapter: DirectoryAdapter, url: str, *, kind: str | None = None) -> tuple[str, str]:
+def _jittered_backoff(base_seconds: float) -> float:
+    jitter = random.uniform(1.0 - _RETRY_JITTER_FRACTION, 1.0 + _RETRY_JITTER_FRACTION)
+    return base_seconds * jitter
+
+
+async def _fetch_with_transient_retry(
+    adapter: DirectoryAdapter,
+    url: str,
+    *,
+    kind: str | None = None,
+    priority: Literal["high", "low"] = "high",
+) -> tuple[str, str]:
+    host = _normalize_host(url)
+    max_retries = len(_HIGH_RETRY_BACKOFFS) if priority == "high" else 0
+    total_attempts = max_retries + 1
     last_error: DirectoryFetchError | None = None
-    for attempt in range(2):
+    for attempt in range(total_attempts):
+        t0 = time.monotonic()
         try:
             if kind is None:
-                return await _fetch_public_httpx_listing(adapter, url)
-            return await _fetch_public_httpx_listing(adapter, url, kind=kind)
+                result = await _fetch_public_httpx_listing(adapter, url)
+            else:
+                result = await _fetch_public_httpx_listing(adapter, url, kind=kind)
+            elapsed_ms = int((time.monotonic() - t0) * 1000)
+            logger.info(
+                "[WATCH-FETCH] host=%s priority=%s attempt=%d elapsed_ms=%d status=200 code=ok action=ok",
+                host,
+                priority,
+                attempt + 1,
+                elapsed_ms,
+            )
+            return result
         except DirectoryFetchError as exc:
             last_error = exc
-            if attempt >= 1 or not _is_retryable_fetch_error(exc):
+            elapsed_ms = int((time.monotonic() - t0) * 1000)
+            can_retry = attempt < max_retries and _is_retryable_fetch_error(exc)
+            action = "retry" if can_retry else "fail"
+            logger.warning(
+                "[WATCH-FETCH] host=%s priority=%s attempt=%d elapsed_ms=%d status=%s code=%s action=%s",
+                host,
+                priority,
+                attempt + 1,
+                elapsed_ms,
+                exc.status if exc.status is not None else "-",
+                exc.code or "-",
+                action,
+            )
+            if not can_retry:
                 raise
-            await asyncio.sleep(0.05)
+            await asyncio.sleep(_jittered_backoff(_HIGH_RETRY_BACKOFFS[attempt]))
     assert last_error is not None
     raise last_error
 

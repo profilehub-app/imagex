@@ -8,6 +8,7 @@ import base64
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 import threading
 from typing import Any, Callable
@@ -32,16 +33,134 @@ _DEFAULT_WATCH_CADENCE_SECONDS = 120
 _VALID_LANGUAGES = {"pt-BR", "en-US"}
 _VALID_TYPES = {"info", "success", "warning", "error"}
 _VALID_CATEGORIES = {"creator", "announcement", "update", "local", "music"}
+_HHMM_RE = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+_DIGEST_WINDOW_SECONDS = 600.0
+_MAX_GROUPED_ITEMS = 10
+
+
+def _validate_hhmm(value: Any, field_name: str) -> str:
+    cleaned = str(value or "").strip()
+    if not _HHMM_RE.match(cleaned):
+        raise ValueError(f"{field_name} must use HH:MM format (00:00-23:59)")
+    return cleaned
+
+
+def _parse_hhmm_minutes(value: str, fallback: int) -> int:
+    cleaned = str(value or "").strip()
+    if not _HHMM_RE.match(cleaned):
+        return fallback
+    hh, mm = cleaned.split(":", 1)
+    return int(hh) * 60 + int(mm)
+
+
+def _parse_iso_utc(raw: Any) -> datetime | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    text = raw.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(text)
+        return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+    except ValueError:
+        return None
+
+
+def _sanitize_grouped_item(raw: Any, fallback_kind: str = "") -> dict[str, str] | None:
+    if not isinstance(raw, dict):
+        return None
+    item_id = str(raw.get("id") or "").strip()
+    url = str(raw.get("url") or "").strip()
+    title = str(raw.get("title") or "").strip()
+    if not (item_id or url or title):
+        return None
+    out: dict[str, str] = {
+        "id": item_id or url or uuid.uuid4().hex[:10],
+        "title": title,
+        "url": url,
+    }
+    thumb = str(raw.get("thumbnailUrl") or "").strip()
+    if thumb:
+        out["thumbnailUrl"] = thumb
+    kind = str(raw.get("kind") or fallback_kind or "").strip()
+    if kind:
+        out["kind"] = kind
+    pub = str(raw.get("publishedAt") or "").strip()
+    if pub:
+        out["publishedAt"] = pub
+    return out
+
+
+def format_digest_message(
+    content_kind: str,
+    count: int,
+    lead_title: str,
+    language: str,
+) -> str:
+    """Format YouTube-grade bilingual notification digest summary."""
+    is_pt = str(language or "en-US").lower().startswith("pt")
+    kind = (content_kind or "item").strip().lower()
+    title = (lead_title or "").strip()
+    n = max(1, int(count))
+
+    pt_nouns: dict[str, tuple[str, str]] = {
+        "video": ("novo vídeo", "novos vídeos"),
+        "short": ("novo short", "novos shorts"),
+        "album": ("novo álbum", "novos álbuns"),
+        "photo": ("nova foto", "novas fotos"),
+        "pin": ("novo pin", "novos pins"),
+        "gif": ("novo GIF", "novos GIFs"),
+        "post": ("novo post", "novos posts"),
+        "forum_thread": ("nova thread", "novas threads"),
+        "forum_post": ("nova resposta", "novas respostas"),
+        "music_release": ("novo lançamento", "novos lançamentos"),
+        "podcast_episode": ("novo episódio", "novos episódios"),
+        "item": ("novo item", "novos itens"),
+    }
+    en_nouns: dict[str, tuple[str, str]] = {
+        "video": ("new video", "new videos"),
+        "short": ("new short", "new shorts"),
+        "album": ("new album", "new albums"),
+        "photo": ("new photo", "new photos"),
+        "pin": ("new pin", "new pins"),
+        "gif": ("new GIF", "new GIFs"),
+        "post": ("new post", "new posts"),
+        "forum_thread": ("new thread", "new threads"),
+        "forum_post": ("new reply", "new replies"),
+        "music_release": ("new release", "new releases"),
+        "podcast_episode": ("new episode", "new episodes"),
+        "item": ("new item", "new items"),
+    }
+
+    if is_pt:
+        sg, pl = pt_nouns.get(kind, pt_nouns["item"])
+        if n == 1:
+            return title if title else f"Publicou 1 {sg}"
+        if title:
+            return f"Publicou {n} {pl}: {title} e mais {n - 1}"
+        return f"Publicou {n} {pl}"
+
+    sg, pl = en_nouns.get(kind, en_nouns["item"])
+    if n == 1:
+        return title if title else f"Posted 1 {sg}"
+    if title:
+        return f"Posted {n} {pl}: {title} and {n - 1} more"
+    return f"Posted {n} {pl}"
 
 
 def _default_config() -> dict[str, Any]:
     return {
         "creatorWatchEnabled": False,
+        "creatorWatchExplicitlyConfigured": False,
         "announcementsEnabled": True,
         "updateAlertsEnabled": True,
         "creatorWatchIntervalMinutes": 30,
         "watchCadenceSeconds": _DEFAULT_WATCH_CADENCE_SECONDS,
         "discreetLockScreen": False,
+        "quietHoursEnabled": False,
+        "quietHoursStart": "23:00",
+        "quietHoursEnd": "07:00",
+        "xAuthenticatedWatchEnabled": True,
         "ntfyEnabled": False,
         "ntfyServerUrl": "https://ntfy.sh",
         "ntfyTopic": "",
@@ -233,6 +352,7 @@ class NotificationsService:
     def _sanitize_loaded_config(raw: dict[str, Any]) -> dict[str, Any]:
         cfg = _default_config()
         cfg["creatorWatchEnabled"] = bool(raw.get("creatorWatchEnabled", False))
+        cfg["creatorWatchExplicitlyConfigured"] = bool(raw.get("creatorWatchExplicitlyConfigured", False))
         cfg["announcementsEnabled"] = bool(raw.get("announcementsEnabled", True))
         cfg["updateAlertsEnabled"] = bool(raw.get("updateAlertsEnabled", True))
         interval = raw.get("creatorWatchIntervalMinutes", 30)
@@ -246,6 +366,12 @@ class NotificationsService:
         else:
             cfg["watchCadenceSeconds"] = _DEFAULT_WATCH_CADENCE_SECONDS
         cfg["discreetLockScreen"] = bool(raw.get("discreetLockScreen", False))
+        cfg["quietHoursEnabled"] = bool(raw.get("quietHoursEnabled", False))
+        raw_qs = str(raw.get("quietHoursStart") or "23:00").strip()
+        cfg["quietHoursStart"] = raw_qs if _HHMM_RE.match(raw_qs) else "23:00"
+        raw_qe = str(raw.get("quietHoursEnd") or "07:00").strip()
+        cfg["quietHoursEnd"] = raw_qe if _HHMM_RE.match(raw_qe) else "07:00"
+        cfg["xAuthenticatedWatchEnabled"] = bool(raw.get("xAuthenticatedWatchEnabled", True))
         cfg["ntfyEnabled"] = bool(raw.get("ntfyEnabled", False))
         try:
             ntfy_url = _validate_https_url(str(raw.get("ntfyServerUrl") or "https://ntfy.sh"))
@@ -334,11 +460,18 @@ class NotificationsService:
                 muted = [url for url in muted if not self._is_creator_url_nsfw(url)]
             return {
                 "creatorWatchEnabled": bool(self._config["creatorWatchEnabled"]),
+                "creatorWatchExplicitlyConfigured": bool(
+                    self._config.get("creatorWatchExplicitlyConfigured", False)
+                ),
                 "announcementsEnabled": bool(self._config["announcementsEnabled"]),
                 "updateAlertsEnabled": bool(self._config["updateAlertsEnabled"]),
                 "creatorWatchIntervalMinutes": int(self._config["creatorWatchIntervalMinutes"]),
                 "watchCadenceSeconds": int(self._config.get("watchCadenceSeconds", _DEFAULT_WATCH_CADENCE_SECONDS)),
                 "discreetLockScreen": bool(self._config["discreetLockScreen"]),
+                "quietHoursEnabled": bool(self._config.get("quietHoursEnabled", False)),
+                "quietHoursStart": str(self._config.get("quietHoursStart") or "23:00"),
+                "quietHoursEnd": str(self._config.get("quietHoursEnd") or "07:00"),
+                "xAuthenticatedWatchEnabled": bool(self._config.get("xAuthenticatedWatchEnabled", True)),
                 "ntfyEnabled": bool(self._config["ntfyEnabled"]),
                 "ntfyServerUrl": str(self._config["ntfyServerUrl"]),
                 "ntfyTopic": str(self._config["ntfyTopic"]),
@@ -351,6 +484,26 @@ class NotificationsService:
                 "musicQuietUntil": self._config.get("musicQuietUntil"),
             }
 
+    def _is_quiet_hours_active_locked(self, now_local: datetime | None = None) -> bool:
+        if not self._config.get("quietHoursEnabled", False):
+            return False
+        start_str = str(self._config.get("quietHoursStart") or "23:00")
+        end_str = str(self._config.get("quietHoursEnd") or "07:00")
+        start_m = _parse_hhmm_minutes(start_str, 23 * 60)
+        end_m = _parse_hhmm_minutes(end_str, 7 * 60)
+        if start_m == end_m:
+            return False
+        ref = now_local if now_local is not None else datetime.now()
+        cur_m = ref.hour * 60 + ref.minute
+        if start_m < end_m:
+            return start_m <= cur_m < end_m
+        return cur_m >= start_m or cur_m < end_m
+
+    def is_quiet_hours_active(self, now_local: datetime | None = None) -> bool:
+        """Return True if Quiet Hours are enabled and now_local falls inside the configured window."""
+        with self._lock:
+            return self._is_quiet_hours_active_locked(now_local=now_local)
+
     def update_config(self, updates: dict[str, Any], safe_mode_enabled: bool | None = None) -> dict[str, Any]:
         with self._lock:
             locked = self._is_safe_mode_locked(safe_mode_enabled)
@@ -359,6 +512,8 @@ class NotificationsService:
                 "announcementsEnabled",
                 "updateAlertsEnabled",
                 "discreetLockScreen",
+                "quietHoursEnabled",
+                "xAuthenticatedWatchEnabled",
                 "ntfyEnabled",
                 "musicReleasesEnabled",
                 "musicPodcastsEnabled",
@@ -366,6 +521,16 @@ class NotificationsService:
             ):
                 if key in updates and updates[key] is not None:
                     self._config[key] = bool(updates[key])
+
+            if "creatorWatchEnabled" in updates and updates["creatorWatchEnabled"] is not None:
+                self._config["creatorWatchExplicitlyConfigured"] = True
+            if "creatorWatchExplicitlyConfigured" in updates and updates["creatorWatchExplicitlyConfigured"] is not None:
+                self._config["creatorWatchExplicitlyConfigured"] = bool(updates["creatorWatchExplicitlyConfigured"])
+
+            if "quietHoursStart" in updates and updates["quietHoursStart"] is not None:
+                self._config["quietHoursStart"] = _validate_hhmm(updates["quietHoursStart"], "quietHoursStart")
+            if "quietHoursEnd" in updates and updates["quietHoursEnd"] is not None:
+                self._config["quietHoursEnd"] = _validate_hhmm(updates["quietHoursEnd"], "quietHoursEnd")
 
             if "musicQuietUntil" in updates:
                 qval = updates.get("musicQuietUntil")
@@ -500,14 +665,161 @@ class NotificationsService:
             "i18nKey",
             "ownerScope",
             "tag",
+            "contentKind",
+            "sourceId",
+            "creatorName",
+            "creatorAvatarUrl",
+            "itemTitle",
+            "qualityBadge",
         ):
             val = item.get(optional_key)
             if isinstance(val, str) and val.strip():
                 entry[optional_key] = val.strip()
+        for int_key in ("mediaCount", "itemCount"):
+            ival = item.get(int_key)
+            if isinstance(ival, int) and not isinstance(ival, bool) and ival >= 0:
+                entry[int_key] = ival
+        if isinstance(item.get("silent"), bool):
+            entry["silent"] = item["silent"]
+        if isinstance(item.get("groupedItems"), list):
+            sanitized_group: list[dict[str, str]] = []
+            fallback_kind = str(entry.get("contentKind") or "")
+            for g in item["groupedItems"]:
+                sg = _sanitize_grouped_item(g, fallback_kind=fallback_kind)
+                if sg is not None:
+                    sanitized_group.append(sg)
+                if len(sanitized_group) >= _MAX_GROUPED_ITEMS:
+                    break
+            if sanitized_group:
+                entry["groupedItems"] = sanitized_group
         if isinstance(item.get("i18nParams"), dict):
             entry["i18nParams"] = dict(item["i18nParams"])
 
-        feed = [existing for existing in self._state["feed"] if existing.get("id") != entry["id"]]
+        # 10-minute smart digest grouping for unread creator notifications of same (creatorUrl, contentKind)
+        feed = list(self._state.get("feed") or [])
+        norm_creator = _normalize_url(str(entry.get("creatorUrl") or ""))
+        content_kind = str(entry.get("contentKind") or "").strip().lower()
+        if (
+            category == "creator"
+            and norm_creator
+            and content_kind
+            and not entry.get("isRead")
+        ):
+            entry_dt = _parse_iso_utc(entry.get("createdAt")) or now
+            match_idx = -1
+            for idx, existing in enumerate(feed):
+                if existing.get("id") == entry["id"]:
+                    match_idx = -1
+                    break
+                if (
+                    existing.get("category") != "creator"
+                    or bool(existing.get("isRead"))
+                    or _normalize_url(str(existing.get("creatorUrl") or "")) != norm_creator
+                    or str(existing.get("contentKind") or "").strip().lower() != content_kind
+                ):
+                    continue
+                ex_dt = _parse_iso_utc(existing.get("createdAt"))
+                if ex_dt is None:
+                    continue
+                if abs((entry_dt - ex_dt).total_seconds()) <= _DIGEST_WINDOW_SECONDS:
+                    match_idx = idx
+                    break
+
+            if match_idx >= 0:
+                existing = dict(feed.pop(match_idx))
+                existing_group = [
+                    g for g in (
+                        _sanitize_grouped_item(x, fallback_kind=content_kind)
+                        for x in (existing.get("groupedItems") or [])
+                    )
+                    if g is not None
+                ]
+                if not existing_group:
+                    synth = _sanitize_grouped_item(
+                        {
+                            "id": existing.get("id"),
+                            "title": existing.get("itemTitle") or existing.get("message") or "",
+                            "url": existing.get("watchUrl") or existing.get("creatorUrl") or "",
+                            "thumbnailUrl": existing.get("thumbnailUrl") or "",
+                            "kind": content_kind,
+                            "publishedAt": existing.get("publishedAt") or "",
+                        },
+                        fallback_kind=content_kind,
+                    )
+                    if synth is not None:
+                        existing_group = [synth]
+
+                incoming_group = list(entry.get("groupedItems") or [])
+                if not incoming_group:
+                    synth_in = _sanitize_grouped_item(
+                        {
+                            "id": entry.get("id"),
+                            "title": entry.get("itemTitle") or entry.get("message") or "",
+                            "url": entry.get("watchUrl") or entry.get("creatorUrl") or "",
+                            "thumbnailUrl": entry.get("thumbnailUrl") or "",
+                            "kind": content_kind,
+                            "publishedAt": entry.get("publishedAt") or "",
+                        },
+                        fallback_kind=content_kind,
+                    )
+                    if synth_in is not None:
+                        incoming_group = [synth_in]
+
+                def _gkey(g: dict[str, str]) -> str:
+                    return (g.get("url") or g.get("id") or "").strip().lower()
+
+                existing_keys = {_gkey(g) for g in existing_group if _gkey(g)}
+                novel_incoming: list[dict[str, str]] = []
+                for g in incoming_group:
+                    gk = _gkey(g)
+                    if gk and gk in existing_keys:
+                        continue
+                    if gk:
+                        existing_keys.add(gk)
+                    novel_incoming.append(g)
+
+                merged_group = (novel_incoming + existing_group)[:_MAX_GROUPED_ITEMS]
+                prev_count = int(existing.get("itemCount") or len(existing_group) or 1)
+                in_count = int(entry.get("itemCount") or len(incoming_group) or 1)
+                if novel_incoming:
+                    add_n = max(len(novel_incoming), in_count) if len(novel_incoming) == len(incoming_group) else len(novel_incoming)
+                    total_count = max(len(merged_group), prev_count + add_n)
+                else:
+                    total_count = max(len(merged_group), prev_count)
+
+                lead_title = str(
+                    entry.get("itemTitle")
+                    or (merged_group[0].get("title") if merged_group else "")
+                    or existing.get("itemTitle")
+                    or ""
+                ).strip()
+                language = str(self._config.get("language") or "en-US")
+
+                existing["timestamp"] = entry["timestamp"]
+                existing["createdAt"] = entry["createdAt"]
+                existing["itemCount"] = total_count
+                existing["groupedItems"] = merged_group
+                existing["message"] = format_digest_message(content_kind, total_count, lead_title, language)
+                if lead_title:
+                    existing["itemTitle"] = lead_title
+                for copy_key in ("watchUrl", "thumbnailUrl", "publishedAt", "creatorAvatarUrl", "creatorName", "sourceId", "qualityBadge"):
+                    if entry.get(copy_key):
+                        existing[copy_key] = entry[copy_key]
+                if "mediaCount" in entry:
+                    existing["mediaCount"] = entry["mediaCount"]
+                if "silent" in entry:
+                    existing["silent"] = entry["silent"]
+                if entry.get("isNsfw"):
+                    existing["isNsfw"] = True
+
+                feed.insert(0, existing)
+                self._state["feed"] = feed[:_FEED_LIMIT]
+                self._save_state()
+                stored_copy = dict(existing)
+                self._broadcast_sse("notification", {"notification": stored_copy})
+                return stored_copy
+
+        feed = [existing for existing in feed if existing.get("id") != entry["id"]]
         feed.insert(0, entry)
         self._state["feed"] = feed[:_FEED_LIMIT]
         self._save_state()
@@ -527,7 +839,10 @@ class NotificationsService:
         client: httpx.AsyncClient | None = None,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         """Persist a notification to the feed and dispatch external push channels when safe."""
-        stored = self.add_notification(item, dispatch_push=False)
+        effective_item = dict(item)
+        if "silent" not in effective_item and self.is_quiet_hours_active():
+            effective_item["silent"] = True
+        stored = self.add_notification(effective_item, dispatch_push=False)
         dispatch_summary = await self.dispatch_to_channels(stored, channel=channel, client=client)
         return stored, dispatch_summary
 
@@ -544,6 +859,33 @@ class NotificationsService:
                     continue
                 out.append(dict(item))
             return out
+
+    def mark_read(
+        self,
+        notification_id: str,
+        is_read: bool = True,
+        safe_mode_enabled: bool | None = None,
+    ) -> int:
+        target_id = str(notification_id or "").strip()
+        if not target_id:
+            return 0
+        updated = 0
+        with self._lock:
+            locked = self._is_safe_mode_locked(safe_mode_enabled)
+            music_locked = self._is_music_safe_mode_locked(safe_mode_enabled)
+            for item in self._state.get("feed") or []:
+                if item.get("id") != target_id:
+                    continue
+                if (locked and item.get("isNsfw")) or (music_locked and item.get("category") == "music"):
+                    return 0
+                if bool(item.get("isRead")) != bool(is_read):
+                    item["isRead"] = bool(is_read)
+                    updated = 1
+                    self._save_state()
+                break
+        if updated:
+            self._broadcast_sse("mark_read", {"id": target_id, "isRead": bool(is_read)})
+        return updated
 
     def mark_all_read(self, safe_mode_enabled: bool | None = None, *, category: str | None = None) -> int:
         with self._lock:
@@ -563,6 +905,121 @@ class NotificationsService:
         if updated:
             self._broadcast_sse("mark_read", {"updated": updated, "category": category})
         return updated
+
+    def clear_read_only(self, safe_mode_enabled: bool | None = None, *, category: str | None = None) -> int:
+        """Remove only read notifications visible under current Safe Mode, preserving unread items."""
+        with self._lock:
+            locked = self._is_safe_mode_locked(safe_mode_enabled)
+            music_locked = self._is_music_safe_mode_locked(safe_mode_enabled)
+            existing = self._state.get("feed") or []
+            kept: list[dict[str, Any]] = []
+            removed = 0
+            for item in existing:
+                hidden_by_safe_mode = (locked and item.get("isNsfw")) or (
+                    music_locked and item.get("category") == "music"
+                )
+                category_mismatch = bool(category and item.get("category") != category)
+                if hidden_by_safe_mode or category_mismatch or not item.get("isRead"):
+                    kept.append(item)
+                else:
+                    removed += 1
+            if removed:
+                self._state["feed"] = kept
+                self._save_state()
+        if removed:
+            self._broadcast_sse("clear", {"removed": removed, "category": category, "readOnly": True})
+        return removed
+
+    def on_favorite_changed(
+        self,
+        url: str,
+        favorited: bool,
+        profile_data: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Keep SQLite watch_targets synchronized with Profile Hub favorites and wake scheduler."""
+        raw_url = str(url or "").strip()
+        if not raw_url or raw_url.startswith("demo:"):
+            return {"ok": True, "action": "ignored"}
+        norm_url = _normalize_url(raw_url)
+        if not norm_url:
+            return {"ok": True, "action": "ignored"}
+        target_key = f"creator:{norm_url}"
+
+        if not favorited:
+            deleted = False
+            try:
+                deleted = self.store.delete_target(target_key, delete_seen=False)
+                if not deleted:
+                    deleted = self.store.delete_target(norm_url, delete_seen=False)
+            except Exception:
+                deleted = False
+            return {"ok": True, "action": "deleted" if deleted else "absent", "targetKey": target_key}
+
+        profile = dict(profile_data) if isinstance(profile_data, dict) else {}
+        source = str(profile.get("source") or profile.get("platform") or profile.get("site") or "").strip().lower()
+        display_name = str(profile.get("name") or profile.get("handle") or norm_url).strip()
+        avatar_url = str(profile.get("avatar_url") or profile.get("avatarUrl") or "").strip()
+
+        adapter = "generic_portal"
+        tier = "tier_b"
+        try:
+            from .creator_watch_adapters import adapter_honesty_tier, detect_creator_adapter
+            from .x_watch_adapter import get_x_session_status
+
+            adapter = detect_creator_adapter(raw_url, source)
+            has_x_session = False
+            if adapter == "x_public":
+                try:
+                    x_stat = get_x_session_status()
+                    has_x_session = bool(x_stat.get("connected") or x_stat.get("hasSavedProfile"))
+                except Exception:
+                    has_x_session = False
+            tier = adapter_honesty_tier(adapter, has_x_session=has_x_session)
+        except Exception:
+            pass
+
+        is_nsfw = False
+        try:
+            safety = get_content_safety_service()
+            cand = {**profile, "url": raw_url, "source": source}
+            is_nsfw = bool(safety.classify_creator(cand).is_nsfw)
+        except Exception:
+            is_nsfw = self._is_creator_url_nsfw(raw_url)
+
+        now_iso = datetime.now(timezone.utc).isoformat()
+        try:
+            self.store.upsert_target(
+                target_key=target_key,
+                kind="creator",
+                url_or_id=raw_url,
+                display_name=display_name,
+                source=source or adapter,
+                avatar_url=avatar_url,
+                adapter=adapter,
+                tier=tier,
+                is_nsfw=is_nsfw,
+                paused=False,
+                next_check_at=now_iso,
+            )
+        except Exception:
+            pass
+
+        auto_enabled = False
+        with self._lock:
+            if not self._config.get("creatorWatchExplicitlyConfigured", False) and not self._config.get(
+                "creatorWatchEnabled", False
+            ):
+                self._config["creatorWatchEnabled"] = True
+                self._save_config()
+                auto_enabled = True
+
+        self.trigger_scheduler_wakeup("favorite_added")
+        return {
+            "ok": True,
+            "action": "upserted",
+            "targetKey": target_key,
+            "autoEnabled": auto_enabled,
+        }
 
     def dismiss_notification(self, notification_id: str) -> bool:
         with self._lock:
@@ -682,6 +1139,8 @@ class NotificationsService:
         item: dict[str, Any],
         channel: str = "all",
         client: httpx.AsyncClient | None = None,
+        *,
+        ignore_quiet_hours: bool = False,
     ) -> dict[str, Any]:
         """Dispatch external Web Push and/or ntfy alerts for an item, pruning expired subscriptions."""
         with self._lock:
@@ -694,6 +1153,16 @@ class NotificationsService:
                     "ntfySent": False,
                     "desktopOsSent": False,
                     "skipped": "safe_mode",
+                }
+            quiet_active = (not ignore_quiet_hours) and (bool(item.get("silent")) or self._is_quiet_hours_active_locked())
+            if quiet_active:
+                return {
+                    "webPushSent": 0,
+                    "webPushPruned": 0,
+                    "ntfySent": False,
+                    "desktopOsSent": False,
+                    "skipped": "quiet_hours",
+                    "errors": [],
                 }
             discreet = bool(self._config.get("discreetLockScreen", False)) or bool(locked)
             language = str(self._config.get("language") or "pt-BR")

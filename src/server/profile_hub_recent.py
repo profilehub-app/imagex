@@ -740,9 +740,9 @@ async def _read_recent_video_portal(
     entity_base = normalize_portal_entity_base_url(safe, conn) or safe
     headers = {**DEFAULT_TRANSPORT_HEADERS, **conn.default_headers(entity_base)}
     sort_mode = (sort or "best").strip().lower()
-    if sort_mode not in ("best", "new", "latest", "rating", "views", "length"):
+    if sort_mode not in ("best", "new", "latest", "newest", "rating", "views", "length"):
         sort_mode = "best"
-    elif sort_mode == "latest":
+    elif sort_mode in ("latest", "newest"):
         sort_mode = "new"
     videos: list[dict] = []
     shorts: list[dict] = []
@@ -1827,6 +1827,106 @@ async def recent_profile(request: RecentProfileRequest):
         # The pinned transport can surface httpcore errors directly. Preserve
         # loaded data through a controlled error, not an unhandled ASGI failure.
         raise HTTPException(502, detail={'code':'recent_source_unavailable'}) from error
+
+
+class HydrateDatesRequest(BaseModel):
+    urls: list[str] = Field(default_factory=list, max_length=16)
+
+
+@router.post('/hydrate-dates')
+async def hydrate_dates(request: HydrateDatesRequest):
+    """Layer-3 bounded background publication-date hydrator strictly routed via HostPriorityGate.low()."""
+    from .media_dates_cache import get_media_dates_cache
+    from .profile_directory_transport import host_priority_gate
+    from .profile_hub_publication_dates import extract_generic_item_publication_date
+
+    safety = get_content_safety_service()
+    safe_urls: list[str] = []
+    for raw in request.urls[:8]:
+        if not isinstance(raw, str):
+            continue
+        cleaned = raw.strip()
+        if not cleaned:
+            continue
+        try:
+            checked = https_url(cleaned)
+            safety.assert_url_allowed(checked, allow_safe_asset_rescue=True)
+            safe_urls.append(checked)
+        except Exception:
+            continue
+
+    if not safe_urls:
+        return {'dates': {}}
+
+    cache = get_media_dates_cache()
+    cached = cache.get_cached_dates(safe_urls)
+    out: dict[str, dict] = {}
+    misses: list[str] = []
+    for u in safe_urls:
+        row = cached.get(u)
+        if row is not None:
+            if row.get('status') == 'ok' and row.get('published_at'):
+                out[u] = {
+                    'publishedAt': row['published_at'],
+                    'precision': row.get('date_precision') or 'day',
+                    'source': row.get('date_source') or 'cache',
+                }
+        else:
+            misses.append(u)
+
+    if misses:
+        async with httpx.AsyncClient(
+            transport=PublicHTTPSHttpxTransport(),
+            timeout=httpx.Timeout(connect=5.0, read=6.0, write=5.0, pool=4.0),
+            follow_redirects=True,
+            max_redirects=3,
+            headers=DEFAULT_TRANSPORT_HEADERS,
+        ) as client:
+            for u in misses[:6]:
+                host = (urlsplit(u).hostname or 'unknown').lower()
+                async with host_priority_gate.low(u, max_wait=4.0) as acquired:
+                    if not acquired:
+                        continue
+                    try:
+                        resp = await client.get(u)
+                    except Exception:
+                        cache.upsert_media_date(
+                            url=u, provider=host, published_at=None,
+                            date_precision='unknown', date_source='none', status='transient_err',
+                        )
+                        continue
+                    if resp.status_code in (404, 410):
+                        cache.upsert_media_date(
+                            url=u, provider=host, published_at=None,
+                            date_precision='unknown', date_source='none', status='not_found',
+                        )
+                        continue
+                    if resp.status_code in (403, 503):
+                        cache.upsert_media_date(
+                            url=u, provider=host, published_at=None,
+                            date_precision='unknown', date_source='none', status='challenge_err',
+                        )
+                        continue
+                    if resp.status_code != 200:
+                        continue
+                    parsed = extract_generic_item_publication_date(resp.text[:1_500_000])
+                    if parsed is not None:
+                        prec = 'day' if parsed.get('precision') == 'day' else 'exact'
+                        cache.upsert_media_date(
+                            url=u, provider=host, published_at=parsed['value'],
+                            date_precision=prec, date_source='json_ld', status='ok',
+                        )
+                        out[u] = {
+                            'publishedAt': parsed['value'],
+                            'precision': prec,
+                            'source': 'json_ld',
+                        }
+                    else:
+                        cache.upsert_media_date(
+                            url=u, provider=host, published_at=None,
+                            date_precision='unknown', date_source='none', status='not_found',
+                        )
+    return {'dates': out}
 
 
 @router.post('/recent-stream')

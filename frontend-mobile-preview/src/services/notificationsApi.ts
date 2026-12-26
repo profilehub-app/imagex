@@ -10,6 +10,10 @@ export interface ServerNotificationsConfig {
   musicPodcastsEnabled?: boolean;
   musicImportsEnabled?: boolean;
   musicQuietUntil?: string | null;
+  quietHoursEnabled?: boolean;
+  quietHoursStart?: string;
+  quietHoursEnd?: string;
+  xAuthenticatedWatchEnabled?: boolean;
   discreetLockScreen: boolean;
   ntfyEnabled: boolean;
   ntfyServerUrl: string;
@@ -29,6 +33,10 @@ export interface ServerNotificationsConfigUpdate {
   musicPodcastsEnabled?: boolean;
   musicImportsEnabled?: boolean;
   musicQuietUntil?: string | null;
+  quietHoursEnabled?: boolean;
+  quietHoursStart?: string;
+  quietHoursEnd?: string;
+  xAuthenticatedWatchEnabled?: boolean;
   discreetLockScreen?: boolean;
   ntfyEnabled?: boolean;
   ntfyServerUrl?: string;
@@ -99,6 +107,93 @@ export interface CheckNowResponse {
   updateNotified: boolean;
   creatorAlerts: number;
   musicAlerts?: number;
+}
+
+export interface WatchTargetSummary {
+  targetKey: string;
+  kind: string;
+  url?: string;
+  urlOrId?: string;
+  displayName: string;
+  source: string;
+  avatarUrl?: string;
+  adapter?: string;
+  tier?: 'tier_a' | 'tier_b' | 'tier_c' | string;
+  isNsfw?: boolean;
+  paused?: boolean;
+  watchedSections?: string[];
+  cadenceSeconds?: number;
+  lastCheckedAt?: string | null;
+  nextCheckAt?: string | null;
+  lastNewItemAt?: string | null;
+  lastStatus?: string;
+  errorStreak?: number;
+  lastError?: string | null;
+  consecutive304?: number;
+  lastKnownPage?: number;
+  resolvedChannelId?: string;
+  resolvedFeedUrl?: string;
+  seenCount?: number;
+  pendingCount?: number;
+  [key: string]: unknown;
+}
+
+export interface HostQuotaSummary {
+  host: string;
+  remaining: number | null;
+  limitTotal: number | null;
+  resetAt: string | null;
+  backoffUntil: string | null;
+  consecutiveErrors: number;
+  lastStatusCode: number | null;
+  updatedAt: string;
+}
+
+export interface XSessionStatus {
+  connected: boolean;
+  hasSavedProfile: boolean;
+  tier: string;
+}
+
+export interface NotificationTargetsResponse {
+  targets: WatchTargetSummary[];
+  hostQuotas: HostQuotaSummary[];
+  xSession: XSessionStatus;
+}
+
+export interface WatchEventRecord {
+  id: number;
+  targetKey: string;
+  provider: string;
+  adapter: string;
+  section: string;
+  eventType: string;
+  httpStatus: number | null;
+  durationMs: number | null;
+  itemsScanned: number;
+  freshCount: number;
+  detail: string;
+  createdAt: string;
+}
+
+export interface CheckTargetNowResponse {
+  ok: boolean;
+  target?: WatchTargetSummary;
+  freshCount: number;
+  status: string;
+  durationMs: number;
+}
+
+export interface UpdateTargetPayload {
+  targetKey: string;
+  paused?: boolean;
+  watchedSections?: string[];
+  resetBaseline?: boolean;
+}
+
+export interface UpdateTargetResponse {
+  ok: boolean;
+  target: WatchTargetSummary;
 }
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
@@ -216,5 +311,51 @@ export const notificationsApi = {
 
   getHealth(): Promise<NotificationHealthResponse> {
     return requestJson<NotificationHealthResponse>('/api/notifications/health');
+  },
+
+  getTargets(): Promise<NotificationTargetsResponse> {
+    return requestJson<NotificationTargetsResponse>('/api/notifications/targets');
+  },
+
+  checkTargetNow(targetKey: string): Promise<CheckTargetNowResponse> {
+    return requestJson<CheckTargetNowResponse>('/api/notifications/targets/check-one', {
+      method: 'POST',
+      body: JSON.stringify({ targetKey }),
+    });
+  },
+
+  updateTarget(payload: UpdateTargetPayload): Promise<UpdateTargetResponse> {
+    return requestJson<UpdateTargetResponse>('/api/notifications/targets', {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async getWatchEvents(targetKey?: string, limit = 50): Promise<WatchEventRecord[]> {
+    const params = new URLSearchParams();
+    if (targetKey) params.set('targetKey', targetKey);
+    params.set('limit', String(limit));
+    const res = await requestJson<{ events?: WatchEventRecord[] } | WatchEventRecord[]>(
+      `/api/notifications/events?${params.toString()}`
+    );
+    if (Array.isArray(res)) return res;
+    return Array.isArray(res?.events) ? res.events : [];
+  },
+
+  markNotificationRead(id: string, isRead = true): Promise<{ ok: boolean; updated: number }> {
+    return requestJson<{ ok: boolean; updated: number }>(
+      `/api/notifications/feed/${encodeURIComponent(id)}/read`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ isRead }),
+      }
+    );
+  },
+
+  clearReadNotifications(): Promise<{ ok: boolean; removed: number }> {
+    return requestJson<{ ok: boolean; removed: number }>(
+      '/api/notifications/feed?read_only=true',
+      { method: 'DELETE' }
+    );
   },
 };

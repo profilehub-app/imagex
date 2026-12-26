@@ -1,6 +1,8 @@
 import React from 'react';
 import {
   ArrowLeft,
+  Bookmark,
+  Check,
   ChevronLeft,
   ChevronRight,
   ExternalLink,
@@ -8,7 +10,15 @@ import {
   Loader2,
   UserRound,
 } from 'lucide-react';
-import type { TimelineActiveThreadState } from '../../../store/useProfileTimelineStore';
+import {
+  useProfileTimelineStore,
+  type TimelineActiveThreadState,
+} from '../../../store/useProfileTimelineStore';
+import {
+  profileShortcutIdentity,
+  useProfileDirectoryLibraryStore,
+} from '../../../store/useProfileDirectoryLibraryStore';
+import { CreatorNotificationBell } from '../../common/CreatorNotificationBell';
 import type { TimelinePhotoItem } from './timelineModel';
 import { handleProxiedImageError } from '../../../services/profileHubImageFallback';
 import { translations } from '../../../i18n/translations';
@@ -39,6 +49,28 @@ export const ForumThreadReaderView: React.FC<ForumThreadReaderViewProps> = ({
 }) => {
   const tBrowse = (translations[isEn ? 'en-US' : 'pt-BR'] as any).timelineBrowse || {};
   const { data, isLoading, error, threadUrl, title, source } = threadState;
+  const toggleFollowCreator = useProfileTimelineStore((s) => s.toggleFollowCreator);
+  const favorites = useProfileDirectoryLibraryStore((s) => s.favorites);
+  const canonicalThreadUrl = String(threadUrl || data?.pageUrl || '').replace(/\/page-?\d+\/?$/i, '').trim();
+  const threadIdentity = profileShortcutIdentity(canonicalThreadUrl);
+  const isThreadFollowed = Boolean(
+    threadIdentity &&
+      favorites.some((item) => item.kind === 'profile' && profileShortcutIdentity(item.url) === threadIdentity),
+  );
+  const handleToggleFollowThread = () => {
+    if (!canonicalThreadUrl) return;
+    toggleFollowCreator({
+      id: canonicalThreadUrl,
+      name: data?.title || title || (isEn ? 'Thread' : 'Tópico'),
+      handle: '',
+      avatar: '',
+      site: source || 'forum',
+      profileUrl: canonicalThreadUrl,
+      entityKind: 'thread',
+      verified: false,
+      stats: { videos: 0, albums: 0 },
+    });
+  };
   const currentPage = data?.currentPage || 1;
   const totalPages = data?.totalPages || 1;
   const normalizedPhotos = (data?.photos || []).map((p) => {
@@ -71,6 +103,30 @@ export const ForumThreadReaderView: React.FC<ForumThreadReaderViewProps> = ({
         </button>
 
         <div className="flex flex-wrap items-center gap-2">
+          {canonicalThreadUrl && (
+            <>
+              <button
+                type="button"
+                onClick={handleToggleFollowThread}
+                aria-pressed={isThreadFollowed}
+                data-thread-follow-btn="true"
+                className={isThreadFollowed ? 'tl-entity-save-btn is-saved' : 'tl-entity-save-btn'}
+              >
+                {isThreadFollowed ? <Check className="h-3.5 w-3.5" /> : <Bookmark className="h-3.5 w-3.5" />}
+                <span>
+                  {isThreadFollowed
+                    ? (isEn ? 'Following' : 'Seguindo')
+                    : (isEn ? 'Follow Thread' : 'Seguir Thread')}
+                </span>
+              </button>
+              <CreatorNotificationBell
+                creatorUrl={canonicalThreadUrl}
+                source={source || 'forum'}
+                active={isThreadFollowed}
+                variant="pill"
+              />
+            </>
+          )}
           {allThreadImages.length > 0 && (
             <button
               type="button"

@@ -94,15 +94,34 @@ async def _read_watch_data(url):
     try:
         async with asyncio.timeout(WATCH_TIMEOUT_SECONDS),_slots:
             if source is not None:
-                from .profile_directory_transport import fetch_source_html_shared
+                from .profile_directory_transport import fetch_source_html_shared, host_priority_gate
                 from .watch_html_cache import put_cached_watch_html
                 fetch_url=source.watch_fetch_url()
-                final,html=await fetch_source_html_shared(source,fetch_url)
+                async with host_priority_gate.high(fetch_url):
+                    final,html=await fetch_source_html_shared(source,fetch_url)
                 put_cached_watch_html(safe,final,html)
                 if fetch_url and fetch_url!=safe:
                     put_cached_watch_html(fetch_url,final,html)
                 data=await asyncio.to_thread(html_watch_data,source,html,final)
                 await _enrich_watch_audience(source,data.get('details'))
+                try:
+                    raw_ud=(data.get('details') or {}).get('upload_date')
+                    if isinstance(raw_ud,str) and raw_ud.strip():
+                        from urllib.parse import urlsplit as _urlsplit
+                        from .media_dates_cache import get_media_dates_cache
+                        from .profile_hub_publication_dates import _parse_portal_tube_date_candidate
+                        parsed_ud=_parse_portal_tube_date_candidate(raw_ud)
+                        if parsed_ud is not None:
+                            get_media_dates_cache().upsert_media_date(
+                                url=safe,
+                                provider=(_urlsplit(safe).hostname or 'unknown').lower(),
+                                published_at=parsed_ud['value'],
+                                date_precision='day' if parsed_ud.get('precision')=='day' else 'exact',
+                                date_source='json_ld',
+                                status='ok',
+                            )
+                except Exception:
+                    pass
                 return data
             from .profile_hub_execution_runtime import PublicHTTPSHttpxTransport
             from .profile_directory_transport import DEFAULT_TRANSPORT_HEADERS

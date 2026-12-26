@@ -7,7 +7,7 @@
  *   and a broken install is rejected rather than replacing the active Service Worker.
  */
 
-const APP_SHELL_CACHE = 'imagex-app-shell-v48';
+const APP_SHELL_CACHE = 'imagex-app-shell-v50';
 const AUXILIARY_PRECACHE = ['/manifest.webmanifest', '/icon-192.png'];
 const SHELL_CACHE_PROGRESS_TYPE = 'IMAGEX_SHELL_CACHE_PROGRESS';
 
@@ -276,12 +276,23 @@ self.addEventListener('push', (event) => {
     image: '',
     timestamp: Date.now(),
     badgeCount: undefined,
+    watchUrl: '',
+    creatorUrl: '',
+    creatorName: '',
+    creatorAvatarUrl: '',
+    thumbnailUrl: '',
+    contentKind: '',
+    sourceId: '',
+    itemTitle: '',
+    musicRoute: '',
+    settingsSection: '',
   };
 
   if (event.data) {
     try {
       const parsed = event.data.json();
       if (parsed && typeof parsed === 'object') {
+        const strField = (val) => (typeof val === 'string' && val.trim() ? val.trim() : '');
         const parsedTimestamp =
           typeof parsed.timestamp === 'number' && Number.isFinite(parsed.timestamp)
             ? parsed.timestamp
@@ -291,13 +302,23 @@ self.addEventListener('push', (event) => {
             ? Math.floor(parsed.badgeCount)
             : undefined;
         payload = {
-          title: typeof parsed.title === 'string' && parsed.title.trim() ? parsed.title : 'ImageX',
+          title: strField(parsed.title) || 'ImageX',
           body: typeof parsed.body === 'string' ? parsed.body : payload.body,
-          tag: typeof parsed.tag === 'string' && parsed.tag.trim() ? parsed.tag : payload.tag,
+          tag: strField(parsed.tag) || payload.tag,
           url: normalizeTargetUrl(parsed.url),
-          image: typeof parsed.image === 'string' && parsed.image.trim() ? parsed.image.trim() : '',
+          image: strField(parsed.image),
           timestamp: parsedTimestamp,
           badgeCount: parsedBadge,
+          watchUrl: strField(parsed.watchUrl),
+          creatorUrl: strField(parsed.creatorUrl),
+          creatorName: strField(parsed.creatorName),
+          creatorAvatarUrl: strField(parsed.creatorAvatarUrl),
+          thumbnailUrl: strField(parsed.thumbnailUrl),
+          contentKind: strField(parsed.contentKind),
+          sourceId: strField(parsed.sourceId),
+          itemTitle: strField(parsed.itemTitle),
+          musicRoute: strField(parsed.musicRoute),
+          settingsSection: strField(parsed.settingsSection),
         };
       }
     } catch {
@@ -306,6 +327,19 @@ self.addEventListener('push', (event) => {
     }
   }
 
+  const notificationData = { url: payload.url };
+  if (payload.watchUrl) notificationData.watchUrl = payload.watchUrl;
+  if (payload.creatorUrl) notificationData.creatorUrl = payload.creatorUrl;
+  if (payload.creatorName) notificationData.creatorName = payload.creatorName;
+  if (payload.creatorAvatarUrl) notificationData.creatorAvatarUrl = payload.creatorAvatarUrl;
+  if (payload.thumbnailUrl) notificationData.thumbnailUrl = payload.thumbnailUrl;
+  if (payload.contentKind) notificationData.contentKind = payload.contentKind;
+  if (payload.sourceId) notificationData.sourceId = payload.sourceId;
+  if (payload.itemTitle) notificationData.itemTitle = payload.itemTitle;
+  if (payload.title && payload.title !== 'ImageX') notificationData.title = payload.title;
+  if (payload.musicRoute) notificationData.musicRoute = payload.musicRoute;
+  if (payload.settingsSection) notificationData.settingsSection = payload.settingsSection;
+
   const notificationOptions = {
     body: payload.body,
     icon: '/icon-192.png',
@@ -313,7 +347,7 @@ self.addEventListener('push', (event) => {
     tag: payload.tag,
     renotify: true,
     timestamp: payload.timestamp,
-    data: { url: payload.url },
+    data: notificationData,
   };
   if (payload.image) {
     notificationOptions.image = payload.image;
@@ -340,8 +374,32 @@ self.addEventListener('push', (event) => {
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const targetUrl = normalizeTargetUrl(event.notification?.data?.url);
+  const rawData = event.notification?.data && typeof event.notification.data === 'object'
+    ? event.notification.data
+    : {};
+  const targetUrl = normalizeTargetUrl(rawData.url);
   const fullUrl = new URL(targetUrl, self.location.origin).href;
+  const navMessage = {
+    type: 'IMAGEX_NOTIFICATION_NAVIGATE',
+    url: targetUrl,
+  };
+  for (const key of [
+    'watchUrl',
+    'creatorUrl',
+    'creatorName',
+    'creatorAvatarUrl',
+    'thumbnailUrl',
+    'contentKind',
+    'sourceId',
+    'itemTitle',
+    'title',
+    'musicRoute',
+    'settingsSection',
+  ]) {
+    if (typeof rawData[key] === 'string' && rawData[key].trim()) {
+      navMessage[key] = rawData[key].trim();
+    }
+  }
 
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientsList) => {
@@ -353,7 +411,7 @@ self.addEventListener('notificationclick', (event) => {
               const targetClient = focused || client;
               try {
                 if (targetClient && typeof targetClient.postMessage === 'function') {
-                  targetClient.postMessage({ type: 'IMAGEX_NOTIFICATION_NAVIGATE', url: targetUrl });
+                  targetClient.postMessage(navMessage);
                 }
               } catch {
                 // Ignore unreachable client postMessage errors.
@@ -363,7 +421,7 @@ self.addEventListener('notificationclick', (event) => {
             .catch(() => {
               try {
                 if (typeof client.postMessage === 'function') {
-                  client.postMessage({ type: 'IMAGEX_NOTIFICATION_NAVIGATE', url: targetUrl });
+                  client.postMessage(navMessage);
                 }
               } catch {
                 // Ignore unreachable client postMessage errors.

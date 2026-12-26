@@ -9,7 +9,7 @@ import {
 import { emitBackgroundNotification, getActivityLanguage } from './backgroundActivityStore';
 import { fetchWatchVideoDetails, type WatchVideoDetails } from './profileHubWatchApi';
 import { fetchProfileHubComments, type SourceTimelineComment } from './profileHubComments';
-import type { VideoItem } from '../types';
+import type { OfflineVideoQuality, VideoItem } from '../types';
 
 export const OFFLINE_TIMELINE_PLAYLISTS_KEY = 'imagex_offline_timeline_playlists_v1';
 export const OFFLINE_TIMELINE_WATCH_META_KEY = 'imagex_offline_timeline_watch_meta_v1';
@@ -36,6 +36,7 @@ export interface PendingPlaylistOfflineQueueEntry {
   startedAt: number;
   updatedAt: number;
   pausedByUser: boolean;
+  quality?: OfflineVideoQuality;
 }
 
 export interface OfflineTimelineWatchMeta {
@@ -402,7 +403,7 @@ function isTransientQueueError(err: unknown): boolean {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return true;
   const msg = err instanceof Error ? err.message : String(err || '');
   if (
-    /video_download_http_(401|403|404|410)|resolve_offline_http_(401|403|404|410)|video_download_invalid_content_type|video_download_too_small_|video_download_not_media_payload|video_stream_unresolved|item_not_saveable_video|QuotaExceededError/i.test(
+    /source_unavailable|safe_mode|offline_volatile_url_expired|video_download_http_(401|403|404|410)|resolve_offline_http_(401|403|404|409|410)|video_download_invalid_content_type|video_download_too_small_|video_download_not_media_payload|video_stream_unresolved|item_not_saveable_video|QuotaExceededError/i.test(
       msg,
     )
   ) {
@@ -477,6 +478,29 @@ export async function hydrateOfflineTimelineThumbnails(offlineIds: string[]): Pr
   };
 }
 
+export function parseDurationTextToSeconds(raw?: string | number | null): number | undefined {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+    return Math.round(raw);
+  }
+  if (typeof raw !== 'string') return undefined;
+  const clean = raw.trim();
+  if (!clean) return undefined;
+  if (/^\d+(?:\.\d+)?$/.test(clean)) {
+    const val = Number(clean);
+    return val > 0 ? Math.round(val) : undefined;
+  }
+  const parts = clean.split(':').map((p) => Number(p.trim()));
+  if (parts.length < 2 || parts.length > 3 || parts.some((n) => !Number.isFinite(n) || n < 0)) {
+    return undefined;
+  }
+  if (parts.length === 2) {
+    const total = parts[0] * 60 + parts[1];
+    return total > 0 ? Math.round(total) : undefined;
+  }
+  const total = parts[0] * 3600 + parts[1] * 60 + parts[2];
+  return total > 0 ? Math.round(total) : undefined;
+}
+
 function buildOfflineVideoItem(
   item: LibraryMediaItem,
   offlineVideoId: string,
@@ -490,6 +514,7 @@ function buildOfflineVideoItem(
     thumbnailUrl || item.thumbnailUrl || '',
     item.sourceUrl || item.creatorUrl,
   );
+  const durationSeconds = parseDurationTextToSeconds(item.duration);
   return {
     id: offlineVideoId,
     title: item.title || 'Timeline Video',
@@ -504,6 +529,7 @@ function buildOfflineVideoItem(
     thumbnailUrl: proxiedThumb,
     sourceUrl: item.sourceUrl || '',
     sourceOrigin: 'web',
+    durationSeconds,
     createdAt: new Date(item.addedAt || Date.now()).toISOString(),
   };
 }
@@ -512,6 +538,7 @@ export async function saveTimelineItemOffline(
   item: LibraryMediaItem,
   playlist?: Pick<LibraryPlaylist, 'id' | 'name' | 'description' | 'coverUrl'>,
   onProgress?: (percent: number) => void,
+  options?: { quality?: OfflineVideoQuality },
 ): Promise<string> {
   if (!isTimelinePlaylistSaveableItem(item)) {
     throw new Error('item_not_saveable_video');
@@ -526,7 +553,7 @@ export async function saveTimelineItemOffline(
     playlist?.name,
   );
   videoItem.storageLocation = 'stream_url';
-  await saveVideoOffline(videoItem, onProgress);
+  await saveVideoOffline(videoItem, onProgress, options?.quality ? { quality: options.quality } : undefined);
 
   // Best-effort offline cache of creator avatar, watch details, and comments (never fails the saved video)
   void (async () => {
@@ -655,9 +682,11 @@ async function runPlaylistOfflineQueue(
     onProgress?: (progress: BatchOfflineProgress) => void;
     signal?: AbortSignal;
     isAutoResume: boolean;
+    quality?: OfflineVideoQuality;
   },
 ): Promise<BatchOfflineResult> {
   const { existingEntry, onProgress, signal, isAutoResume } = options;
+  const chosenQuality = options.quality ?? existingEntry?.quality;
   const total = candidates.length;
   const savedIds: string[] = [];
   const failedItems: Array<{ key: string; title: string; error: string }> = [];
@@ -710,6 +739,7 @@ async function runPlaylistOfflineQueue(
     startedAt: existingEntry?.startedAt ?? now,
     updatedAt: now,
     pausedByUser: false,
+    quality: chosenQuality,
   };
   upsertPendingPlaylistQueue(queueEntry);
 
@@ -778,19 +808,24 @@ async function runPlaylistOfflineQueue(
     persistProgress();
 
     try {
-      const savedId = await saveTimelineItemOffline(item, playlist, (pct) => {
-        onProgress?.({
-          completed,
-          failed,
-          total,
-          currentIndex: i,
-          currentTitle: title,
-          currentPercent: pct,
-          currentItemKey: item.key,
-          done: false,
-          cancelled: false,
-        });
-      });
+      const savedId = await saveTimelineItemOffline(
+        item,
+        playlist,
+        (pct) => {
+          onProgress?.({
+            completed,
+            failed,
+            total,
+            currentIndex: i,
+            currentTitle: title,
+            currentPercent: pct,
+            currentItemKey: item.key,
+            done: false,
+            cancelled: false,
+          });
+        },
+        chosenQuality ? { quality: chosenQuality } : undefined,
+      );
       if (signal?.aborted) {
         cancelled = true;
         existingIds.add(savedId);
@@ -877,6 +912,7 @@ export function saveTimelinePlaylistOffline(
   itemsOverride?: LibraryMediaItem[],
   onProgress?: (progress: BatchOfflineProgress) => void,
   signal?: AbortSignal,
+  options?: { quality?: OfflineVideoQuality },
 ): Promise<BatchOfflineResult> {
   const existingRun = activePlaylistRuns.get(playlist.id);
   if (existingRun) {
@@ -891,6 +927,7 @@ export function saveTimelinePlaylistOffline(
     onProgress,
     signal,
     isAutoResume: false,
+    quality: options?.quality,
   });
   activePlaylistRuns.set(playlist.id, run);
   void run.finally(() => {
@@ -940,6 +977,7 @@ export function resumePendingPlaylistOfflineQueues(): Promise<number> {
         {
           existingEntry: entry,
           isAutoResume: true,
+          quality: entry.quality,
         },
       );
       activePlaylistRuns.set(entry.playlistId, run);

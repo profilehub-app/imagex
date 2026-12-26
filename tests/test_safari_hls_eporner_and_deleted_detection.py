@@ -813,3 +813,176 @@ async def test_window_initials_plain_httpx_404_recovers_via_curl_cffi_200():
     assert res is not None
     assert res["is_hls"] is True
     assert "master.m3u8" in (res["master_hls_url"] or "")
+
+
+def test_four_source_auto_discovered_precedence_and_xvideos_hls_upgrade(client):
+    """Regression: auto_discovered generic regex connectors must not hijack Eporner/Pornhub/xHamster,
+    and _timeline_offline_resolve must upgrade low-res xVideos 360p MP4 to compatible HLS."""
+    from types import SimpleNamespace
+
+    auto_conn = SimpleNamespace(auto_discovered=True)
+
+    # 1. Eporner: skips portal_fast (gvideo 403) and uses embed-player XHR
+    portal_calls = []
+
+    async def _fake_portal(*a, **kw):
+        portal_calls.append(a[0])
+        return {
+            "is_hls": False,
+            "master_hls_url": None,
+            "qualities": [{"height": 720, "label": "720p HD", "streamUrl": "https://gvideo.eporner.com/xyz/xyz.mp4", "codec_rank": 3}],
+        }
+
+    async def _fake_embed_xhr(page_url, raw_hdrs, timeout=9.0, **kw):
+        return {
+            "master_hls_url": "https://vid-s1.eporner.com/hls/xyz/master.m3u8",
+            "duration_seconds": 612,
+            "qualities": [{"height": 1080, "label": "1080p", "streamUrl": "/api/proxy-video-stream?url=https%3A%2F%2Fvid-s1.eporner.com%2F1080.mp4&referer=x", "codec_rank": 3}],
+        }
+
+    with (
+        mock.patch.object(server, "get_content_safety_service", lambda: _PermissiveSafety()),
+        mock.patch("src.server.connector_registry.find_connector_for_url", lambda u: auto_conn),
+        mock.patch.object(server, "matches_direct_extractor_provider", lambda u: (False, None, None)),
+        mock.patch.object(server, "matches_embed_player_provider", lambda u: (True, "xyz", "eporner")),
+        mock.patch.object(server, "_resolve_video_portal_stream_fallback", _fake_portal),
+        mock.patch.object(server, "_resolve_embed_player_xhr_streams", _fake_embed_xhr),
+    ):
+        ep_res = asyncio.run(server.get_video_stream_qualities(url="https://www.eporner.com/video-xyz/test/", referer=None, _t="1"))
+        ep_body = json.loads(ep_res.body)
+        assert portal_calls == []
+        assert ep_body["duration_seconds"] == 612.0
+        assert "vid-s1.eporner.com" in (ep_body["master_hls_url"] or "")
+
+    # 2. xHamster: auto_discovered portal_fast returning AV1+480p triggers window.initials H.264
+    async def _fake_xh_portal(*a, **kw):
+        return {
+            "is_hls": True,
+            "master_hls_url": "/api/proxy-video-stream?url=https%3A%2F%2Fcdn.xhcdn.invalid%2F_TPL_.av1.mp4.m3u8",
+            "qualities": [{"height": 720, "label": "720p HD", "streamUrl": "/api/proxy-video-stream?url=https%3A%2F%2Fcdn.xhcdn.invalid%2F480p.h264.mp4", "codec_rank": 3}],
+        }
+
+    async def _fake_xh_initials(*a, **kw):
+        return {
+            "is_hls": True,
+            "master_hls_url": "/api/proxy-video-stream?url=https%3A%2F%2Fcdn.xhcdn.invalid%2Fh264.m3u8",
+            "qualities": [
+                {"height": 1080, "label": "1080p HD", "streamUrl": "/api/proxy-video-stream?url=https%3A%2F%2Fcdn.xhcdn.invalid%2F1080p.h264.mp4", "codec_rank": 3},
+                {"height": 720, "label": "720p HD", "streamUrl": "/api/proxy-video-stream?url=https%3A%2F%2Fcdn.xhcdn.invalid%2F720p.h264.mp4", "codec_rank": 3},
+            ],
+        }
+
+    with (
+        mock.patch.object(server, "get_content_safety_service", lambda: _PermissiveSafety()),
+        mock.patch("src.server.connector_registry.find_connector_for_url", lambda u: auto_conn),
+        mock.patch.object(server, "matches_direct_extractor_provider", lambda u: (False, None, None)),
+        mock.patch.object(server, "matches_embed_player_provider", lambda u: (False, None, None)),
+        mock.patch.object(server, "_resolve_video_portal_stream_fallback", _fake_xh_portal),
+        mock.patch.object(server, "_resolve_window_initials_stream_fast", _fake_xh_initials),
+    ):
+        xh_res = asyncio.run(server.get_video_stream_qualities(url="https://xhamster.com/videos/demo-123", referer=None, _t="1"))
+        xh_body = json.loads(xh_res.body)
+        assert "h264.m3u8" in (xh_body["master_hls_url"] or "")
+        assert xh_body["qualities"][0]["height"] == 1080
+
+    # 3. _timeline_offline_resolve: auto upgrades 360p MP4 to compatible HLS; explicit 360p cap keeps 360p MP4
+    async def _fake_xv_qualities(url=None, referer=None, _t=None):
+        return server.Response(
+            content=json.dumps({
+                "is_hls": True,
+                "master_hls_url": "/api/proxy-video-stream?url=https%3A%2F%2Fhls-cdn77.xvideos-cdn.com%2Fhls.m3u8",
+                "qualities": [
+                    {"height": 360, "label": "360p", "streamUrl": "/api/proxy-video-stream?url=https%3A%2F%2Fcdn.xvideos-cdn.com%2Fvideo_360p.mp4", "codec_rank": 3},
+                ],
+            }),
+            media_type="application/json",
+        )
+
+    with mock.patch.object(server, "get_video_stream_qualities", _fake_xv_qualities):
+        auto_pick = asyncio.run(server._timeline_offline_resolve("xv1", "https://www.xvideos.com/video.abc/clip", quality_mode="auto"))
+        assert "hls.m3u8" in auto_pick["stream_url"]
+        cap360_pick = asyncio.run(server._timeline_offline_resolve("xv1", "https://www.xvideos.com/video.abc/clip", preferred_height=360, quality_mode="cap"))
+        assert "video_360p.mp4" in cap360_pick["stream_url"]
+
+    # 4. _timeline_offline_resolve: supports 2K/4K direct MP4 (including HEVC) and upgrades 720p MP4 to HLS when 1080p is requested
+    async def _fake_ep_4k_qualities(url=None, referer=None, _t=None):
+        return server.Response(
+            content=json.dumps({
+                "is_hls": True,
+                "master_hls_url": "/api/proxy-video-stream?url=https%3A%2F%2Fvid-s1.eporner.invalid%2Fhls.m3u8",
+                "qualities": [
+                    {"height": 2160, "label": "4K", "streamUrl": "/api/proxy-video-stream?url=https%3A%2F%2Fvid-s1.eporner.invalid%2F2160p_hevc.mp4", "vcodec": "hvc1"},
+                    {"height": 1440, "label": "2K", "streamUrl": "/api/proxy-video-stream?url=https%3A%2F%2Fvid-s1.eporner.invalid%2F1440p_hevc.mp4", "vcodec": "hvc1"},
+                    {"height": 720, "label": "720p", "streamUrl": "/api/proxy-video-stream?url=https%3A%2F%2Fvid-s1.eporner.invalid%2F720p_h264.mp4", "vcodec": "avc1"},
+                ],
+            }),
+            media_type="application/json",
+        )
+
+    with mock.patch.object(server, "get_video_stream_qualities", _fake_ep_4k_qualities):
+        pick_4k = asyncio.run(server._timeline_offline_resolve("ep1", "https://www.eporner.com/video-xyz/clip/", preferred_height=2160, quality_mode="cap"))
+        assert "2160p_hevc.mp4" in pick_4k["stream_url"]
+        pick_2k = asyncio.run(server._timeline_offline_resolve("ep1", "https://www.eporner.com/video-xyz/clip/", preferred_height=1440, quality_mode="cap"))
+        assert "1440p_hevc.mp4" in pick_2k["stream_url"]
+        pick_1080 = asyncio.run(server._timeline_offline_resolve("ep1", "https://www.eporner.com/video-xyz/clip/", preferred_height=1080, quality_mode="cap"))
+        assert "hls.m3u8" in pick_1080["stream_url"]
+
+
+def test_proxy_video_stream_preserves_range_on_reresolved_progressive_url(client):
+    """When an expired progressive MP4 re-resolves to a fresh URL, Range header MUST be preserved."""
+    captured_ranges: list[str | None] = []
+    chunk = b"0123456789"
+
+    class _FakeUpstream:
+        def __init__(self, status_code: int, url: str, headers: dict, body: bytes = b""):
+            self.status_code = status_code
+            self.url = httpx.URL(url)
+            self.headers = headers
+            self.history = []
+            self._body = body
+
+        async def aiter_bytes(self, chunk_size=65536):
+            if self._body:
+                yield self._body
+
+        async def aclose(self):
+            return None
+
+    class _FakePool:
+        def __init__(self):
+            self.calls = 0
+
+        def build_request(self, method, url, headers=None):
+            return httpx.Request(method, url, headers=headers)
+
+        async def send(self, req, stream=True):
+            self.calls += 1
+            captured_ranges.append(req.headers.get("Range"))
+            if self.calls == 1:
+                return _FakeUpstream(403, str(req.url), {"content-type": "text/html"})
+            return _FakeUpstream(
+                206,
+                str(req.url),
+                {"content-type": "video/mp4", "content-range": "bytes 100-109/1000", "content-length": "10"},
+                chunk,
+            )
+
+    async def _fake_re_resolve(target_page, target_height):
+        return ("https://fresh-cdn.eporner.invalid/video_720p.mp4", None)
+
+    with (
+        mock.patch.object(server, "get_video_proxy_client", lambda: _FakePool()),
+        mock.patch.object(server, "get_content_safety_service", lambda: _PermissiveSafety()),
+        mock.patch.object(server, "_re_resolve_video_stream", _fake_re_resolve),
+    ):
+        resp = client.get(
+            "/api/proxy-video-stream",
+            params={
+                "url": "https://old-cdn.eporner.invalid/video_720p.mp4",
+                "referer": "https://www.eporner.com/video-abc/test/",
+            },
+            headers={"Range": "bytes=100-109"},
+        )
+    assert resp.status_code == 206
+    assert resp.content == chunk
+    assert captured_ranges == ["bytes=100-109", "bytes=100-109"]

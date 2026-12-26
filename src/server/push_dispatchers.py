@@ -71,6 +71,37 @@ def _safe_image_url(raw_url: Any) -> str:
     return ""
 
 
+def _map_open_kind(content_kind: str) -> str:
+    kind = (content_kind or "").strip().lower()
+    if kind in ("video", "short"):
+        return "video"
+    if kind in ("album", "photo", "gif", "pin"):
+        return "album"
+    if kind in ("forum_thread", "forum_post"):
+        return "forum_thread"
+    return "profile"
+
+
+def _build_timeline_deep_link(item: dict[str, Any]) -> str:
+    content_kind = str(item.get("contentKind") or "").strip().lower()
+    open_kind = _map_open_kind(content_kind)
+    watch_url = str(item.get("watchUrl") or "").strip()
+    creator_url = str(item.get("creatorUrl") or "").strip()
+    title = str(item.get("itemTitle") or item.get("title") or "").strip()
+    source_id = str(item.get("sourceId") or "").strip()
+
+    params: list[str] = [f"open={quote(open_kind, safe='')}"]
+    if watch_url:
+        params.append(f"url={quote(watch_url, safe='')}")
+    if creator_url:
+        params.append(f"creator={quote(creator_url, safe='')}")
+    if title:
+        params.append(f"title={quote(title, safe='')}")
+    if source_id:
+        params.append(f"source={quote(source_id, safe='')}")
+    return f"/#/timeline-preview?{'&'.join(params)}"
+
+
 def build_external_push_payload(item: dict[str, Any], discreet: bool, language: str) -> dict[str, str]:
     """Format notification item for external push while respecting Discreet Lock-Screen Mode."""
     is_pt = str(language or "").lower().startswith("pt")
@@ -78,17 +109,17 @@ def build_external_push_payload(item: dict[str, Any], discreet: bool, language: 
 
     if discreet:
         if category == "creator":
-            body = "Novo post na sua Timeline" if is_pt else "New post on your Timeline"
-            discreet_url = "/#/profile-hub"
+            body = "Nova atualização disponível" if is_pt else "New update available"
+            discreet_url = "/#/timeline-preview"
         elif category == "music":
             body = "Nova atualização no Music Hub" if is_pt else "New update in Music Hub"
             discreet_url = "/#/music-lab"
         elif category == "update":
             body = "Nova atualização disponível" if is_pt else "New app update available"
-            discreet_url = "/#/"
+            discreet_url = "/#/timeline-preview"
         else:
             body = "Nova notificação no ImageX" if is_pt else "New notification in ImageX"
-            discreet_url = "/#/"
+            discreet_url = "/#/timeline-preview"
         return {
             "title": "ImageX",
             "body": body,
@@ -96,7 +127,7 @@ def build_external_push_payload(item: dict[str, Any], discreet: bool, language: 
             "url": discreet_url,
         }
 
-    target_url = "/#/"
+    target_url = "/#/timeline-preview"
     if item.get("settingsSection") == "notifications" or item.get("linkViewId") == "settings":
         target_url = "/#/settings?section=notifications"
     elif category == "music":
@@ -109,11 +140,11 @@ def build_external_push_payload(item: dict[str, Any], discreet: bool, language: 
     elif isinstance(item.get("watchUrl"), str) and item["watchUrl"].strip():
         raw_watch = item["watchUrl"].strip()
         if raw_watch.startswith("/#/") or raw_watch.startswith("#/"):
-            target_url = _normalize_hash_route(raw_watch, "/#/")
+            target_url = _normalize_hash_route(raw_watch, "/#/timeline-preview")
         else:
-            target_url = f"/#/watch?url={quote(raw_watch, safe='')}"
+            target_url = _build_timeline_deep_link(item)
     elif category == "creator" and isinstance(item.get("creatorUrl"), str) and item["creatorUrl"].strip():
-        target_url = f"/#/profile-hub?url={quote(item['creatorUrl'].strip(), safe='')}"
+        target_url = _build_timeline_deep_link(item)
     elif isinstance(item.get("linkViewId"), str) and item["linkViewId"].strip():
         target_url = f"/#/{item['linkViewId'].strip()}"
 

@@ -59,6 +59,97 @@ _LEGAL_LABEL_RE = re.compile(
     re.IGNORECASE,
 )
 _STATIC_DOC_EXT_RE = re.compile(r"\.(?:shtml|html?|php|asp|aspx|xml|txt|pdf|svg)$", re.IGNORECASE)
+_PAGE_NUM_RE = re.compile(r"/(?:page/)?(\d+)/?$")
+_CARD_PHOTO_COUNT_RE = re.compile(r"\b(\d{1,4})\s*(?:pics?|photos?|images?|imgs?|files?)\b", re.IGNORECASE)
+_WP_RESIZE_SUFFIX_RE = re.compile(r"-\d{2,5}x\d{2,5}(?=\.(?:jpe?g|png|webp|avif|gif)(?:\?|$))", re.IGNORECASE)
+_DATE_ISO_RE = re.compile(r"\b(\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?)?)\b")
+_DATE_DMY_SLASH_RE = re.compile(r"\b(\d{1,2})/(\d{1,2})/(\d{4})\b")
+
+
+def _strip_wp_resize_suffix(url: str) -> str:
+    if not url:
+        return ""
+    return _WP_RESIZE_SUFFIX_RE.sub("", url)
+
+
+def _pick_srcset_largest(base: str, srcset: str) -> str:
+    best_url = ""
+    best_score = -1
+    for part in (srcset or "").split(","):
+        tokens = part.strip().split()
+        if not tokens:
+            continue
+        raw_u = tokens[0].strip()
+        if not raw_u or is_placeholder_media_url(raw_u):
+            continue
+        score = 0
+        if len(tokens) >= 2:
+            desc = tokens[1].strip().lower()
+            if desc.endswith("w") and desc[:-1].isdigit():
+                score = int(desc[:-1])
+            elif desc.endswith("x"):
+                try:
+                    score = int(float(desc[:-1]) * 1000)
+                except ValueError:
+                    score = 0
+        abs_u = _abs_http_url(base, raw_u)
+        if abs_u and score >= best_score:
+            best_score = score
+            best_url = abs_u
+    return best_url
+
+
+def _extract_card_photo_count(node: Any) -> int | None:
+    for badge in node.css(".photo-count, .pic-count, .pics-count, .g-count, .count, .num-pics"):
+        raw = (badge.text(separator=" ", strip=True) or "").strip()
+        if not raw:
+            continue
+        m_lbl = _CARD_PHOTO_COUNT_RE.search(raw)
+        if m_lbl:
+            val = int(m_lbl.group(1))
+            if val > 0:
+                return val
+        digits = re.sub(r"[^\d]", "", raw)
+        if digits.isdigit() and re.fullmatch(r"\(?[\d,.\s]+\)?", raw):
+            val = int(digits)
+            if val > 0:
+                return val
+    txt = node.text(separator=" ", strip=True) or ""
+    m = _CARD_PHOTO_COUNT_RE.search(txt)
+    if m:
+        val = int(m.group(1))
+        if val > 0:
+            return val
+    return None
+
+
+def _extract_card_published_at(node: Any) -> tuple[str | None, str | None]:
+    time_node = node.css_first("time[datetime], time")
+    if time_node is not None:
+        raw_dt = (time_node.attributes.get("datetime") or time_node.text(strip=True) or "").strip()
+        if raw_dt:
+            m_iso = _DATE_ISO_RE.search(raw_dt)
+            if m_iso:
+                iso = m_iso.group(1)
+                prec = "day" if len(iso) == 10 else "exact"
+                return iso, prec
+    for date_node in node.css(".date, .post-date, .entry-date, .published"):
+        raw_d = (date_node.attributes.get("datetime") or date_node.text(strip=True) or "").strip()
+        if not raw_d:
+            continue
+        m_iso = _DATE_ISO_RE.search(raw_d)
+        if m_iso:
+            iso = m_iso.group(1)
+            prec = "day" if len(iso) == 10 else "exact"
+            return iso, prec
+        m_dmy = _DATE_DMY_SLASH_RE.search(raw_d)
+        if m_dmy:
+            p1, p2, yr = int(m_dmy.group(1)), int(m_dmy.group(2)), int(m_dmy.group(3))
+            if 1 <= p1 <= 12 and 1 <= p2 <= 31:
+                return f"{yr:04d}-{p1:02d}-{p2:02d}", "day"
+            if 1 <= p2 <= 12 and 1 <= p1 <= 31:
+                return f"{yr:04d}-{p2:02d}-{p1:02d}", "day"
+    return None, None
 
 
 def _is_inside_chrome_container(node: Any) -> bool:
@@ -257,6 +348,23 @@ def parse_catalog_html_items(
     album_seg = str(descriptor.browse.get("albumPathSegment") or "").lower()
     tile_sel = str(descriptor.selectors.get("tile") or "")
     ignore_paths = set(str(p).lower() for p in (descriptor.selectors.get("tagIgnorePaths") or ()))
+    artist_prefixes = tuple(str(p).lower() for p in (descriptor.selectors.get("artistPrefixes") or ("/pornstars/", "/pornstar/", "/models/", "/model/", "/artists/", "/artist/")))
+    channel_prefixes = tuple(str(p).lower() for p in (descriptor.selectors.get("channelPrefixes") or ("/channels/", "/channel/", "/studios/", "/studio/", "/creators/")))
+    tag_seg = str(descriptor.browse.get("tagPathSegment") or "/tags/").lower()
+    taxonomy_prefixes = tuple(
+        dict.fromkeys([
+            *artist_prefixes,
+            *channel_prefixes,
+            tag_seg,
+            "/tag/",
+            "/tags/",
+            "/category/",
+            "/categories/",
+            "/page/",
+            "/author/",
+            "/authors/",
+        ])
+    )
 
     nodes = tree.css(tile_sel) if tile_sel else []
     if not nodes:
@@ -268,6 +376,8 @@ def parse_catalog_html_items(
     items: list[dict[str, Any]] = []
     seen: set[str] = set()
     for node in nodes:
+        if _is_inside_chrome_container(node):
+            continue
         a = node if node.tag == "a" else node.css_first("a[href]")
         if a is None:
             continue
@@ -283,8 +393,22 @@ def parse_catalog_html_items(
         thumb = _pick_img_thumb(root_url, img.attributes) if img is not None else ""
         if not thumb:
             continue
+        raw_alt = (
+            (img.attributes.get("alt") if img is not None else "")
+            or a.attributes.get("title")
+            or a.text(strip=True)
+            or ""
+        ).strip()
+        if _is_utility_or_legal_link(path_low, raw_alt):
+            continue
+        if not album_seg:
+            if any(pref and pref in path_low for pref in taxonomy_prefixes):
+                continue
+            segs = [s for s in path_low.strip("/").split("/") if s]
+            has_descriptive_title = bool(raw_alt and not raw_alt.isdigit() and len(raw_alt.split()) >= 2)
+            if len(segs) == 1 and not any(ch in segs[0] for ch in "-_") and not has_descriptive_title:
+                continue
         seen.add(item_url)
-        raw_alt = (img.attributes.get("alt") if img is not None else "") or a.attributes.get("title") or a.text(strip=True)
         title = _clean_catalog_title(raw_alt, item_url, descriptor.display_name)
         hd_thumb = _upgrade_thumb(thumb, upgrade)
         entry = make_item_entry(
@@ -303,10 +427,18 @@ def parse_catalog_html_items(
         entry["previewHdUrl"] = hd_thumb
         entry["mediaType"] = media_type_override or ("gif" if item_type == "gif" else ("photo" if item_type == "photo_grid" else "album"))
         entry["needsEnrichment"] = True
+        photo_count = _extract_card_photo_count(node)
+        if photo_count is not None:
+            entry["photoCount"] = photo_count
+        published_at, pub_prec = _extract_card_published_at(node)
+        if published_at:
+            entry["publishedAt"] = published_at
+            if pub_prec:
+                entry["publicationDatePrecision"] = pub_prec
         items.append(entry)
 
     has_next = False
-    for pg_a in tree.css(".pagination a[href], .pager a[href], .nav-links a[href]"):
+    for pg_a in tree.css('.pagination a[href], .pager a[href], .nav-links a[href], a[rel="next"]'):
         txt = pg_a.text(strip=True).lower()
         href_p = pg_a.attributes.get("href") or ""
         if "next" in txt or pg_a.attributes.get("rel") == "next":
@@ -315,7 +447,7 @@ def parse_catalog_html_items(
         if txt.isdigit() and int(txt) > current_page:
             has_next = True
             break
-        m_page = re.search(r"/(\d+)/?$", urlsplit(href_p).path)
+        m_page = _PAGE_NUM_RE.search(urlsplit(href_p).path)
         if m_page and int(m_page.group(1)) > current_page:
             has_next = True
             break
@@ -562,6 +694,62 @@ def extract_gallery_entity_metadata(
             "isResolvedOriginal": True,
         })
 
+    if not photos:
+        content_img_sel = (
+            ".gallery img, .wp-block-gallery img, .entry-content img, .post-content img, "
+            ".gallery-content img, figure img, main img, article img"
+        )
+        for img in tree.css(content_img_sel):
+            if _is_inside_chrome_container(img):
+                continue
+            attrs = img.attributes
+            parent_a = img.parent if (img.parent is not None and img.parent.tag == "a") else None
+            cand_raw = ""
+            for attr in ("data-full-url", "data-orig-file", "data-large-file", "data-src", "data-original", "data-lazy-src"):
+                val = (attrs.get(attr) or "").strip()
+                if val and not is_placeholder_media_url(val):
+                    cand_raw = val
+                    break
+            if not cand_raw:
+                srcset = (attrs.get("data-srcset") or attrs.get("srcset") or "").strip()
+                if srcset:
+                    cand_raw = _pick_srcset_largest(page_url, srcset)
+            if not cand_raw:
+                val = (attrs.get("src") or "").strip()
+                if val and not is_placeholder_media_url(val):
+                    cand_raw = val
+            thumb_u = _abs_http_url(page_url, cand_raw) if cand_raw else ""
+            if thumb_u:
+                t_path = urlsplit(thumb_u).path.lower()
+                if is_placeholder_media_url(thumb_u) or "/models/" in t_path or "/avatar" in t_path or t_path.endswith(".svg"):
+                    thumb_u = ""
+            parent_u = ""
+            if parent_a is not None:
+                p_cand = _abs_http_url(page_url, parent_a.attributes.get("href"))
+                p_path = urlsplit(p_cand).path.lower() if p_cand else ""
+                if (
+                    p_cand
+                    and _IMAGE_URL_RE.search(p_path)
+                    and not is_placeholder_media_url(p_cand)
+                    and "/models/" not in p_path
+                    and "/avatar" not in p_path
+                    and not p_path.endswith(".svg")
+                ):
+                    parent_u = p_cand
+            full_u = parent_u or (_strip_wp_resize_suffix(thumb_u) if thumb_u else "")
+            if not full_u or not _IMAGE_URL_RE.search(urlsplit(full_u).path.lower()) or full_u in seen_img_urls:
+                continue
+            seen_img_urls.add(full_u)
+            photos.append(full_u)
+            photo_items.append({
+                "id": f"photo-{hashlib.sha256(full_u.encode()).hexdigest()[:16]}",
+                "url": full_u,
+                "thumbnailUrl": thumb_u or full_u,
+                "pageUrl": page_url,
+                "sourcePage": page_url,
+                "isResolvedOriginal": True,
+            })
+
     h1 = tree.css_first("h1")
     title = (h1.text(strip=True) if h1 is not None else "") or humanize_slug_title(page_url, descriptor.display_name)
     primary = artists[0] if artists else (channels[0] if channels else None)
@@ -705,9 +893,12 @@ async def browse_catalog(
         next_cursor: str | None = None
 
         if descriptor.root_mode == "category_first":
+            item_type: Literal["album", "gif", "photo_grid"] = "photo_grid" if cat == "photos" else "album"
+            media_override = "photo" if cat == "photos" else "album"
             slug = sub or str(descriptor.browse.get("defaultSubfilterFallback") or "")
             if sub == "latest":
                 slug = str(descriptor.browse.get("defaultSubfilterFallback") or "")
+            root_html_fallback = ""
             if not slug:
                 # Fetch root page and pick the first valid category slug
                 r_root = await client.get(f"{base_url}/", headers=headers)
@@ -715,6 +906,8 @@ async def browse_catalog(
                     cats = parse_catalog_categories(r_root.text or "", descriptor)
                     if cats:
                         slug = cats[0]["id"]
+                    else:
+                        root_html_fallback = r_root.text or ""
             if slug:
                 target_url = f"{base_url}/{slug}/" if page_num == 1 else f"{base_url}/{slug}/{page_num}/"
                 resp = await client.get(target_url, headers=headers)
@@ -722,11 +915,48 @@ async def browse_catalog(
                     items, has_more = [], False
                 else:
                     resp.raise_for_status()
-                    item_type: Literal["album", "gif", "photo_grid"] = "photo_grid" if cat == "photos" else "album"
-                    media_override = "photo" if cat == "photos" else "album"
                     items, has_next = parse_catalog_html_items(
                         resp.text or "",
                         descriptor,
+                        current_page=page_num,
+                        item_type=item_type,
+                        media_type_override=media_override,
+                    )
+                    next_cursor = encode_search_cursor({"page": page_num + 1}) if (has_next and items) else None
+                    has_more = bool(next_cursor)
+            elif root_html_fallback and page_num == 1:
+                items, has_next = parse_catalog_html_items(
+                    root_html_fallback,
+                    descriptor,
+                    base_url=base_url,
+                    current_page=1,
+                    item_type=item_type,
+                    media_type_override=media_override,
+                )
+                next_cursor = encode_search_cursor({"page": 2}) if (has_next and items) else None
+                has_more = bool(next_cursor)
+            elif page_num > 1:
+                paged_tpl = str(descriptor.browse.get("pagedPathTemplate") or "")
+                candidate_urls = (
+                    [f"{base_url}{paged_tpl.format(page=page_num)}"]
+                    if (paged_tpl and "{page}" in paged_tpl)
+                    else [f"{base_url}/page/{page_num}/", f"{base_url}/{page_num}/"]
+                )
+                resp = None
+                for cand in candidate_urls:
+                    r_pg = await client.get(cand, headers=headers)
+                    if r_pg.status_code == 404:
+                        continue
+                    resp = r_pg
+                    break
+                if resp is None:
+                    items, has_more = [], False
+                else:
+                    resp.raise_for_status()
+                    items, has_next = parse_catalog_html_items(
+                        resp.text or "",
+                        descriptor,
+                        base_url=str(resp.url or base_url),
                         current_page=page_num,
                         item_type=item_type,
                         media_type_override=media_override,
@@ -769,6 +999,46 @@ async def browse_catalog(
             items = parse_catalog_api_rows(data if isinstance(data, list) else [], descriptor, extra_tags=(sub,))
             next_cursor = encode_search_cursor({"offset": offset + len(items)}) if items else None
             has_more = bool(next_cursor)
+
+        elif descriptor.root_mode == "latest_feed":
+            item_type = "photo_grid" if cat == "photos" else "album"
+            media_override = "photo" if cat == "photos" else "album"
+            prefix = f"/{sub.strip('/')}" if (sub and sub != "latest") else ""
+            if page_num == 1:
+                candidate_urls = [f"{base_url}{prefix}/" if prefix else f"{base_url}/"]
+            else:
+                paged_tpl = str(descriptor.browse.get("pagedPathTemplate") or "")
+                if paged_tpl and "{page}" in paged_tpl:
+                    suffix = paged_tpl.format(page=page_num)
+                    if not suffix.startswith("/"):
+                        suffix = "/" + suffix
+                    candidate_urls = [f"{base_url}{prefix}{suffix}"]
+                else:
+                    candidate_urls = [
+                        f"{base_url}{prefix}/page/{page_num}/",
+                        f"{base_url}{prefix}/{page_num}/",
+                    ]
+            resp = None
+            for cand in candidate_urls:
+                r_pg = await client.get(cand, headers=headers)
+                if r_pg.status_code == 404 and page_num > 1:
+                    continue
+                resp = r_pg
+                break
+            if resp is None:
+                items, has_more = [], False
+            else:
+                resp.raise_for_status()
+                items, has_next = parse_catalog_html_items(
+                    resp.text or "",
+                    descriptor,
+                    base_url=str(resp.url or candidate_urls[0]),
+                    current_page=page_num,
+                    item_type=item_type,
+                    media_type_override=media_override,
+                )
+                next_cursor = encode_search_cursor({"page": page_num + 1}) if (has_next and items) else None
+                has_more = bool(next_cursor)
 
         elif api_list_path:
             cat_id = (
@@ -891,8 +1161,17 @@ async def read_catalog_entity_profile(
     safety.assert_url_allowed(url, source_id=descriptor.id, allow_safe_asset_rescue=True)
     parsed_in = urlsplit(url.strip())
     clean_path = parsed_in.path.rstrip("/") + "/"
-    if page > 1 and not re.search(rf"/{page}/?$", clean_path):
-        clean_path = f"{clean_path}{page}/"
+    if page > 1 and not re.search(rf"/(?:page/)?{page}/?$", clean_path):
+        paged_tpl = str(descriptor.browse.get("pagedPathTemplate") or "")
+        if re.search(r"/page/\d+/?$", clean_path):
+            clean_path = re.sub(r"/page/\d+/?$", f"/page/{page}/", clean_path)
+        elif paged_tpl and "{page}" in paged_tpl:
+            suffix = paged_tpl.format(page=page)
+            if not suffix.startswith("/"):
+                suffix = "/" + suffix
+            clean_path = f"{clean_path.rstrip('/')}{suffix}"
+        else:
+            clean_path = f"{clean_path}{page}/"
     target_url = page_url or urlunsplit((parsed_in.scheme, parsed_in.netloc, clean_path, parsed_in.query, ""))
     if page_url:
         safety.assert_url_allowed(target_url, source_id=descriptor.id, allow_safe_asset_rescue=True)
@@ -949,6 +1228,10 @@ async def read_catalog_entity_profile(
         }
         if isinstance(it.get("photoCount"), int) and it["photoCount"] > 0:
             rec["photoCount"] = it["photoCount"]
+        if it.get("publishedAt"):
+            rec["publishedAt"] = it["publishedAt"]
+            if it.get("publicationDatePrecision"):
+                rec["publicationDatePrecision"] = it["publicationDatePrecision"]
         if isinstance(it.get("photos"), list) and it["photos"]:
             rec["photos"] = it["photos"]
         if it["type"] == "gif":
@@ -979,6 +1262,11 @@ async def read_catalog_entity_profile(
             has_next = True
             break
         if txt.isdigit() and int(txt) == page + 1 and not next_page_url:
+            next_page_url = cand_href
+            has_next = True
+            continue
+        m_pg = _PAGE_NUM_RE.search(urlsplit(cand_href).path)
+        if m_pg and int(m_pg.group(1)) == page + 1 and not next_page_url:
             next_page_url = cand_href
             has_next = True
 
@@ -1031,6 +1319,47 @@ async def read_catalog_gallery_detail(
     album_parsed = parse_album_page_lexbor(html, final_url)
     photos = album_parsed.get("photos") or []
     meta = extract_gallery_entity_metadata(html, final_url, descriptor)
+    if not photos and meta.get("photoItems"):
+        photos = [
+            {
+                "id": item.get("id") or f"photo-{hashlib.sha256(str(item.get('url') or '').encode()).hexdigest()[:16]}",
+                "title": "",
+                "url": item.get("url") or "",
+                "originalUrl": item.get("url") or "",
+                "thumbnailUrl": item.get("thumbnailUrl") or item.get("url") or "",
+                "pageUrl": item.get("pageUrl") or final_url,
+                "sourcePage": item.get("sourcePage") or final_url,
+                "type": "photo",
+                "isResolvedOriginal": bool(item.get("isResolvedOriginal", True)),
+            }
+            for item in meta["photoItems"]
+            if isinstance(item, dict) and item.get("url")
+        ]
+    elif photos:
+        meta_full_by_stripped: dict[str, str] = {}
+        for item in meta.get("photoItems") or []:
+            if isinstance(item, dict) and item.get("url"):
+                full_u = str(item["url"])
+                meta_full_by_stripped[_strip_wp_resize_suffix(full_u)] = full_u
+                if item.get("thumbnailUrl"):
+                    meta_full_by_stripped[_strip_wp_resize_suffix(str(item["thumbnailUrl"]))] = full_u
+        upgraded_photos: list[dict[str, Any]] = []
+        for photo in photos:
+            if not isinstance(photo, dict):
+                upgraded_photos.append(photo)
+                continue
+            updated: dict[str, Any] | None = None
+            for field in ("originalUrl", "url"):
+                val = photo.get(field)
+                if isinstance(val, str) and val:
+                    stripped = _strip_wp_resize_suffix(val)
+                    if stripped != val:
+                        target_u = meta_full_by_stripped.get(stripped, stripped)
+                        if updated is None:
+                            updated = dict(photo)
+                        updated[field] = target_u
+            upgraded_photos.append(updated if updated is not None else photo)
+        photos = upgraded_photos
 
     # Fetch related galleries via searchApiPath or primary artist/category page (generic, zero site literals)
     related_galleries: list[dict[str, Any]] = []

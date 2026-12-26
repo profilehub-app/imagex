@@ -391,6 +391,28 @@ export interface SessionTab {
 
 export type NotificationCategory = 'creator' | 'announcement' | 'update' | 'local' | 'music';
 
+export type NotificationContentKind =
+  | 'video'
+  | 'short'
+  | 'album'
+  | 'photo'
+  | 'gif'
+  | 'post'
+  | 'forum_thread'
+  | 'forum_post'
+  | 'pin'
+  | 'music_release'
+  | 'podcast_episode';
+
+export interface NotificationGroupedItem {
+  id: string;
+  title: string;
+  url: string;
+  thumbnailUrl?: string;
+  kind?: string;
+  publishedAt?: string;
+}
+
 export interface NotificationItem {
   id: string;
   title: string;
@@ -411,6 +433,19 @@ export interface NotificationItem {
   serverManaged?: boolean;
   version?: string;
   createdAt?: string;
+  watchUrl?: string;
+  thumbnailUrl?: string;
+  publishedAt?: string;
+  contentKind?: NotificationContentKind;
+  sourceId?: string;
+  creatorName?: string;
+  creatorAvatarUrl?: string;
+  itemTitle?: string;
+  mediaCount?: number;
+  qualityBadge?: string;
+  itemCount?: number;
+  groupedItems?: NotificationGroupedItem[];
+  silent?: boolean;
 }
 
 export interface KeybindingMap {
@@ -428,6 +463,7 @@ export type ModalAnimation = 'scale' | 'slide-up' | 'fade' | 'none';
 export type DrawerAnimation = 'slide' | 'fade' | 'none';
 export type TaskDockAnimation = 'slide-up' | 'bounce' | 'fade' | 'none';
 export type VideoPlayerAnimation = 'zoom' | 'fade' | 'slide-up' | 'none';
+export type OfflineVideoQuality = 'best' | '2160' | '1440' | '1080' | '720' | '480' | '360' | 'auto';
 
 export interface AppSettings {
   aiModel: string;
@@ -483,6 +519,7 @@ export interface AppSettings {
   showMiniTaskDock?: boolean;
   taskDockAnimation?: TaskDockAnimation;
   videoPlayerAnimation?: VideoPlayerAnimation;
+  offlineVideoQuality?: OfflineVideoQuality;
   customAnimationDurationMs?: number;
 }
 

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 import html
@@ -17,6 +17,8 @@ import xml.etree.ElementTree as ET
 
 import httpx
 
+from .host_quota_governor import get_host_quota_governor
+from .media_dates_cache import get_media_dates_cache
 from .profile_hub_execution_runtime import PublicHTTPSHttpxTransport
 from .profile_hub_recent import read_recent_profile
 
@@ -48,6 +50,32 @@ _PINTEREST_RESERVED_PATHS = frozenset({
     "topics", "videos", "watch", "shop", "shopping", "news_hub", "password",
     "oauth", "convert", "url_shortener", "_",
 })
+_PINTEREST_TAB_SEGMENTS = frozenset({
+    "_saved", "_created", "_tools", "_pins", "_gifs",
+    "pins", "boards", "followers", "following", "activity", "tries",
+})
+_IMGUR_CLIENT_ID = "546c25a59c58ad7"
+_IMGUR_HOSTS = frozenset({"imgur.com", "www.imgur.com", "m.imgur.com"})
+_IMGUR_RESERVED_PATHS = frozenset({
+    "search", "signin", "register", "settings", "about", "privacy", "tos",
+    "apps", "upload", "new", "hot", "top", "random", "jobs", "blog", "emerald",
+})
+_FORUM_SOURCES = frozenset({"viper", "vipergirls", "forum", "forums", "xenforo", "vbulletin"})
+_FORUM_THREAD_PATH_RE = re.compile(r"(?:/threads/[^/?#]+|showthread\.php)", re.IGNORECASE)
+_FORUM_SUBFORUM_PATH_RE = re.compile(r"(?:/forums/[^/?#]+|forumdisplay\.php)", re.IGNORECASE)
+_FORUM_MEMBER_PATH_RE = re.compile(
+    r"(?:/members/(?:[^/?#]*?\.(\d+)|(\d+)(?:[-/]|$))|member\.php\?(?:[^#]*&)?u=(\d+))",
+    re.IGNORECASE,
+)
+_PORTAL_PROFILE_SUBTAB_RE = re.compile(
+    r"/(?:videos|newest|best|photos|uploaded-videos|uploaded-pics|gifs|playlists)/?$",
+    re.IGNORECASE,
+)
+_FORUM_BOARD_ID_RE = re.compile(r"(?:/forums/(\d+)|forumids?=(\d+)|[?&]f=(\d+))", re.IGNORECASE)
+_FORUM_NUMERIC_POST_ID_RE = re.compile(r"post[-_]?(\d+)", re.IGNORECASE)
+_FORUM_NUMERIC_THREAD_ID_RE = re.compile(r"(?:/threads/[^/?#]*?[.-](\d+)(?:/|$)|/threads/(\d+)|thread[-_]?(\d+)|[?&]t=(\d+))", re.IGNORECASE)
+_FORUM_DATE_DMY_RE = re.compile(r"^(\d{1,2})[-/](\d{1,2})[-/](\d{4})(?:[,\s]+(\d{1,2}):(\d{2})(?:\s*(am|pm))?)?$", re.IGNORECASE)
+_FORUM_TODAY_YESTERDAY_RE = re.compile(r"^(today|yesterday|hoje|ontem)(?:[,\s]+(\d{1,2}):(\d{2})(?:\s*(am|pm))?)?$", re.IGNORECASE)
 _CHANNEL_ID_PATH_RE = re.compile(r"/channel/(UC[A-Za-z0-9_-]{20,})(?:/|$)")
 _CHANNEL_ID_META_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r'<meta[^>]+itemprop=["\']identifier["\'][^>]+content=["\'](UC[A-Za-z0-9_-]{20,})["\']', re.I),
@@ -80,6 +108,29 @@ class WatchedContentItem:
     published_at: datetime | None
     thumbnail_url: str = ""
     kind: str = "video"
+    section: str = ""
+    date_precision: str = "unknown"
+    numeric_id: int | None = None
+    is_pinned: bool = False
+    author_name: str = ""
+    media_count: int | None = None
+    quality_badge: str = ""
+
+    def effective_section(self) -> str:
+        if self.section:
+            return self.section
+        return {
+            "video": "videos",
+            "short": "shorts",
+            "album": "albums",
+            "photo": "albums",
+            "gif": "gifs",
+            "playlist": "playlists",
+            "post": "posts",
+            "pin": "pins",
+            "forum_thread": "threads",
+            "forum_post": "replies",
+        }.get(self.kind, "videos")
 
 
 @dataclass(frozen=True)
@@ -89,6 +140,16 @@ class CreatorFetchResult:
     last_modified: str = ""
     not_modified: bool = False
     adapter: str = ""
+    is_chronological: bool = True
+    section_orders: dict[str, str] = field(default_factory=dict)
+    resolved_feed_url: str = ""
+    resolved_channel_id: str = ""
+    last_known_page: int | None = None
+    tier: str = "tier_b"
+    http_status: int = 200
+    auth_required: bool = False
+    avatar_url: str = ""
+    error_detail: str = ""
 
 
 class _HostBackoffTracker:
@@ -247,9 +308,41 @@ def parse_published_at(raw: Any, *, now: datetime | None = None) -> datetime | N
     except ValueError:
         pass
 
-    # 5. Relative timestamps (English & Portuguese)
+    # 5. Forum Today/Yesterday with optional HH:MM and DD-MM-YYYY dates
     ref_now = _ensure_utc(now) if now is not None else datetime.now(timezone.utc)
     lower = text.lower()
+    ty_match = _FORUM_TODAY_YESTERDAY_RE.match(lower)
+    if ty_match:
+        base_dt = ref_now if ty_match.group(1) in ("today", "hoje") else (ref_now - timedelta(days=1))
+        if ty_match.group(2) and ty_match.group(3):
+            hour = int(ty_match.group(2))
+            minute = int(ty_match.group(3))
+            ampm = (ty_match.group(4) or "").lower()
+            if ampm == "pm" and hour < 12:
+                hour += 12
+            elif ampm == "am" and hour == 12:
+                hour = 0
+            if 0 <= hour <= 23 and 0 <= minute <= 59:
+                return base_dt.replace(hour=hour, minute=minute, second=0, microsecond=0)
+        return base_dt
+
+    dmy_match = _FORUM_DATE_DMY_RE.match(lower)
+    if dmy_match:
+        p1, p2, year = int(dmy_match.group(1)), int(dmy_match.group(2)), int(dmy_match.group(3))
+        day, month = (p1, p2) if p1 > 12 or p2 <= 12 else (p2, p1)
+        hour = int(dmy_match.group(4) or 0)
+        minute = int(dmy_match.group(5) or 0)
+        ampm = (dmy_match.group(6) or "").lower()
+        if ampm == "pm" and hour < 12:
+            hour += 12
+        elif ampm == "am" and hour == 12:
+            hour = 0
+        try:
+            return datetime(year, month, day, hour, minute, tzinfo=timezone.utc)
+        except ValueError:
+            pass
+
+    # 6. Relative timestamps (English & Portuguese)
     if any(token in lower for token in ("just now", "moments ago", "agora mesmo", "agora")):
         return ref_now
     if "yesterday" in lower or "ontem" in lower:
@@ -274,6 +367,7 @@ def filter_fresh_new_items(
     now: datetime | None = None,
     max_age: timedelta = timedelta(hours=24),
     enabled_grace: timedelta = timedelta(minutes=5),
+    allow_unknown_timestamp: bool = True,
 ) -> list[WatchedContentItem]:
     """Strict freshness & watermark gate preventing backfill or stale-item spam.
 
@@ -281,8 +375,8 @@ def filter_fresh_new_items(
     - First scan establishes a silent baseline (0 notifications).
     - Subsequent scans reject any item already in `seen_ids`.
     - When `published_at` is known: reject if older than `enabled_at - 5m` or older than `now - 24h`.
-    - When `published_at` is unknown: accept ONLY items appearing at the top of the
-      newest-sorted list strictly above any previously seen baseline item.
+    - When `published_at` is unknown: accept ONLY if `allow_unknown_timestamp` is True
+      (chronological newest-first feed) AND strictly above any previously seen baseline item.
     """
     if is_first_scan:
         return []
@@ -315,8 +409,8 @@ def filter_fresh_new_items(
             accepted_ids.add(item_id)
             fresh.append(item)
         else:
-            # Unknown timestamp: accept ONLY strictly above previously seen baseline items
-            if encountered_seen:
+            # Unknown timestamp: reject completely on non-chronological feeds (e.g. sort=best/popular)
+            if not allow_unknown_timestamp or encountered_seen:
                 continue
             accepted_ids.add(item_id)
             fresh.append(item)
@@ -340,8 +434,10 @@ async def _conditional_get(
     etag: str = "",
     last_modified: str = "",
     extra_headers: dict[str, str] | None = None,
+    pace_low_seconds: float = 0.0,
+    is_imgur: bool = False,
 ) -> httpx.Response | None:
-    """Issue a bounded conditional GET respecting per-host 429 backoff."""
+    """Issue a bounded conditional GET respecting per-host backoff, circuit breaker, and quotas."""
     parts = urlsplit(url)
     host = (parts.hostname or "").lower()
     if not host or parts.scheme != "https":
@@ -349,6 +445,21 @@ async def _conditional_get(
     if HOST_BACKOFF.is_backed_off(host):
         logger.debug("Skipping %s due to per-host 429 backoff", host)
         return None
+
+    governor = get_host_quota_governor()
+    if is_imgur or host == "api.imgur.com":
+        allowed, reason = governor.allow_imgur_request("low")
+        if not allowed:
+            logger.info("[NOTIF-WATCH] Skipping Imgur LOW poll (%s)", reason)
+            return None
+    else:
+        gov_blocked, gov_rem = governor.is_backed_off(host)
+        if gov_blocked:
+            logger.debug("Skipping %s due to persistent circuit breaker (%ds left)", host, gov_rem)
+            return None
+
+    if pace_low_seconds > 0 and client is None:
+        await governor.pace_low_request(host, min_spacing=pace_low_seconds)
 
     headers: dict[str, str] = {
         "User-Agent": _DEFAULT_UA,
@@ -364,21 +475,38 @@ async def _conditional_get(
     owns_client = client is None
     active_client = client or _build_default_client()
     try:
-        response = await active_client.get(url, headers=headers)
+        from .profile_directory_transport import host_priority_gate
+
+        async with host_priority_gate.low(url, max_wait=8.0) as acquired:
+            if not acquired:
+                logger.info("[NOTIF-WATCH] Deferring LOW-lane poll for %s while HIGH playback is active", host)
+                return None
+            response = await active_client.get(url, headers=headers)
     except Exception as exc:
         logger.debug("Creator watch HTTP GET failed for %s: %s", url, exc)
+        governor.record_error(host, status_code=None)
         return None
     finally:
         if owns_client:
             await active_client.aclose()
 
+    if is_imgur or host == "api.imgur.com":
+        governor.update_imgur_headers(response.headers)
+
     if response.status_code == 429:
-        delay = HOST_BACKOFF.record_429(host, response.headers.get("Retry-After"))
+        retry_after = response.headers.get("Retry-After")
+        delay = HOST_BACKOFF.record_429(host, retry_after)
+        governor.record_error(host, status_code=429, retry_after=retry_after)
         logger.debug("Creator watch 429 on %s — backing off %.0fs", host, delay)
         return None
 
+    if response.status_code in (502, 503, 504):
+        governor.record_error(host, status_code=response.status_code, retry_after=response.headers.get("Retry-After"))
+        return response
+
     if response.status_code in (200, 304):
         HOST_BACKOFF.record_success(host)
+        governor.record_success(host, status_code=response.status_code)
     return response
 
 
@@ -417,20 +545,30 @@ def _is_x_url(url: str, source: str = "") -> bool:
     return False
 
 
-def _extract_pinterest_username(url: str) -> str:
+def _parse_pinterest_target(url: str) -> tuple[str, str | None] | None:
     parts = urlsplit(url)
     host = (parts.hostname or "").lower()
     if not _PINTEREST_HOST_RE.fullmatch(host):
-        return ""
-    segments = [seg for seg in parts.path.split("/") if seg]
+        return None
+    segments = [seg.strip() for seg in parts.path.split("/") if seg.strip()]
     if not segments:
-        return ""
-    user = segments[0].strip()
+        return None
+    user = segments[0]
     if not user or user.lower() in _PINTEREST_RESERVED_PATHS:
-        return ""
+        return None
     if not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", user):
-        return ""
-    return user
+        return None
+    board: str | None = None
+    if len(segments) >= 2:
+        cand = segments[1]
+        if cand.lower() not in _PINTEREST_TAB_SEGMENTS and re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", cand):
+            board = cand
+    return user, board
+
+
+def _extract_pinterest_username(url: str) -> str:
+    parsed = _parse_pinterest_target(url)
+    return parsed[0] if parsed else ""
 
 
 def _is_pinterest_url(url: str, source: str = "") -> bool:
@@ -442,19 +580,156 @@ def _is_pinterest_url(url: str, source: str = "") -> bool:
     return False
 
 
+def _parse_imgur_target(url: str) -> tuple[str, str] | None:
+    """Parse watchable Imgur URL into (kind, identifier): user, tag, subreddit, or album."""
+    parts = urlsplit((url or "").strip())
+    host = (parts.hostname or "").lower()
+    if host not in _IMGUR_HOSTS:
+        return None
+    segments = [seg.strip() for seg in parts.path.split("/") if seg.strip()]
+    if not segments:
+        return None
+    first = segments[0].lower()
+    if first == "user" and len(segments) >= 2:
+        handle = segments[1]
+        if re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", handle):
+            return ("user", handle)
+        return None
+    if first == "t" and len(segments) >= 2:
+        tag = segments[1]
+        if re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", tag):
+            return ("tag", tag)
+        return None
+    if first == "r" and len(segments) >= 2:
+        sub = segments[1]
+        if re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", sub):
+            return ("subreddit", sub)
+        return None
+    if first == "a" and len(segments) >= 2:
+        album_id = segments[1].rsplit("-", 1)[-1]
+        if re.fullmatch(r"[A-Za-z0-9]{4,16}", album_id):
+            return ("album", album_id)
+        return None
+    if first == "gallery" and len(segments) >= 2:
+        album_id = segments[1].rsplit("-", 1)[-1]
+        if re.fullmatch(r"[A-Za-z0-9]{4,16}", album_id):
+            return ("album", album_id)
+        return None
+    if first not in _IMGUR_RESERVED_PATHS and re.fullmatch(r"[A-Za-z0-9_.-]{2,64}", segments[0]):
+        return ("user", segments[0])
+    return None
+
+
+def _is_imgur_url(url: str, source: str = "") -> bool:
+    if _parse_imgur_target(url) is not None:
+        return True
+    return False
+
+
+def normalize_forum_thread_url(url: str) -> str:
+    """Strip vBulletin (/pageN) and XenForo (/page-N) pagination suffixes and fragments."""
+    parts = urlsplit((url or "").strip())
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        return (url or "").strip().rstrip("/")
+    clean_path = re.sub(r"/page-?\d+/?$", "", parts.path.rstrip("/"), flags=re.IGNORECASE) or "/"
+    query = parts.query if "showthread.php" in clean_path.lower() or "forumdisplay.php" in clean_path.lower() else ""
+    return f"{parts.scheme}://{parts.netloc.lower()}{clean_path}" + (f"?{query}" if query else "")
+
+
+def _extract_forum_member_uid(path_and_query: str) -> str:
+    match = _FORUM_MEMBER_PATH_RE.search(path_and_query or "")
+    if not match:
+        return ""
+    return next((g for g in match.groups() if g), "")
+
+
+def _normalize_portal_profile_subtab(url: str) -> str:
+    """Strip trailing profile sub-tabs so native portal readers always receive the canonical base URL."""
+    parts = urlsplit((url or "").strip())
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        return url
+    segments = [seg for seg in parts.path.split("/") if seg]
+    if len(segments) < 2:
+        return url
+    new_path = _PORTAL_PROFILE_SUBTAB_RE.sub("", parts.path)
+    if new_path == parts.path or not new_path.strip("/"):
+        return url
+    return f"{parts.scheme}://{parts.netloc}{new_path.rstrip('/')}"
+
+
+def _detect_forum_target(url: str, source: str = "") -> str:
+    """Return 'forum_thread', 'forum_subforum', 'forum_member', or '' for Viper / XenForo / vBulletin / configured forums."""
+    parts = urlsplit((url or "").strip())
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        return ""
+    path_and_q = parts.path + (f"?{parts.query}" if parts.query else "")
+    is_thread = bool(_FORUM_THREAD_PATH_RE.search(path_and_q))
+    is_subforum = bool(_FORUM_SUBFORUM_PATH_RE.search(path_and_q))
+    is_member = bool(_FORUM_MEMBER_PATH_RE.search(path_and_q))
+    if not is_thread and not is_subforum and not is_member:
+        return ""
+
+    host = (parts.hostname or "").lower()
+    src = source.strip().lower()
+    is_forum = src in _FORUM_SOURCES or "viper" in host or "forum" in host
+    if not is_forum:
+        try:
+            from .connector_registry import ForumDescriptor, find_connector_for_url
+
+            conn = find_connector_for_url(url)
+            if isinstance(conn, ForumDescriptor):
+                is_forum = True
+        except Exception:
+            pass
+    if not is_forum:
+        # Unmistakable XenForo/vBulletin URL patterns (/threads/<slug>.<id> or showthread.php / forumdisplay.php)
+        if re.search(r"(?:/threads/[^/?#]+\.\d+|/forums/[^/?#]+\.\d+|showthread\.php|forumdisplay\.php)", path_and_q, re.I):
+            is_forum = True
+    if not is_forum:
+        return ""
+    if is_thread:
+        return "forum_thread"
+    if is_subforum:
+        return "forum_subforum"
+    return "forum_member"
+
+
+def _is_catalog_entity_url(url: str) -> bool:
+    try:
+        from .connector_registry import CatalogDescriptor, find_connector_for_url
+        return isinstance(find_connector_for_url(url), CatalogDescriptor)
+    except Exception:
+        return False
+
+
 def detect_creator_adapter(url: str, source: str = "") -> str:
-    """Return canonical adapter name for a creator URL."""
+    """Return canonical adapter name for a creator, album catalog, Imgur, or forum target URL."""
     if _is_youtube_url(url, source):
         return "youtube_atom"
     if _is_x_url(url, source):
         return "x_public"
     if _is_pinterest_url(url, source):
         return "pinterest_rss"
+    if _is_imgur_url(url, source):
+        return "imgur_public"
+    forum_kind = _detect_forum_target(url, source)
+    if forum_kind:
+        return forum_kind
+    if _is_catalog_entity_url(url):
+        return "catalog_entity"
     return "generic_portal"
 
 
+def adapter_honesty_tier(adapter: str, *, has_x_session: bool = False) -> str:
+    if adapter in ("youtube_atom", "pinterest_rss"):
+        return "tier_a"
+    if adapter == "x_public":
+        return "tier_b" if has_x_session else "tier_c"
+    return "tier_b"
+
+
 def is_adapter_supported_url(url: str, source: str = "") -> bool:
-    """Return True if a dedicated lightweight HTTP adapter handles this creator URL."""
+    """Return True if a dedicated lightweight HTTP adapter handles this URL."""
     parts = urlsplit((url or "").strip())
     if parts.scheme not in ("http", "https") or not parts.netloc:
         return False
@@ -463,6 +738,12 @@ def is_adapter_supported_url(url: str, source: str = "") -> bool:
     if _extract_x_handle(url):
         return True
     if _extract_pinterest_username(url):
+        return True
+    if _is_imgur_url(url, source):
+        return True
+    if _detect_forum_target(url, source):
+        return True
+    if _is_catalog_entity_url(url):
         return True
     return False
 
@@ -518,6 +799,7 @@ def parse_youtube_atom_xml(xml_payload: str | bytes) -> list[WatchedContentItem]
             thumb_url = f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"
 
         kind = "short" if "/shorts/" in link_url else "video"
+        section = "shorts" if kind == "short" else "videos"
         items.append(
             WatchedContentItem(
                 item_id=video_id,
@@ -526,6 +808,8 @@ def parse_youtube_atom_xml(xml_payload: str | bytes) -> list[WatchedContentItem]
                 published_at=published_at,
                 thumbnail_url=thumb_url,
                 kind=kind,
+                section=section,
+                date_precision="exact" if published_at is not None else "unknown",
             )
         )
     return items
@@ -535,8 +819,12 @@ async def resolve_youtube_channel_id(
     url: str,
     *,
     client: httpx.AsyncClient | None = None,
+    known_channel_id: str = "",
 ) -> str:
-    """Resolve YouTube channel UC... ID from URL path or cached channel page lookup."""
+    """Resolve YouTube channel UC... ID from persisted state, URL path, or cached channel page lookup."""
+    if known_channel_id and re.fullmatch(r"UC[A-Za-z0-9_-]{20,}", known_channel_id.strip()):
+        return known_channel_id.strip()
+
     match = _CHANNEL_ID_PATH_RE.search(urlsplit(url).path or "")
     if match:
         return match.group(1)
@@ -569,11 +857,19 @@ async def fetch_youtube_atom(
     *,
     etag: str = "",
     last_modified: str = "",
+    known_channel_id: str = "",
     client: httpx.AsyncClient | None = None,
 ) -> CreatorFetchResult:
-    channel_id = await resolve_youtube_channel_id(url, client=client)
+    channel_id = await resolve_youtube_channel_id(url, client=client, known_channel_id=known_channel_id)
     if not channel_id:
-        return CreatorFetchResult(items=[], etag=etag, last_modified=last_modified, adapter="youtube_atom")
+        return CreatorFetchResult(
+            items=[],
+            etag=etag,
+            last_modified=last_modified,
+            adapter="youtube_atom",
+            tier="tier_a",
+            http_status=0,
+        )
 
     feed_url = f"https://www.youtube.com/feeds/videos.xml?channel_id={channel_id}"
     response = await _conditional_get(
@@ -584,7 +880,16 @@ async def fetch_youtube_atom(
         extra_headers={"Accept": "application/atom+xml,application/xml,text/xml"},
     )
     if response is None:
-        return CreatorFetchResult(items=[], etag=etag, last_modified=last_modified, adapter="youtube_atom")
+        return CreatorFetchResult(
+            items=[],
+            etag=etag,
+            last_modified=last_modified,
+            adapter="youtube_atom",
+            resolved_channel_id=channel_id,
+            resolved_feed_url=feed_url,
+            tier="tier_a",
+            http_status=0,
+        )
 
     new_etag = response.headers.get("ETag") or response.headers.get("etag") or etag
     new_lm = response.headers.get("Last-Modified") or response.headers.get("last-modified") or last_modified
@@ -595,9 +900,22 @@ async def fetch_youtube_atom(
             last_modified=new_lm,
             not_modified=True,
             adapter="youtube_atom",
+            resolved_channel_id=channel_id,
+            resolved_feed_url=feed_url,
+            tier="tier_a",
+            http_status=304,
         )
     if response.status_code != 200:
-        return CreatorFetchResult(items=[], etag=etag, last_modified=last_modified, adapter="youtube_atom")
+        return CreatorFetchResult(
+            items=[],
+            etag=etag,
+            last_modified=last_modified,
+            adapter="youtube_atom",
+            resolved_channel_id=channel_id,
+            resolved_feed_url=feed_url,
+            tier="tier_a",
+            http_status=response.status_code,
+        )
 
     items = parse_youtube_atom_xml(response.content)
     return CreatorFetchResult(
@@ -606,6 +924,11 @@ async def fetch_youtube_atom(
         last_modified=new_lm,
         not_modified=False,
         adapter="youtube_atom",
+        section_orders={"videos": "verified_latest", "shorts": "verified_latest"},
+        resolved_channel_id=channel_id,
+        resolved_feed_url=feed_url,
+        tier="tier_a",
+        http_status=200,
     )
 
 
@@ -665,6 +988,9 @@ def _parse_x_syndication_html(html_text: str, handle: str, *, now: datetime | No
                 published_at=pub,
                 thumbnail_url=thumb,
                 kind="post",
+                section="posts",
+                date_precision="exact" if pub is not None else "unknown",
+                numeric_id=int(tweet_id) if tweet_id.isdigit() else None,
             )
         )
     return items
@@ -675,13 +1001,38 @@ async def fetch_x_profile(
     *,
     etag: str = "",
     last_modified: str = "",
+    x_authenticated: bool = True,
     client: httpx.AsyncClient | None = None,
     now: datetime | None = None,
 ) -> CreatorFetchResult:
     handle = _extract_x_handle(url)
     if not handle:
-        return CreatorFetchResult(items=[], etag=etag, last_modified=last_modified, adapter="x_public")
+        return CreatorFetchResult(items=[], etag=etag, last_modified=last_modified, adapter="x_public", tier="tier_c")
 
+    # Engine 1: Local authenticated SocialTimeline session (zero paid API, exact Snowflake + UTC datetime)
+    if x_authenticated and client is None:
+        try:
+            from .x_watch_adapter import fetch_x_authenticated_profile
+
+            auth_items, auth_avatar, auth_req = await fetch_x_authenticated_profile(handle, now=now)
+            if auth_items:
+                return CreatorFetchResult(
+                    items=auth_items,
+                    etag=etag,
+                    last_modified=last_modified,
+                    not_modified=False,
+                    adapter="x_session",
+                    section_orders={"posts": "verified_latest"},
+                    tier="tier_b",
+                    http_status=200,
+                    avatar_url=auth_avatar,
+                )
+            if auth_req:
+                logger.info("[NOTIF-WATCH] X session requires login for @%s", handle)
+        except Exception as exc:
+            logger.debug("X authenticated watcher skipped for @%s: %s", handle, exc)
+
+    # Engine 2: Public syndication / fxtwitter fallback (honestly badged Tier C Experimental)
     syndication_url = f"https://syndication.twitter.com/srv/timeline-profile/screen-name/{handle}"
     response = await _conditional_get(
         syndication_url,
@@ -700,6 +1051,8 @@ async def fetch_x_profile(
                 last_modified=new_lm,
                 not_modified=True,
                 adapter="x_public",
+                tier="tier_c",
+                http_status=304,
             )
         if response.status_code == 200:
             items = _parse_x_syndication_html(response.text[:_MAX_BODY_BYTES], handle, now=now)
@@ -710,6 +1063,9 @@ async def fetch_x_profile(
                     last_modified=new_lm,
                     not_modified=False,
                     adapter="x_public",
+                    section_orders={"posts": "verified_latest"},
+                    tier="tier_c",
+                    http_status=200,
                 )
 
     # Lightweight fxtwitter fallback (degrades cleanly when unauthenticated)
@@ -754,12 +1110,23 @@ async def fetch_x_profile(
                             published_at=pub,
                             thumbnail_url=thumb,
                             kind="post",
+                            section="posts",
+                            date_precision="exact" if pub is not None else "unknown",
+                            numeric_id=int(tid) if tid.isdigit() else None,
                         )
                     )
                 if items:
-                    return CreatorFetchResult(items=items, etag=etag, last_modified=last_modified, adapter="x_public")
+                    return CreatorFetchResult(
+                        items=items,
+                        etag=etag,
+                        last_modified=last_modified,
+                        adapter="x_public",
+                        section_orders={"posts": "verified_latest"},
+                        tier="tier_c",
+                        http_status=200,
+                    )
 
-    return CreatorFetchResult(items=[], etag=etag, last_modified=last_modified, adapter="x_public")
+    return CreatorFetchResult(items=[], etag=etag, last_modified=last_modified, adapter="x_public", tier="tier_c", http_status=0)
 
 
 # ── 3. Pinterest RSS + Optional Session Adapter ──────────────────────────────
@@ -811,6 +1178,9 @@ def parse_pinterest_rss_xml(xml_payload: str | bytes, *, now: datetime | None = 
                 published_at=pub,
                 thumbnail_url=thumb,
                 kind="pin",
+                section="pins",
+                date_precision="exact" if pub is not None else "unknown",
+                numeric_id=int(item_id) if item_id.isdigit() else None,
             )
         )
     return items
@@ -824,11 +1194,16 @@ async def fetch_pinterest_profile(
     client: httpx.AsyncClient | None = None,
     now: datetime | None = None,
 ) -> CreatorFetchResult:
-    username = _extract_pinterest_username(url)
-    if not username:
-        return CreatorFetchResult(items=[], etag=etag, last_modified=last_modified, adapter="pinterest_rss")
+    parsed = _parse_pinterest_target(url)
+    if not parsed:
+        return CreatorFetchResult(items=[], etag=etag, last_modified=last_modified, adapter="pinterest_rss", tier="tier_a")
 
-    rss_url = f"https://www.pinterest.com/{username}/feed.rss"
+    username, board = parsed
+    rss_url = (
+        f"https://www.pinterest.com/{username}/{board}.rss"
+        if board
+        else f"https://www.pinterest.com/{username}/feed.rss"
+    )
     response = await _conditional_get(
         rss_url,
         client=client,
@@ -846,6 +1221,9 @@ async def fetch_pinterest_profile(
                 last_modified=new_lm,
                 not_modified=True,
                 adapter="pinterest_rss",
+                resolved_feed_url=rss_url,
+                tier="tier_a",
+                http_status=304,
             )
         if response.status_code == 200:
             items = parse_pinterest_rss_xml(response.content, now=now)
@@ -856,6 +1234,10 @@ async def fetch_pinterest_profile(
                     last_modified=new_lm,
                     not_modified=False,
                     adapter="pinterest_rss",
+                    section_orders={"pins": "verified_latest"},
+                    resolved_feed_url=rss_url,
+                    tier="tier_a",
+                    http_status=200,
                 )
 
     # Optional authenticated Pinterest session fallback (only when a session is active)
@@ -882,22 +1264,32 @@ async def fetch_pinterest_profile(
                         pid = str(pin.get("id") or pin.get("pin_id") or "").strip()
                         if not pid:
                             continue
+                        pub = parse_published_at(pin.get("created_at") or pin.get("published_at"), now=now)
                         items.append(
                             WatchedContentItem(
                                 item_id=pid,
                                 title=str(pin.get("title") or pin.get("description") or "").strip()[:180],
                                 url=str(pin.get("url") or f"https://www.pinterest.com/pin/{pid}/").strip(),
-                                published_at=parse_published_at(pin.get("created_at") or pin.get("published_at"), now=now),
+                                published_at=pub,
                                 thumbnail_url=str(pin.get("thumbnail_url") or pin.get("image_url") or "").strip(),
                                 kind="pin",
+                                section="pins",
+                                date_precision="exact" if pub is not None else "unknown",
+                                numeric_id=int(pid) if pid.isdigit() else None,
                             )
                         )
                     if items:
-                        return CreatorFetchResult(items=items, adapter="pinterest_session")
+                        return CreatorFetchResult(
+                            items=items,
+                            adapter="pinterest_session",
+                            section_orders={"pins": "unverified_top"},
+                            tier="tier_b",
+                            http_status=200,
+                        )
         except Exception as exc:
             logger.debug("Pinterest authenticated fallback skipped for %s: %s", username, exc)
 
-    return CreatorFetchResult(items=[], etag=etag, last_modified=last_modified, adapter="pinterest_rss")
+    return CreatorFetchResult(items=[], etag=etag, last_modified=last_modified, adapter="pinterest_rss", resolved_feed_url=rss_url, tier="tier_a", http_status=0)
 
 
 # ── 4. Generic Portal / Connector Head Adapter ───────────────────────────────
@@ -932,6 +1324,13 @@ def extract_watched_items_from_manifest(
     for kind, section in sections:
         if not isinstance(section, list):
             continue
+        sec_name = {
+            "video": "videos",
+            "album": "albums",
+            "playlist": "playlists",
+            "gif": "gifs",
+            "post": "posts",
+        }.get(kind, "videos")
         for entry in section:
             if isinstance(entry, str):
                 ident = entry.strip()
@@ -946,6 +1345,7 @@ def extract_watched_items_from_manifest(
                         published_at=None,
                         thumbnail_url="",
                         kind=kind,
+                        section=sec_name,
                     )
                 )
             elif isinstance(entry, dict):
@@ -966,6 +1366,7 @@ def extract_watched_items_from_manifest(
                     or ""
                 ).strip()
                 pub = None
+                date_prec = str(entry.get("publicationDatePrecision") or entry.get("datePrecision") or "unknown").lower()
                 for date_key in (
                     "publishedAt",
                     "published_at",
@@ -977,9 +1378,20 @@ def extract_watched_items_from_manifest(
                     "timeAgo",
                     "relativeDate",
                 ):
-                    pub = parse_published_at(entry.get(date_key), now=now)
+                    raw_d = entry.get(date_key)
+                    pub = parse_published_at(raw_d, now=now)
                     if pub is not None:
+                        if date_prec == "unknown":
+                            if date_key in ("timeAgo", "relativeDate") or (isinstance(raw_d, str) and re.search(r"\b(ago|há|atrás)\b", raw_d, re.I)):
+                                date_prec = "approx_relative"
+                            elif isinstance(raw_d, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw_d.strip()):
+                                date_prec = "day"
+                            else:
+                                date_prec = "exact"
                         break
+                raw_cnt = entry.get("photoCount") or entry.get("imageCount") or entry.get("count")
+                media_cnt = int(raw_cnt) if isinstance(raw_cnt, int) and raw_cnt > 0 else None
+                quality = str(entry.get("resolution") or entry.get("quality") or "").strip()
                 items.append(
                     WatchedContentItem(
                         item_id=ident,
@@ -988,43 +1400,1253 @@ def extract_watched_items_from_manifest(
                         published_at=pub,
                         thumbnail_url=thumb,
                         kind=kind,
+                        section=sec_name,
+                        date_precision=date_prec if pub is not None else "unknown",
+                        author_name=str(entry.get("authorName") or entry.get("creatorName") or "").strip(),
+                        media_count=media_cnt,
+                        quality_badge=quality,
                     )
                 )
+    return items
+
+
+def _hydrate_items_from_cache(
+    items: list[WatchedContentItem],
+    *,
+    now: datetime | None = None,
+) -> list[WatchedContentItem]:
+    """Zero-cost hydration of unknown item publication dates from persistent media_dates SQLite cache."""
+    if not items:
+        return items
+    try:
+        cache = get_media_dates_cache()
+        item_urls = [it.url for it in items if it.published_at is None and it.url.startswith("https://")]
+        if not item_urls:
+            return items
+        cached = cache.get_cached_dates(item_urls, now=now)
+        if not cached:
+            return items
+        hydrated: list[WatchedContentItem] = []
+        for it in items:
+            row = cached.get(it.url)
+            if it.published_at is None and row and row.get("status") == "ok" and row.get("published_at"):
+                dt = parse_published_at(row["published_at"], now=now)
+                if dt is not None:
+                    hydrated.append(
+                        WatchedContentItem(
+                            item_id=it.item_id,
+                            title=it.title,
+                            url=it.url,
+                            published_at=dt,
+                            thumbnail_url=it.thumbnail_url,
+                            kind=it.kind,
+                            section=it.section,
+                            date_precision=str(row.get("date_precision") or "day"),
+                            numeric_id=it.numeric_id,
+                            is_pinned=it.is_pinned,
+                            author_name=it.author_name,
+                            media_count=it.media_count,
+                            quality_badge=it.quality_badge,
+                        )
+                    )
+                    continue
+            hydrated.append(it)
+        return hydrated
+    except Exception:
+        return items
+
+
+def _coerce_positive_int(raw: Any) -> int | None:
+    if isinstance(raw, bool) or raw is None:
+        return None
+    if isinstance(raw, int):
+        return raw if raw > 0 else None
+    text = str(raw).strip()
+    if text.isdigit():
+        val = int(text)
+        return val if val > 0 else None
+    return None
+
+
+def _watched_items_from_portal_json(
+    payload: dict[str, Any],
+    entity_base: str,
+    conn: Any,
+    *,
+    kind: str = "video",
+    section: str = "videos",
+    now: datetime | None = None,
+) -> list[WatchedContentItem]:
+    from .video_portal_engine import parse_portal_video_json_items
+
+    prof = conn.profile or {}
+    videos_key = prof.get("videosJsonKey") or "videos"
+    raw_rows = payload.get(videos_key)
+    raw_id_by_key: dict[str, int] = {}
+    if isinstance(raw_rows, list):
+        for r in raw_rows:
+            if not isinstance(r, dict):
+                continue
+            nid = _coerce_positive_int(r.get("id"))
+            if nid is None:
+                continue
+            for k in (r.get("id"), r.get("eid"), r.get("u")):
+                if k is not None and str(k).strip():
+                    raw_id_by_key[str(k).strip()] = nid
+
+    parsed_rows = parse_portal_video_json_items(payload, entity_base, conn)
+    items: list[WatchedContentItem] = []
+    for idx, row in enumerate(parsed_rows):
+        item_url = str(row.get("originalUrl") or row.get("url") or entity_base).strip()
+        item_id = str(row.get("id") or item_url).strip()
+        if not item_id:
+            continue
+        numeric_id = _coerce_positive_int(row.get("numericId"))
+        if numeric_id is None:
+            numeric_id = raw_id_by_key.get(item_id) or raw_id_by_key.get(item_url)
+        if numeric_id is None and isinstance(raw_rows, list) and idx < len(raw_rows) and isinstance(raw_rows[idx], dict):
+            numeric_id = _coerce_positive_int(raw_rows[idx].get("id"))
+        raw_time = row.get("timeAgo")
+        pub = parse_published_at(raw_time, now=now) if raw_time else None
+        date_prec = "approx_relative" if pub is not None else "unknown"
+        items.append(
+            WatchedContentItem(
+                item_id=item_id,
+                title=str(row.get("title") or "").strip(),
+                url=item_url,
+                published_at=pub,
+                thumbnail_url=str(row.get("thumbnailUrl") or row.get("thumbnail") or "").strip(),
+                kind=kind,
+                section=section,
+                date_precision=date_prec,
+                numeric_id=numeric_id,
+                author_name=str(row.get("authorName") or "").strip(),
+                quality_badge=str(row.get("resolution") or "").strip(),
+            )
+        )
     return items
 
 
 async def fetch_generic_portal_head(
     url: str,
     *,
+    etag: str = "",
+    last_modified: str = "",
+    known_feed_url: str = "",
+    client: httpx.AsyncClient | None = None,
     now: datetime | None = None,
 ) -> CreatorFetchResult:
-    """Lightweight page-1 head fetch for all other integrated sources / video portals / galleries."""
+    """Lightweight page-1 head fetch for video portals & native profiles, gated by HostPriorityGate.low()."""
     parts = urlsplit(url)
     host = (parts.hostname or "").lower()
     if host and HOST_BACKOFF.is_backed_off(host):
-        return CreatorFetchResult(items=[], adapter="generic_portal")
+        return CreatorFetchResult(items=[], adapter="generic_portal", tier="tier_b")
 
+    # Fast-path: Rich HTML5 Tube JSON endpoints (videosJsonPathTemplate / shortsJsonPathTemplate)
     try:
-        sig = inspect.signature(read_recent_profile)
-        if "page" in sig.parameters and "sort" in sig.parameters:
-            manifest = await read_recent_profile(url, page=1, sort="newest")
-        else:
-            manifest = await read_recent_profile(url)
-    except TypeError:
-        manifest = await read_recent_profile(url)
-    except httpx.HTTPStatusError as exc:
-        if exc.response is not None and exc.response.status_code == 429 and host:
-            HOST_BACKOFF.record_429(host, exc.response.headers.get("Retry-After"))
-        return CreatorFetchResult(items=[], adapter="generic_portal")
-    except Exception as exc:
-        logger.debug("Generic portal head fetch failed for %s: %s", url, exc)
-        return CreatorFetchResult(items=[], adapter="generic_portal")
+        from .connector_registry import VideoPortalDescriptor, find_connector_for_url
+        from .video_portal_engine import (
+            build_portal_entity_page_url,
+            detect_portal_entity_kind,
+            normalize_portal_entity_base_url,
+        )
+
+        conn = find_connector_for_url(url)
+    except Exception:
+        conn = None
+        VideoPortalDescriptor = None  # type: ignore[assignment,misc]
+
+    if (
+        VideoPortalDescriptor is not None
+        and isinstance(conn, VideoPortalDescriptor)
+        and (conn.profile or {}).get("videosJsonPathTemplate")
+        and detect_portal_entity_kind(url, conn) in ("creator", "channel")
+    ):
+        entity_base = normalize_portal_entity_base_url(url, conn) or url
+        json_url = known_feed_url or build_portal_entity_page_url(
+            entity_base, conn, sort="new", page=1, section="videos"
+        )
+        json_resp = await _conditional_get(
+            json_url,
+            client=client,
+            etag=etag,
+            last_modified=last_modified,
+            extra_headers={"Accept": "application/json"},
+        )
+        if json_resp is not None:
+            new_etag = json_resp.headers.get("ETag") or json_resp.headers.get("etag") or etag
+            new_lm = json_resp.headers.get("Last-Modified") or json_resp.headers.get("last-modified") or last_modified
+            if json_resp.status_code == 304:
+                return CreatorFetchResult(
+                    items=[],
+                    etag=new_etag,
+                    last_modified=new_lm,
+                    not_modified=True,
+                    adapter="generic_portal",
+                    is_chronological=True,
+                    section_orders={"videos": "verified_latest"},
+                    resolved_feed_url=json_url,
+                    tier="tier_a",
+                    http_status=304,
+                )
+            if json_resp.status_code == 200:
+                try:
+                    payload = json_resp.json()
+                except Exception:
+                    payload = None
+                if isinstance(payload, dict):
+                    json_items = _watched_items_from_portal_json(
+                        payload, entity_base, conn, kind="video", section="videos", now=now
+                    )
+                    section_orders: dict[str, str] = {"videos": "verified_latest"}
+                    if (conn.profile or {}).get("shortsJsonPathTemplate"):
+                        shorts_url = build_portal_entity_page_url(
+                            entity_base, conn, sort="new", page=1, section="shorts"
+                        )
+                        shorts_resp = await _conditional_get(
+                            shorts_url,
+                            client=client,
+                            extra_headers={"Accept": "application/json"},
+                        )
+                        if shorts_resp is not None and shorts_resp.status_code == 200:
+                            try:
+                                shorts_payload = shorts_resp.json()
+                            except Exception:
+                                shorts_payload = None
+                            if isinstance(shorts_payload, dict):
+                                json_items.extend(
+                                    _watched_items_from_portal_json(
+                                        shorts_payload, entity_base, conn, kind="short", section="shorts", now=now
+                                    )
+                                )
+                                section_orders["shorts"] = "verified_latest"
+                    json_items = _hydrate_items_from_cache(json_items, now=now)
+                    return CreatorFetchResult(
+                        items=json_items,
+                        etag=new_etag,
+                        last_modified=new_lm,
+                        not_modified=False,
+                        adapter="generic_portal",
+                        is_chronological=True,
+                        section_orders=section_orders,
+                        resolved_feed_url=json_url,
+                        tier="tier_a",
+                        http_status=200,
+                    )
+
+    profile_url = _normalize_portal_profile_subtab(url)
+    from .profile_directory_transport import host_priority_gate
+
+    async with host_priority_gate.low(profile_url, max_wait=8.0) as acquired:
+        if not acquired:
+            logger.info("[NOTIF-WATCH] Deferring generic_portal LOW poll for %s while HIGH playback active", host)
+            return CreatorFetchResult(items=[], adapter="generic_portal", tier="tier_b", http_status=0)
+        try:
+            sig = inspect.signature(read_recent_profile)
+            if "page" in sig.parameters and "sort" in sig.parameters:
+                manifest = await read_recent_profile(profile_url, page=1, sort="latest")
+            else:
+                manifest = await read_recent_profile(profile_url)
+        except TypeError:
+            manifest = await read_recent_profile(profile_url)
+        except httpx.HTTPStatusError as exc:
+            status = exc.response.status_code if exc.response is not None else 0
+            if status == 429 and host:
+                HOST_BACKOFF.record_429(host, exc.response.headers.get("Retry-After"))
+                get_host_quota_governor().record_error(host, status_code=429, retry_after=exc.response.headers.get("Retry-After"))
+            elif status in (502, 503, 504) and host:
+                get_host_quota_governor().record_error(host, status_code=status)
+            return CreatorFetchResult(items=[], adapter="generic_portal", tier="tier_b", http_status=status)
+        except Exception as exc:
+            logger.debug("Generic portal head fetch failed for %s: %s", profile_url, exc)
+            if host:
+                get_host_quota_governor().record_error(host, status_code=None)
+            return CreatorFetchResult(items=[], adapter="generic_portal", tier="tier_b", http_status=0)
 
     if not isinstance(manifest, dict):
-        return CreatorFetchResult(items=[], adapter="generic_portal")
+        return CreatorFetchResult(items=[], adapter="generic_portal", tier="tier_b")
 
-    items = extract_watched_items_from_manifest(manifest, base_url=url, now=now)
-    return CreatorFetchResult(items=items, adapter="generic_portal")
+    if host:
+        get_host_quota_governor().record_success(host, status_code=200)
+
+    items = extract_watched_items_from_manifest(manifest, base_url=profile_url, now=now)
+    items = _hydrate_items_from_cache(items, now=now)
+
+    # Verify real publication dates for top 3 undated candidates (bounded to 2 watch-page checks)
+    if any(it.published_at is None and it.url.startswith("https://") for it in items[:3]):
+        try:
+            verified_head = await verify_unknown_candidate_dates(items[:3], client=client, now=now, max_checks=2)
+            if verified_head:
+                items = list(verified_head) + items[3:]
+        except Exception as exc:
+            logger.debug("Top-3 date verification skipped for %s: %s", profile_url, exc)
+
+    pd = manifest.get("profile_data") or {}
+    active_sort = str(pd.get("activeSort") or "").strip().lower()
+    caps = manifest.get("recent_capabilities") or {}
+    is_chronological = active_sort in ("new", "newest", "latest", "recent")
+    video_order = "verified_latest" if (is_chronological or caps.get("videos") == "source_latest") else "unverified_top"
+    album_order = "verified_latest" if caps.get("albums") == "source_latest" else "unverified_top"
+    avatar = str(pd.get("avatarUrl") or manifest.get("cover_url") or "").strip()
+
+    return CreatorFetchResult(
+        items=items,
+        adapter="generic_portal",
+        is_chronological=video_order == "verified_latest",
+        section_orders={
+            "videos": video_order,
+            "shorts": video_order,
+            "albums": album_order,
+            "gifs": "unverified_top",
+            "playlists": "unverified_top",
+        },
+        tier="tier_b",
+        http_status=200,
+        avatar_url=avatar,
+    )
+
+
+async def fetch_catalog_entity_head(
+    url: str,
+    *,
+    etag: str = "",
+    last_modified: str = "",
+    client: httpx.AsyncClient | None = None,
+    now: datetime | None = None,
+) -> CreatorFetchResult:
+    """Lightweight conditional-HTTP adapter for album/image CatalogDescriptor artists, channels, tags & categories."""
+    from .connector_registry import CatalogDescriptor, find_connector_for_url
+    from .gallery_catalog_engine import parse_catalog_html_items
+
+    conn = find_connector_for_url(url)
+    if not isinstance(conn, CatalogDescriptor):
+        return await fetch_generic_portal_head(url, now=now)
+
+    response = await _conditional_get(
+        url,
+        client=client,
+        etag=etag,
+        last_modified=last_modified,
+        extra_headers={"Accept": "text/html,application/xhtml+xml", "Referer": conn.effective_base_url() + "/"},
+    )
+    if response is None:
+        return CreatorFetchResult(items=[], etag=etag, last_modified=last_modified, adapter="catalog_entity", tier="tier_b", http_status=0)
+
+    new_etag = response.headers.get("ETag") or response.headers.get("etag") or etag
+    new_lm = response.headers.get("Last-Modified") or response.headers.get("last-modified") or last_modified
+    if response.status_code == 304:
+        return CreatorFetchResult(
+            items=[],
+            etag=new_etag,
+            last_modified=new_lm,
+            not_modified=True,
+            adapter="catalog_entity",
+            tier="tier_b",
+            http_status=304,
+        )
+    if response.status_code != 200:
+        return CreatorFetchResult(items=[], etag=etag, last_modified=last_modified, adapter="catalog_entity", tier="tier_b", http_status=response.status_code)
+
+    raw_items, _ = parse_catalog_html_items(response.text[:_MAX_BODY_BYTES], conn, base_url=str(response.url or url), current_page=1)
+    items: list[WatchedContentItem] = []
+    for row in raw_items:
+        item_url = str(row.get("albumUrl") or row.get("originalUrl") or "").strip()
+        if not item_url:
+            continue
+        item_id = str(row.get("id") or item_url).strip()
+        is_gif = row.get("type") == "gif" or row.get("mediaType") == "gif"
+        num_match = re.search(r"(\d{4,12})(?:[-/]|$)", urlsplit(item_url).path)
+        num_id = int(num_match.group(1)) if num_match else None
+        raw_cnt = row.get("photoCount")
+        pub = parse_published_at(row.get("publishedAt"), now=now)
+        date_prec = str(row.get("publicationDatePrecision") or ("exact" if pub is not None else "unknown"))
+        if pub is None:
+            date_prec = "unknown"
+        items.append(
+            WatchedContentItem(
+                item_id=item_id,
+                title=str(row.get("title") or "").strip()[:180],
+                url=item_url,
+                published_at=pub,
+                thumbnail_url=str(row.get("previewHdUrl") or row.get("thumbnail") or "").strip(),
+                kind="gif" if is_gif else "album",
+                section="gifs" if is_gif else "albums",
+                date_precision=date_prec,
+                numeric_id=num_id,
+                author_name=str(row.get("creatorName") or "").strip(),
+                media_count=int(raw_cnt) if isinstance(raw_cnt, int) and raw_cnt > 0 else None,
+            )
+        )
+
+    is_explicit_recent = "/recent" in urlsplit(url).path.lower() or "/latest" in urlsplit(url).path.lower()
+    has_verified_dates = any(it.published_at is not None for it in items)
+    order_mode = (
+        "verified_latest"
+        if (has_verified_dates or is_explicit_recent or conn.root_mode == "latest_feed")
+        else "unverified_top"
+    )
+    return CreatorFetchResult(
+        items=items,
+        etag=new_etag,
+        last_modified=new_lm,
+        not_modified=False,
+        adapter="catalog_entity",
+        is_chronological=True,
+        section_orders={"albums": order_mode, "gifs": order_mode},
+        tier="tier_b",
+        http_status=200,
+    )
+
+
+async def verify_unknown_candidate_dates(
+    candidates: Sequence[WatchedContentItem],
+    *,
+    client: httpx.AsyncClient | None = None,
+    now: datetime | None = None,
+    max_checks: int = 5,
+) -> list[WatchedContentItem]:
+    """Verify real uploadDate/datePublished from watch pages, backed by persistent media_dates cache."""
+    from .profile_hub_publication_dates import extract_portal_tube_publication_date
+
+    cache = None
+    cached_map: dict[str, dict[str, Any]] = {}
+    try:
+        cache = get_media_dates_cache()
+        probe_urls = [it.url for it in candidates if it.published_at is None and it.url.startswith("https://")]
+        if probe_urls:
+            cached_map = cache.get_cached_dates(probe_urls, now=now)
+    except Exception:
+        cache = None
+
+    out: list[WatchedContentItem] = []
+    checked = 0
+    for item in candidates:
+        if item.published_at is not None or not item.url.startswith("https://"):
+            out.append(item)
+            continue
+
+        cached_row = cached_map.get(item.url)
+        if cached_row is not None:
+            if cached_row.get("status") == "ok" and cached_row.get("published_at"):
+                verified_dt = parse_published_at(cached_row["published_at"], now=now)
+                if verified_dt is not None:
+                    out.append(
+                        WatchedContentItem(
+                            item_id=item.item_id,
+                            title=item.title,
+                            url=item.url,
+                            published_at=verified_dt,
+                            thumbnail_url=item.thumbnail_url,
+                            kind=item.kind,
+                            section=item.section,
+                            date_precision=str(cached_row.get("date_precision") or "day"),
+                            numeric_id=item.numeric_id,
+                            is_pinned=item.is_pinned,
+                            author_name=item.author_name,
+                            media_count=item.media_count,
+                            quality_badge=item.quality_badge,
+                        )
+                    )
+                    continue
+            # Cached negative result -> skip re-fetching
+            out.append(item)
+            continue
+
+        if checked >= max_checks:
+            out.append(item)
+            continue
+
+        checked += 1
+        resp = await _conditional_get(item.url, client=client, extra_headers={"Accept": "text/html,application/xhtml+xml"})
+        provider_host = (urlsplit(item.url).hostname or "unknown").lower()
+        if resp is not None and resp.status_code == 200:
+            parsed_info = extract_portal_tube_publication_date(resp.text[:_MAX_BODY_BYTES], now=now)
+            if isinstance(parsed_info, dict):
+                raw_val = parsed_info.get("value") or parsed_info.get("raw")
+                verified_dt = parse_published_at(raw_val, now=now)
+                if verified_dt is not None:
+                    prec = "day" if parsed_info.get("precision") == "day" else "exact"
+                    if cache is not None:
+                        try:
+                            cache.upsert_media_date(
+                                url=item.url,
+                                provider=provider_host,
+                                published_at=verified_dt.isoformat(),
+                                date_precision=prec,
+                                date_source="json_ld",
+                                status="ok",
+                                now=now,
+                            )
+                        except Exception:
+                            pass
+                    out.append(
+                        WatchedContentItem(
+                            item_id=item.item_id,
+                            title=item.title,
+                            url=item.url,
+                            published_at=verified_dt,
+                            thumbnail_url=item.thumbnail_url,
+                            kind=item.kind,
+                            section=item.section,
+                            date_precision=prec,
+                            numeric_id=item.numeric_id,
+                            is_pinned=item.is_pinned,
+                            author_name=item.author_name,
+                            media_count=item.media_count,
+                            quality_badge=item.quality_badge,
+                        )
+                    )
+                    continue
+            if cache is not None:
+                try:
+                    cache.upsert_media_date(
+                        url=item.url,
+                        provider=provider_host,
+                        published_at=None,
+                        date_precision="unknown",
+                        date_source="none",
+                        status="not_found",
+                        now=now,
+                    )
+                except Exception:
+                    pass
+        elif resp is not None and resp.status_code in (404, 410) and cache is not None:
+            try:
+                cache.upsert_media_date(
+                    url=item.url,
+                    provider=provider_host,
+                    published_at=None,
+                    date_precision="unknown",
+                    date_source="none",
+                    status="not_found",
+                    now=now,
+                )
+            except Exception:
+                pass
+        elif resp is not None and resp.status_code in (403, 503) and cache is not None:
+            try:
+                cache.upsert_media_date(
+                    url=item.url,
+                    provider=provider_host,
+                    published_at=None,
+                    date_precision="unknown",
+                    date_source="none",
+                    status="challenge_err",
+                    now=now,
+                )
+            except Exception:
+                pass
+        out.append(item)
+    return out
+
+
+# ── 5. Imgur Public API Adapter ──────────────────────────────────────────────
+
+
+def parse_imgur_json(
+    payload: Any,
+    target_kind: str,
+    target_id: str,
+    *,
+    now: datetime | None = None,
+) -> list[WatchedContentItem]:
+    """Parse Imgur v3 gallery/account JSON or post/v1 album JSON into WatchedContentItem list."""
+    if not isinstance(payload, dict):
+        return []
+
+    items: list[WatchedContentItem] = []
+    seen: set[str] = set()
+
+    if target_kind == "album":
+        media_list = payload.get("media")
+        if not isinstance(media_list, list) and isinstance(payload.get("data"), dict):
+            media_list = payload["data"].get("images") or payload["data"].get("media")
+        if not isinstance(media_list, list):
+            return []
+        album_title = str(payload.get("title") or (payload.get("data") or {}).get("title") or "").strip()
+        for entry in media_list:
+            if not isinstance(entry, dict):
+                continue
+            mid = str(entry.get("id") or "").strip()
+            if not mid or mid in seen:
+                continue
+            seen.add(mid)
+            item_id = f"imgur:{target_id}:{mid}"
+            m_url = str(entry.get("url") or entry.get("link") or f"https://imgur.com/a/{target_id}#{mid}").strip()
+            meta = entry.get("metadata") if isinstance(entry.get("metadata"), dict) else {}
+            title = str(meta.get("title") or meta.get("description") or entry.get("title") or album_title).strip()[:180]
+            pub = parse_published_at(
+                entry.get("updated_at") or entry.get("created_at") or entry.get("datetime"),
+                now=now,
+            )
+            items.append(
+                WatchedContentItem(
+                    item_id=item_id,
+                    title=title,
+                    url=m_url,
+                    published_at=pub,
+                    thumbnail_url=m_url if m_url.startswith("https://i.imgur.com/") else "",
+                    kind="album",
+                    section="albums",
+                    date_precision="exact" if pub is not None else "unknown",
+                )
+            )
+        # Newest media first when timestamps exist
+        items.sort(key=lambda x: x.published_at or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
+        return items
+
+    raw_data = payload.get("data")
+    if isinstance(raw_data, dict):
+        raw_list = raw_data.get("items") or raw_data.get("posts") or []
+    elif isinstance(raw_data, list):
+        raw_list = raw_data
+    else:
+        raw_list = []
+
+    for entry in raw_list:
+        if not isinstance(entry, dict):
+            continue
+        eid = str(entry.get("id") or "").strip()
+        if not eid or eid in seen:
+            continue
+        seen.add(eid)
+        item_id = f"imgur:{eid}"
+        title = str(entry.get("title") or entry.get("description") or "").strip()[:180]
+        link = str(entry.get("link") or f"https://imgur.com/gallery/{eid}").strip()
+        pub = parse_published_at(entry.get("datetime") or entry.get("created_at"), now=now)
+        cover = str(entry.get("cover") or "").strip()
+        thumb = f"https://i.imgur.com/{cover}m.jpg" if cover else (link if "i.imgur.com" in link else "")
+        kind = "album" if entry.get("is_album") else ("gif" if entry.get("animated") else "post")
+        img_cnt = entry.get("images_count")
+        items.append(
+            WatchedContentItem(
+                item_id=item_id,
+                title=title,
+                url=link,
+                published_at=pub,
+                thumbnail_url=thumb,
+                kind=kind,
+                section="albums" if kind == "album" else ("gifs" if kind == "gif" else "posts"),
+                date_precision="exact" if pub is not None else "unknown",
+                media_count=int(img_cnt) if isinstance(img_cnt, int) and img_cnt > 0 else None,
+            )
+        )
+    return items
+
+
+async def fetch_imgur_recent(
+    url: str,
+    *,
+    etag: str = "",
+    last_modified: str = "",
+    client: httpx.AsyncClient | None = None,
+    now: datetime | None = None,
+) -> CreatorFetchResult:
+    target = _parse_imgur_target(url)
+    if target is None:
+        return CreatorFetchResult(items=[], etag=etag, last_modified=last_modified, adapter="imgur_public", tier="tier_b")
+
+    kind, ident = target
+    extra_headers: dict[str, str] = {
+        "Accept": "application/json",
+        "Referer": "https://imgur.com/",
+    }
+    if kind == "user":
+        api_url = f"https://api.imgur.com/3/account/{ident}/submissions/0"
+        extra_headers["Authorization"] = f"Client-ID {_IMGUR_CLIENT_ID}"
+    elif kind == "tag":
+        api_url = f"https://api.imgur.com/3/gallery/t/{ident}/time/0"
+        extra_headers["Authorization"] = f"Client-ID {_IMGUR_CLIENT_ID}"
+    elif kind == "subreddit":
+        api_url = f"https://api.imgur.com/3/gallery/r/{ident}/time/0"
+        extra_headers["Authorization"] = f"Client-ID {_IMGUR_CLIENT_ID}"
+    else:
+        api_url = f"https://api.imgur.com/post/v1/albums/{ident}?client_id={_IMGUR_CLIENT_ID}&include=media,account"
+
+    response = await _conditional_get(
+        api_url,
+        client=client,
+        etag=etag,
+        last_modified=last_modified,
+        extra_headers=extra_headers,
+        is_imgur=True,
+    )
+    if response is None:
+        return CreatorFetchResult(items=[], etag=etag, last_modified=last_modified, adapter="imgur_public", tier="tier_b", http_status=0)
+
+    new_etag = response.headers.get("ETag") or response.headers.get("etag") or etag
+    new_lm = response.headers.get("Last-Modified") or response.headers.get("last-modified") or last_modified
+    if response.status_code == 304:
+        return CreatorFetchResult(
+            items=[],
+            etag=new_etag,
+            last_modified=new_lm,
+            not_modified=True,
+            adapter="imgur_public",
+            resolved_feed_url=api_url,
+            tier="tier_b",
+            http_status=304,
+        )
+    if response.status_code != 200:
+        return CreatorFetchResult(items=[], etag=etag, last_modified=last_modified, adapter="imgur_public", resolved_feed_url=api_url, tier="tier_b", http_status=response.status_code)
+
+    try:
+        payload = response.json()
+    except Exception:
+        return CreatorFetchResult(items=[], etag=new_etag, last_modified=new_lm, adapter="imgur_public", tier="tier_b", http_status=200)
+
+    items = parse_imgur_json(payload, kind, ident, now=now)
+    return CreatorFetchResult(
+        items=items,
+        etag=new_etag,
+        last_modified=new_lm,
+        not_modified=False,
+        adapter="imgur_public",
+        section_orders={"albums": "verified_latest", "gifs": "verified_latest", "posts": "verified_latest"},
+        resolved_feed_url=api_url,
+        tier="tier_b",
+        http_status=200,
+    )
+
+
+# ── 6. Forum / Viper Thread & Subforum (Community) Adapters ──────────────────
+
+
+def parse_forum_rss_xml(
+    xml_payload: str | bytes,
+    *,
+    kind: str = "forum_thread",
+    now: datetime | None = None,
+) -> list[WatchedContentItem]:
+    """Parse XenForo / vBulletin RSS XML feed into WatchedContentItem list."""
+    raw_bytes = xml_payload.encode("utf-8", errors="ignore") if isinstance(xml_payload, str) else xml_payload
+    if not raw_bytes or len(raw_bytes) > _MAX_BODY_BYTES or _UNSAFE_XML_RE.search(raw_bytes):
+        return []
+    try:
+        root = ET.fromstring(raw_bytes)
+    except ET.ParseError:
+        return []
+
+    channel = root.find("channel")
+    nodes = channel.findall("item") if channel is not None else root.findall(".//item")
+    items: list[WatchedContentItem] = []
+    seen: set[str] = set()
+    for node in nodes:
+        link = (node.findtext("link") or "").strip()
+        guid = (node.findtext("guid") or "").strip()
+        item_id = guid or link
+        if not item_id or item_id in seen:
+            continue
+        seen.add(item_id)
+        title = html.unescape((node.findtext("title") or "").strip())[:180]
+        pub = parse_published_at(node.findtext("pubDate"), now=now)
+        tm = _FORUM_NUMERIC_THREAD_ID_RE.search(link or item_id)
+        num_id = int(next(g for g in tm.groups() if g)) if tm else None
+        items.append(
+            WatchedContentItem(
+                item_id=item_id,
+                title=title,
+                url=link or guid,
+                published_at=pub,
+                thumbnail_url="",
+                kind=kind,
+                section="threads" if kind == "forum_thread" else "replies",
+                date_precision="exact" if pub is not None else "unknown",
+                numeric_id=num_id,
+            )
+        )
+    return items
+
+
+def _extract_forum_first_post_image(node: Any, page_url: str) -> str:
+    """Extract first content thumbnail inside a forum post/thread row (skipping avatars/smilies/icons)."""
+    for img in node.css("img"):
+        cls = str(img.attributes.get("class") or "").lower()
+        parent_cls = str(img.parent.attributes.get("class") or "").lower() if img.parent is not None else ""
+        if any(skip in cls for skip in ("avatar", "smilie", "emoji", "inlineimg", "reaction")):
+            continue
+        if any(skip in parent_cls for skip in ("avatar", "smilie", "emoji")):
+            continue
+        raw = str(img.attributes.get("data-src") or img.attributes.get("data-original") or img.attributes.get("src") or "").strip()
+        if not raw or raw.startswith("data:"):
+            continue
+        low = raw.lower()
+        if any(bad in low for bad in ("avatar", "smilie", "emoji", "icon", "blank.gif", "spacer", "1x1")):
+            continue
+        return urljoin(page_url, raw)
+    return ""
+
+
+def _extract_forum_last_page_num_and_url(html_text: str, base_url: str) -> tuple[int, str, bool]:
+    """Discover (last_page_num, last_page_url, is_xenforo_style) of a vBulletin or XenForo thread."""
+    clean_base = normalize_forum_thread_url(base_url)
+    best_page = 1
+    best_url = clean_base
+    is_xenforo_style = False
+
+    for m in re.finditer(r'href=["\']([^"\']+?/page(-?)(\d+)(?:/|\?[^"\']*)?)["\']', html_text, re.IGNORECASE):
+        href, hyphen, num_str = m.group(1), m.group(2), m.group(3)
+        try:
+            page_num = int(num_str)
+        except ValueError:
+            continue
+        if page_num > best_page:
+            best_page = page_num
+            best_url = urljoin(clean_base + "/", html.unescape(href))
+            if hyphen == "-":
+                is_xenforo_style = True
+
+    of_match = re.search(r"Page\s+\d+\s+of\s+(\d+)", html_text, re.IGNORECASE)
+    if of_match:
+        try:
+            total = int(of_match.group(1))
+            if total > best_page:
+                best_page = total
+                suffix = f"/page-{total}" if is_xenforo_style else f"/page{total}"
+                best_url = clean_base.rstrip("/") + suffix
+        except ValueError:
+            pass
+
+    return best_page, best_url, is_xenforo_style
+
+
+def _extract_forum_last_page_url(html_text: str, base_url: str) -> str:
+    _, last_url, _ = _extract_forum_last_page_num_and_url(html_text, base_url)
+    return last_url
+
+
+def parse_forum_thread_posts_html(
+    html_text: str,
+    page_url: str,
+    *,
+    now: datetime | None = None,
+) -> list[WatchedContentItem]:
+    """Parse individual posts from a vBulletin or XenForo thread page (newest first)."""
+    if not html_text:
+        return []
+    from selectolax.lexbor import LexborHTMLParser
+
+    parser = LexborHTMLParser(html_text)
+    items: list[WatchedContentItem] = []
+    seen: set[str] = set()
+
+    # 1. XenForo 2.x: article.message--post[data-content="post-12345"]
+    xf_posts = parser.css("article.message--post[data-content], article.message[data-content]")
+    for node in xf_posts:
+        post_id = str(node.attributes.get("data-content") or node.attributes.get("id") or "").strip()
+        if not post_id or post_id in seen:
+            continue
+        seen.add(post_id)
+        num_m = _FORUM_NUMERIC_POST_ID_RE.search(post_id)
+        num_id = int(num_m.group(1)) if num_m else None
+        author = str(node.attributes.get("data-author") or "").strip()
+        time_el = node.css_first("time.u-dt[datetime], time[datetime]")
+        pub = parse_published_at(time_el.attributes.get("datetime") if time_el is not None else None, now=now)
+        link_el = node.css_first("a[href*='#post-'], a[href*='/post-'], header a[href]")
+        post_url = urljoin(page_url, link_el.attributes.get("href") or "") if link_el is not None else f"{page_url}#{post_id}"
+        body_el = node.css_first(".message-body .bbWrapper, .message-content")
+        snippet = re.sub(r"\s+", " ", body_el.text(strip=True))[:120] if body_el is not None else ""
+        title = f"{author}: {snippet}" if author and snippet else (author or snippet)
+        thumb = _extract_forum_first_post_image(body_el or node, page_url)
+        items.append(
+            WatchedContentItem(
+                item_id=post_id,
+                title=title[:180],
+                url=post_url,
+                published_at=pub,
+                thumbnail_url=thumb,
+                kind="forum_post",
+                section="replies",
+                date_precision="exact" if pub is not None else "unknown",
+                numeric_id=num_id,
+                author_name=author,
+            )
+        )
+
+    # 2. vBulletin (Viper / classic boards): li.postbitlegacy, div.postbitlegacy, div[id^='post_']
+    if not items:
+        vb_posts = parser.css("li.postbitlegacy, div.postbitlegacy, div[id^='post_'], li[id^='post_']")
+        for node in vb_posts:
+            post_id = str(node.attributes.get("id") or "").strip()
+            if not post_id or post_id in seen:
+                continue
+            seen.add(post_id)
+            num_m = _FORUM_NUMERIC_POST_ID_RE.search(post_id)
+            num_id = int(num_m.group(1)) if num_m else None
+            author_el = node.css_first(".username, a.username, .postuser, .userinfo a")
+            author = author_el.text(strip=True) if author_el is not None else ""
+            date_el = node.css_first(".postdate .date, .posthead .date, span.date")
+            pub = parse_published_at(date_el.text(strip=True) if date_el is not None else None, now=now)
+            body_el = node.css_first(".postcontent, blockquote.postcontent, .content")
+            snippet = re.sub(r"\s+", " ", body_el.text(strip=True))[:120] if body_el is not None else ""
+            title = f"{author}: {snippet}" if author and snippet else (author or snippet)
+            thumb = _extract_forum_first_post_image(body_el or node, page_url)
+            items.append(
+                WatchedContentItem(
+                    item_id=post_id,
+                    title=title[:180],
+                    url=f"{page_url}#{post_id}",
+                    published_at=pub,
+                    thumbnail_url=thumb,
+                    kind="forum_post",
+                    section="replies",
+                    date_precision="exact" if pub is not None else "unknown",
+                    numeric_id=num_id,
+                    author_name=author,
+                )
+            )
+
+    # Reverse so newest post on the last page appears first (required by Change Detector)
+    items.reverse()
+    return items
+
+
+def parse_forum_subforum_threads_html(
+    html_text: str,
+    board_url: str,
+    *,
+    now: datetime | None = None,
+) -> list[WatchedContentItem]:
+    """Parse non-sticky thread listings using thread_id & startDate (immune to old-thread bumps!)."""
+    if not html_text:
+        return []
+    from selectolax.lexbor import LexborHTMLParser
+
+    parser = LexborHTMLParser(html_text)
+    items: list[WatchedContentItem] = []
+    seen: set[str] = set()
+
+    # 1. XenForo 2.x: div.structItem--thread
+    for node in parser.css("div.structItem--thread"):
+        classes = (node.attributes.get("class") or "").lower()
+        if "sticky" in classes or "is-sticky" in classes:
+            continue
+        if node.css_first(".structItem-status--sticky") is not None:
+            continue
+        link_el = node.css_first(".structItem-title a[href*='/threads/'], a[data-tp-primary='on']")
+        if link_el is None:
+            continue
+        href = (link_el.attributes.get("href") or "").strip()
+        if not href:
+            continue
+        thread_url = normalize_forum_thread_url(urljoin(board_url, href))
+        title = re.sub(r"\s+", " ", link_el.text(strip=True))[:180]
+        id_match = re.search(r"\.(\d+)(?:/|$)", thread_url)
+        num_id = int(id_match.group(1)) if id_match else None
+        item_id = f"thread-{num_id}" if num_id is not None else thread_url
+        if item_id in seen:
+            continue
+        seen.add(item_id)
+        # STRICT: only creation date (structItem-startDate), NEVER last-reply bump date!
+        time_el = node.css_first(".structItem-startDate time[datetime]")
+        pub = parse_published_at(time_el.attributes.get("datetime") if time_el is not None else None, now=now)
+        author_el = node.css_first(".structItem-minor .username, a.username")
+        author = author_el.text(strip=True) if author_el is not None else ""
+        thumb = _extract_forum_first_post_image(node, board_url)
+        items.append(
+            WatchedContentItem(
+                item_id=item_id,
+                title=title,
+                url=thread_url,
+                published_at=pub,
+                thumbnail_url=thumb,
+                kind="forum_thread",
+                section="threads",
+                date_precision="exact" if pub is not None else "unknown",
+                numeric_id=num_id,
+                author_name=author,
+            )
+        )
+
+    # 2. vBulletin (Viper / classic boards): li.threadbit, tr[id^='thread_']
+    if not items:
+        for node in parser.css("li.threadbit, tr[id^='thread_'], div.threadbit"):
+            classes = (node.attributes.get("class") or "").lower()
+            if "sticky" in classes:
+                continue
+            if node.css_first(".sticky, span.prefix") is not None:
+                prefix_text = (node.css_first(".sticky, span.prefix").text(strip=True) or "").lower()
+                if "sticky" in prefix_text or "fixo" in prefix_text:
+                    continue
+            link_el = node.css_first("a.title, a[id^='thread_title_'], a[href*='/threads/'], a[href*='showthread.php']")
+            if link_el is None:
+                continue
+            href = (link_el.attributes.get("href") or "").strip()
+            if not href:
+                continue
+            thread_url = normalize_forum_thread_url(urljoin(board_url, href))
+            title = re.sub(r"\s+", " ", link_el.text(strip=True))[:180]
+            raw_id = str(node.attributes.get("id") or "").strip()
+            id_match = re.search(r"(\d+)", raw_id) or re.search(r"/threads/(\d+)", thread_url) or re.search(r"[?&]t=(\d+)", thread_url)
+            num_id = int(id_match.group(1)) if id_match else None
+            item_id = f"thread-{num_id}" if num_id is not None else thread_url
+            if item_id in seen:
+                continue
+            seen.add(item_id)
+            # Do NOT use .threadlastpost (bump timestamp) — rely on monotonic thread_id (Layer 2) or author creation label
+            author_el = node.css_first(".author a.username, a.username")
+            author = author_el.text(strip=True) if author_el is not None else ""
+            thumb = _extract_forum_first_post_image(node, board_url)
+            items.append(
+                WatchedContentItem(
+                    item_id=item_id,
+                    title=title,
+                    url=thread_url,
+                    published_at=None,
+                    thumbnail_url=thumb,
+                    kind="forum_thread",
+                    section="threads",
+                    date_precision="unknown",
+                    numeric_id=num_id,
+                    author_name=author,
+                )
+            )
+
+    return items
+
+
+async def fetch_forum_thread(
+    url: str,
+    *,
+    etag: str = "",
+    last_modified: str = "",
+    last_known_page: int = 1,
+    client: httpx.AsyncClient | None = None,
+    now: datetime | None = None,
+) -> CreatorFetchResult:
+    """Watch a forum thread (Viper/vBulletin/XenForo) with single-hop last_known_page optimization."""
+    clean_url = normalize_forum_thread_url(url)
+    is_xf = bool(re.search(r"/threads/[^/?#]+\.\d+", clean_url, re.I))
+    known_page = max(1, int(last_known_page or 1))
+    start_url = clean_url
+    if known_page > 1:
+        suffix = f"/page-{known_page}" if is_xf else f"/page{known_page}"
+        start_url = clean_url.rstrip("/") + suffix
+
+    response = await _conditional_get(
+        start_url,
+        client=client,
+        etag=etag if known_page > 1 else "",
+        last_modified=last_modified if known_page > 1 else "",
+        extra_headers={"Accept": "text/html,application/xhtml+xml"},
+        pace_low_seconds=2.0,
+    )
+    if response is None:
+        return CreatorFetchResult(items=[], etag=etag, last_modified=last_modified, adapter="forum_thread", last_known_page=known_page, tier="tier_b", http_status=0)
+    if response.status_code == 304:
+        return CreatorFetchResult(
+            items=[],
+            etag=response.headers.get("ETag") or etag,
+            last_modified=response.headers.get("Last-Modified") or last_modified,
+            not_modified=True,
+            adapter="forum_thread",
+            last_known_page=known_page,
+            tier="tier_b",
+            http_status=304,
+        )
+    if response.status_code != 200:
+        return CreatorFetchResult(items=[], etag=etag, last_modified=last_modified, adapter="forum_thread", last_known_page=known_page, tier="tier_b", http_status=response.status_code)
+
+    page_html = response.text[:_MAX_BODY_BYTES]
+    target_url = str(response.url) if getattr(response, "url", None) else start_url
+    new_etag = response.headers.get("ETag") or response.headers.get("etag") or ""
+    new_lm = response.headers.get("Last-Modified") or response.headers.get("last-modified") or ""
+
+    discovered_page, last_page_url, _ = _extract_forum_last_page_num_and_url(page_html, clean_url)
+    effective_page = max(known_page, discovered_page)
+    if last_page_url and discovered_page > known_page and last_page_url != target_url:
+        last_resp = await _conditional_get(
+            last_page_url,
+            client=client,
+            etag=etag,
+            last_modified=last_modified,
+            extra_headers={"Accept": "text/html,application/xhtml+xml"},
+            pace_low_seconds=2.0,
+        )
+        if last_resp is None:
+            return CreatorFetchResult(items=[], etag=etag, last_modified=last_modified, adapter="forum_thread", last_known_page=known_page, tier="tier_b", http_status=0)
+        new_etag = last_resp.headers.get("ETag") or last_resp.headers.get("etag") or etag
+        new_lm = last_resp.headers.get("Last-Modified") or last_resp.headers.get("last-modified") or last_modified
+        if last_resp.status_code == 304:
+            return CreatorFetchResult(
+                items=[],
+                etag=new_etag,
+                last_modified=new_lm,
+                not_modified=True,
+                adapter="forum_thread",
+                last_known_page=effective_page,
+                tier="tier_b",
+                http_status=304,
+            )
+        if last_resp.status_code == 200:
+            page_html = last_resp.text[:_MAX_BODY_BYTES]
+            target_url = last_page_url
+    elif known_page == 1 and ((etag and new_etag and new_etag == etag) or (last_modified and new_lm and new_lm == last_modified)):
+        return CreatorFetchResult(
+            items=[],
+            etag=new_etag or etag,
+            last_modified=new_lm or last_modified,
+            not_modified=True,
+            adapter="forum_thread",
+            last_known_page=effective_page,
+            tier="tier_b",
+            http_status=304,
+        )
+
+    items = parse_forum_thread_posts_html(page_html, target_url, now=now)
+    return CreatorFetchResult(
+        items=items,
+        etag=new_etag or etag,
+        last_modified=new_lm or last_modified,
+        not_modified=False,
+        adapter="forum_thread",
+        section_orders={"replies": "verified_latest"},
+        last_known_page=effective_page,
+        tier="tier_b",
+        http_status=200,
+    )
+
+
+async def fetch_forum_subforum(
+    url: str,
+    *,
+    etag: str = "",
+    last_modified: str = "",
+    client: httpx.AsyncClient | None = None,
+    now: datetime | None = None,
+) -> CreatorFetchResult:
+    """Watch a forum subforum/community (XenForo /index.rss, vBulletin external.php?type=rss2, or HTML)."""
+    clean_url = normalize_forum_thread_url(url)
+    parsed = urlsplit(clean_url)
+    rss_candidates: list[str] = []
+    if "/forums/" in parsed.path.lower():
+        rss_candidates.append(clean_url.rstrip("/") + "/index.rss")
+    board_m = _FORUM_BOARD_ID_RE.search(parsed.path + (f"?{parsed.query}" if parsed.query else ""))
+    if board_m and parsed.scheme and parsed.netloc:
+        board_id = next((g for g in board_m.groups() if g), "")
+        if board_id:
+            rss_candidates.append(f"{parsed.scheme}://{parsed.netloc}/external.php?type=rss2&forumids={board_id}")
+
+    for rss_url in rss_candidates:
+        rss_resp = await _conditional_get(
+            rss_url,
+            client=client,
+            etag=etag,
+            last_modified=last_modified,
+            extra_headers={"Accept": "application/rss+xml,application/xml,text/xml"},
+            pace_low_seconds=2.0,
+        )
+        if rss_resp is not None:
+            rss_etag = rss_resp.headers.get("ETag") or rss_resp.headers.get("etag") or etag
+            rss_lm = rss_resp.headers.get("Last-Modified") or rss_resp.headers.get("last-modified") or last_modified
+            if rss_resp.status_code == 304:
+                return CreatorFetchResult(
+                    items=[],
+                    etag=rss_etag,
+                    last_modified=rss_lm,
+                    not_modified=True,
+                    adapter="forum_subforum",
+                    resolved_feed_url=rss_url,
+                    tier="tier_a",
+                    http_status=304,
+                )
+            if rss_resp.status_code == 200:
+                rss_items = parse_forum_rss_xml(rss_resp.content, kind="forum_thread", now=now)
+                if rss_items:
+                    return CreatorFetchResult(
+                        items=rss_items,
+                        etag=rss_etag,
+                        last_modified=rss_lm,
+                        not_modified=False,
+                        adapter="forum_subforum",
+                        section_orders={"threads": "verified_latest"},
+                        resolved_feed_url=rss_url,
+                        tier="tier_a",
+                        http_status=200,
+                    )
+
+    response = await _conditional_get(
+        clean_url,
+        client=client,
+        etag=etag,
+        last_modified=last_modified,
+        extra_headers={"Accept": "text/html,application/xhtml+xml"},
+        pace_low_seconds=2.0,
+    )
+    if response is None:
+        return CreatorFetchResult(items=[], etag=etag, last_modified=last_modified, adapter="forum_subforum", tier="tier_b", http_status=0)
+
+    new_etag = response.headers.get("ETag") or response.headers.get("etag") or etag
+    new_lm = response.headers.get("Last-Modified") or response.headers.get("last-modified") or last_modified
+    if response.status_code == 304:
+        return CreatorFetchResult(
+            items=[],
+            etag=new_etag,
+            last_modified=new_lm,
+            not_modified=True,
+            adapter="forum_subforum",
+            tier="tier_b",
+            http_status=304,
+        )
+    if response.status_code != 200:
+        return CreatorFetchResult(items=[], etag=etag, last_modified=last_modified, adapter="forum_subforum", tier="tier_b", http_status=response.status_code)
+
+    items = parse_forum_subforum_threads_html(response.text[:_MAX_BODY_BYTES], clean_url, now=now)
+    return CreatorFetchResult(
+        items=items,
+        etag=new_etag,
+        last_modified=new_lm,
+        not_modified=False,
+        adapter="forum_subforum",
+        section_orders={"threads": "unverified_top"},
+        tier="tier_b",
+        http_status=200,
+    )
+
+
+async def fetch_forum_member(
+    url: str,
+    *,
+    etag: str = "",
+    last_modified: str = "",
+    client: httpx.AsyncClient | None = None,
+    now: datetime | None = None,
+) -> CreatorFetchResult:
+    """Watch a public forum member/uploader for newly started threads (detects login walls honestly)."""
+    parts = urlsplit((url or "").strip())
+    path_and_q = parts.path + (f"?{parts.query}" if parts.query else "")
+    uid = _extract_forum_member_uid(path_and_q)
+    if not uid or not parts.scheme or not parts.netloc:
+        return CreatorFetchResult(items=[], etag=etag, last_modified=last_modified, adapter="forum_member", tier="tier_b")
+    search_url = f"{parts.scheme}://{parts.netloc}/search.php?do=finduser&userid={uid}&contenttype=vBForum_Thread"
+    resp = await _conditional_get(
+        search_url,
+        client=client,
+        etag=etag,
+        last_modified=last_modified,
+        extra_headers={"Accept": "text/html,application/xhtml+xml"},
+        pace_low_seconds=2.0,
+    )
+    if resp is None:
+        return CreatorFetchResult(items=[], etag=etag, last_modified=last_modified, adapter="forum_member", tier="tier_b", http_status=0)
+    if resp.status_code == 304:
+        return CreatorFetchResult(items=[], etag=etag, last_modified=last_modified, not_modified=True, adapter="forum_member", tier="tier_b", http_status=304)
+    if resp.status_code != 200:
+        return CreatorFetchResult(items=[], etag=etag, last_modified=last_modified, adapter="forum_member", tier="tier_b", http_status=resp.status_code)
+    body = resp.text[:_MAX_BODY_BYTES]
+    low = body.lower()
+    if any(tok in low for tok in ("must login", "not logged in", "you are not logged in", "log in to view")):
+        return CreatorFetchResult(items=[], etag=etag, last_modified=last_modified, adapter="forum_member", tier="tier_b", http_status=200, auth_required=True)
+    items = parse_forum_subforum_threads_html(body, f"{parts.scheme}://{parts.netloc}/", now=now)
+    return CreatorFetchResult(
+        items=items,
+        etag=resp.headers.get("ETag") or etag,
+        last_modified=resp.headers.get("Last-Modified") or last_modified,
+        adapter="forum_member",
+        section_orders={"threads": "verified_latest"},
+        tier="tier_b",
+        http_status=200,
+    )
 
 
 async def fetch_creator_recent_items(
@@ -1033,15 +2655,74 @@ async def fetch_creator_recent_items(
     source: str = "",
     etag: str = "",
     last_modified: str = "",
+    known_channel_id: str = "",
+    known_feed_url: str = "",
+    last_known_page: int = 1,
+    x_authenticated: bool = True,
     client: httpx.AsyncClient | None = None,
     now: datetime | None = None,
 ) -> CreatorFetchResult:
-    """Route creator URL to the appropriate lightweight HTTP adapter."""
+    """Route creator, album catalog, Imgur, X, or forum target URL to its dedicated watch adapter."""
     adapter = detect_creator_adapter(url, source)
+    if adapter == "generic_portal":
+        try:
+            from .connector_registry import find_connector_for_url, native_adapter_for_url
+
+            has_conn = find_connector_for_url(url) is not None or native_adapter_for_url(url) is not None
+        except Exception:
+            has_conn = True
+        if not has_conn:
+            try:
+                from .connector_autodiscover import autodiscover_connector_for_url
+                from .content_safety_service import get_content_safety_service
+
+                get_content_safety_service().assert_url_allowed(url)
+                transport = getattr(client, "_transport", None) if client is not None else None
+                await autodiscover_connector_for_url(url, transport=transport)
+                adapter = detect_creator_adapter(url, source)
+            except Exception as exc:
+                logger.debug("On-demand connector autodiscovery skipped for %s: %s", url, exc)
     if adapter == "youtube_atom":
-        return await fetch_youtube_atom(url, etag=etag, last_modified=last_modified, client=client)
+        return await fetch_youtube_atom(
+            url,
+            etag=etag,
+            last_modified=last_modified,
+            known_channel_id=known_channel_id,
+            client=client,
+        )
     if adapter == "x_public":
-        return await fetch_x_profile(url, etag=etag, last_modified=last_modified, client=client, now=now)
+        return await fetch_x_profile(
+            url,
+            etag=etag,
+            last_modified=last_modified,
+            x_authenticated=x_authenticated,
+            client=client,
+            now=now,
+        )
     if adapter == "pinterest_rss":
         return await fetch_pinterest_profile(url, etag=etag, last_modified=last_modified, client=client, now=now)
-    return await fetch_generic_portal_head(url, now=now)
+    if adapter == "imgur_public":
+        return await fetch_imgur_recent(url, etag=etag, last_modified=last_modified, client=client, now=now)
+    if adapter == "forum_thread":
+        return await fetch_forum_thread(
+            url,
+            etag=etag,
+            last_modified=last_modified,
+            last_known_page=last_known_page,
+            client=client,
+            now=now,
+        )
+    if adapter == "forum_subforum":
+        return await fetch_forum_subforum(url, etag=etag, last_modified=last_modified, client=client, now=now)
+    if adapter == "forum_member":
+        return await fetch_forum_member(url, etag=etag, last_modified=last_modified, client=client, now=now)
+    if adapter == "catalog_entity":
+        return await fetch_catalog_entity_head(url, etag=etag, last_modified=last_modified, client=client, now=now)
+    return await fetch_generic_portal_head(
+        url,
+        etag=etag,
+        last_modified=last_modified,
+        known_feed_url=known_feed_url,
+        client=client,
+        now=now,
+    )

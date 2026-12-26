@@ -121,6 +121,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   showMiniTaskDock: true,
   taskDockAnimation: 'slide-up',
   videoPlayerAnimation: 'zoom',
+  offlineVideoQuality: '1080',
 };
 
 interface AppState {
@@ -318,6 +319,8 @@ interface AppState {
   ingestServerNotification: (item: NotificationItem) => void;
   dismissToast: (id: string) => void;
   markNotificationsAsRead: () => void;
+  markNotificationRead: (id: string, isRead?: boolean) => Promise<void>;
+  clearReadNotifications: () => Promise<void>;
   syncServerNotifications: () => Promise<void>;
   dismissServerNotification: (id: string) => Promise<void>;
   clearAllNotifications: () => Promise<void>;
@@ -3182,22 +3185,31 @@ export const useAppStore = create<AppState>((set, get) => {
       }
       const alreadySeen = _seenServerNotifIds.has(item.id);
       _seenServerNotifIds.add(item.id);
+      const isSilent = item.silent === true;
 
       let shouldPlaySound = false;
       set(state => {
         const existsIdx = state.notifications.findIndex(n => n.id === item.id);
         let updated: NotificationItem[];
+        let mergedItem: NotificationItem;
         if (existsIdx >= 0) {
-          updated = state.notifications.slice();
-          updated[existsIdx] = { ...updated[existsIdx], ...item, serverManaged: true };
+          mergedItem = { ...state.notifications[existsIdx], ...item, serverManaged: true };
+          updated = [mergedItem, ...state.notifications.filter(n => n.id !== item.id)].slice(0, 60);
         } else {
+          mergedItem = item;
           updated = [item, ...state.notifications].slice(0, 60);
         }
 
         let nextToasts = state.activeToasts;
-        if (!alreadySeen && !item.isRead && !state.activeToasts.some(t => t.id === item.id)) {
-          nextToasts = [item, ...state.activeToasts].slice(0, 4);
-          shouldPlaySound = state.settings?.soundEnabled !== false;
+        if (!isSilent && !mergedItem.isRead) {
+          const toastIdx = state.activeToasts.findIndex(t => t.id === mergedItem.id);
+          if (toastIdx >= 0) {
+            nextToasts = state.activeToasts.slice();
+            nextToasts[toastIdx] = mergedItem;
+          } else if (!alreadySeen) {
+            nextToasts = [mergedItem, ...state.activeToasts].slice(0, 4);
+            shouldPlaySound = state.settings?.soundEnabled !== false;
+          }
         }
         _persistNotificationsLocal(updated);
         return { notifications: updated, activeToasts: nextToasts };
@@ -3222,6 +3234,61 @@ export const useAppStore = create<AppState>((set, get) => {
         return { notifications: updated };
       });
       void notificationsApi.markAllRead().catch(() => {});
+    },
+
+    markNotificationRead: async (id, isRead = true) => {
+      if (!id) return;
+      const target = get().notifications.find(n => n.id === id);
+      const isServerManaged = Boolean(target?.serverManaged);
+      _notifSyncEpoch += 1;
+      set(state => {
+        const updated = state.notifications.map(n => (n.id === id ? { ...n, isRead } : n));
+        const nextToasts = isRead ? state.activeToasts.filter(t => t.id !== id) : state.activeToasts;
+        _persistNotificationsLocal(updated);
+        return { notifications: updated, activeToasts: nextToasts };
+      });
+      if (isServerManaged) {
+        try {
+          await notificationsApi.markNotificationRead(id, isRead);
+        } catch {
+          // Next sync will reconcile read state if offline.
+        }
+      }
+    },
+
+    clearReadNotifications: async () => {
+      const locked = isSafeModeLocked();
+      const musicLocked = selectIsMusicLockedBySafeMode(useContentSafetyStore.getState());
+      const current = get().notifications;
+      const toRemove = current.filter(
+        n => n.isRead && (!locked || isNotificationVisibleInSafeMode(n, get().albums, musicLocked))
+      );
+      if (toRemove.length === 0) return;
+
+      const removeIds = new Set(toRemove.map(n => n.id));
+      const serverIdsToRemove = toRemove.filter(n => n.serverManaged).map(n => n.id);
+      _notifSyncEpoch += 1;
+      for (const sid of serverIdsToRemove) {
+        _rememberPendingDismissed(sid);
+      }
+
+      set(state => {
+        const remaining = state.notifications.filter(n => !removeIds.has(n.id));
+        const nextToasts = state.activeToasts.filter(t => !removeIds.has(t.id));
+        _persistNotificationsLocal(remaining);
+        return { notifications: remaining, activeToasts: nextToasts };
+      });
+
+      if (serverIdsToRemove.length > 0 || !locked) {
+        try {
+          await notificationsApi.clearReadNotifications();
+          for (const sid of serverIdsToRemove) {
+            _pendingDismissedServerNotifIds.delete(sid);
+          }
+        } catch {
+          // Pending server IDs stay suppressed and retry individually on the next sync.
+        }
+      }
     },
 
     syncServerNotifications: async () => {
@@ -3283,7 +3350,7 @@ export const useAppStore = create<AppState>((set, get) => {
             _serverSyncBootstrapped = true;
           } else {
             const newlyArrived = safeServerItems
-              .filter(item => !item.isRead && !_seenServerNotifIds.has(item.id))
+              .filter(item => !item.isRead && item.silent !== true && !_seenServerNotifIds.has(item.id))
               .slice(0, 2);
             for (const item of safeServerItems) {
               _seenServerNotifIds.add(item.id);

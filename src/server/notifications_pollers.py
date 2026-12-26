@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import logging
 import os
 import random
+import time
 from typing import Any, Awaitable, Callable
 from urllib.parse import urlsplit
 
@@ -19,16 +20,19 @@ from .content_safety_service import get_content_safety_service
 from .creator_watch_adapters import (
     CreatorFetchResult,
     WatchedContentItem,
+    adapter_honesty_tier,
+    detect_creator_adapter,
     fetch_creator_recent_items,
-    filter_fresh_new_items,
     is_adapter_supported_url,
     parse_published_at,
 )
+from .host_quota_governor import get_host_quota_governor
 from .integrated_sources_service import _BUILTIN_PLATFORMS
-from .notifications_service import NotificationsService
+from .notifications_service import NotificationsService, format_digest_message
 from .profile_favorites_service import load_favorite_profiles
 from .profile_hub_recent import read_recent_profile, recent_source
 from .timeline_search_providers import list_search_providers
+from .watch_change_detector import evaluate_target_changes
 
 try:
     from .music_notifications_poller import poll_music_watches
@@ -43,6 +47,9 @@ _STARTUP_DELAY_SECONDS = 5.0
 _DEFAULT_WATCH_CADENCE_SECONDS = 120
 _MIN_WATCH_CADENCE_SECONDS = 60
 _MAX_WATCH_CADENCE_SECONDS = 1800
+_AUTODISCOVER_FAIL_COOLDOWN_SECONDS = 300.0
+_AUTODISCOVER_FAIL_COOLDOWN: dict[str, float] = {}
+_AUTODISCOVER_INFLIGHT: dict[str, asyncio.Task[dict[str, Any]]] = {}
 
 
 def get_announcements_url() -> str:
@@ -94,6 +101,7 @@ def _pick_localized(value: Any, language: str) -> str:
 def _is_expired(expires_at: Any, now: datetime) -> bool:
     if not isinstance(expires_at, str) or not expires_at.strip():
         return False
+
     raw = expires_at.strip()
     if raw.endswith("Z"):
         raw = raw[:-1] + "+00:00"
@@ -111,9 +119,11 @@ def _version_matches(current_version: str, min_version: Any, max_version: Any) -
     if isinstance(min_version, str) and min_version.strip():
         if current_tuple < parse_version(min_version):
             return False
+
     if isinstance(max_version, str) and max_version.strip():
         if current_tuple > parse_version(max_version):
             return False
+
     return True
 
 
@@ -227,22 +237,27 @@ async def poll_app_updates(service: NotificationsService, current_version: str) 
     if not cfg.get("updateAlertsEnabled", True):
         return False
 
+
     try:
         info = await asyncio.to_thread(check_for_updates, current_version, False)
     except Exception as exc:
         logger.debug("Update poll failed: %s", exc)
         return False
 
+
     if not isinstance(info, dict) or not info.get("update_available"):
         return False
+
 
     latest_version = str(info.get("latest_version") or "").strip()
     if not latest_version:
         return False
 
+
     poller_state = service.get_poller_state()
     if poller_state.get("lastNotifiedAppVersion") == latest_version:
         return False
+
 
     is_pt = str(cfg.get("language") or "en-US").lower().startswith("pt")
     release_url = _safe_https_url(info.get("html_url") or info.get("release_url"))
@@ -295,13 +310,16 @@ def is_http_watchable_creator(profile: dict[str, Any]) -> bool:
     """Return True if a creator profile has lightweight HTTP watch support (including YouTube, X, Pinterest)."""
     if not isinstance(profile, dict):
         return False
+
     if profile.get("requiresBrowserSession") or profile.get("browserOnly"):
         return False
+
 
     url = str(profile.get("url") or profile.get("profileUrl") or "").strip()
     parsed = urlsplit(url)
     if parsed.scheme not in ("http", "https") or not parsed.netloc or parsed.username or parsed.password:
         return False
+
 
     source = str(profile.get("source") or profile.get("platform") or profile.get("site") or "").strip().lower()
 
@@ -313,10 +331,12 @@ def is_http_watchable_creator(profile: dict[str, Any]) -> bool:
     if source and source in live_ids:
         return False
 
+
     host = (parsed.hostname or "").strip().lower().removeprefix("www.")
     for domain in live_domains:
         if host == domain or host.endswith(f".{domain}"):
             return False
+
 
     try:
         if find_connector_for_url(url) is not None or native_adapter_for_url(url) is not None:
@@ -333,6 +353,66 @@ def is_http_watchable_creator(profile: dict[str, Any]) -> bool:
 
     return False
 
+async def ensure_watchable_connector_for_url(raw_url: str, source: str = "") -> bool:
+    """Zero-config auto-bootstrap: structurally discover an unconfigured URL's connector with per-host dedup & 300s failure cooldown."""
+    cleaned = (raw_url or "").strip()
+    parsed = urlsplit(cleaned)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc or parsed.username or parsed.password:
+        return False
+
+    try:
+        get_content_safety_service().assert_url_allowed(cleaned)
+    except Exception:
+        return False
+
+    src = (source or "").strip().lower()
+    host = (parsed.hostname or "").strip().lower().removeprefix("www.")
+    if not host:
+        return False
+
+    live_ids, live_domains = _live_browser_session_sources()
+    if src and src in live_ids:
+        return False
+    for domain in live_domains:
+        if host == domain or host.endswith(f".{domain}"):
+            return False
+
+    if is_http_watchable_creator({"url": cleaned, "source": src}):
+        return True
+
+    now_mono = time.monotonic()
+    blocked_until = _AUTODISCOVER_FAIL_COOLDOWN.get(host, 0.0)
+    if blocked_until > now_mono:
+        return False
+
+    running_loop = asyncio.get_running_loop()
+    task = _AUTODISCOVER_INFLIGHT.get(host)
+    owns_task = False
+    if task is None or task.done() or task.get_loop() is not running_loop:
+        from . import connector_autodiscover
+
+        task = asyncio.create_task(connector_autodiscover.autodiscover_connector_for_url(cleaned))
+        _AUTODISCOVER_INFLIGHT[host] = task
+        owns_task = True
+
+    try:
+        result = await asyncio.shield(task) if not owns_task else await task
+    except Exception as exc:
+        logger.debug("Auto-bootstrap discovery failed for %s: %s", host, exc)
+        _AUTODISCOVER_FAIL_COOLDOWN[host] = time.monotonic() + _AUTODISCOVER_FAIL_COOLDOWN_SECONDS
+        return False
+    finally:
+        if owns_task and _AUTODISCOVER_INFLIGHT.get(host) is task:
+            _AUTODISCOVER_INFLIGHT.pop(host, None)
+
+    if not isinstance(result, dict) or not result.get("ok"):
+        _AUTODISCOVER_FAIL_COOLDOWN[host] = time.monotonic() + _AUTODISCOVER_FAIL_COOLDOWN_SECONDS
+        return False
+
+    _AUTODISCOVER_FAIL_COOLDOWN.pop(host, None)
+    return is_http_watchable_creator({"url": cleaned, "source": src})
+
+
 
 def _is_safe_mode_locked() -> bool:
     try:
@@ -341,11 +421,13 @@ def _is_safe_mode_locked() -> bool:
         return False
 
 
+
 def _classify_is_nsfw(profile: dict[str, Any]) -> bool:
     try:
         return bool(get_content_safety_service().classify_creator(profile).is_nsfw)
     except Exception:
         return False
+
 
 
 def _extract_item_ids_from_manifest(manifest: dict[str, Any]) -> list[str]:
@@ -414,6 +496,8 @@ def _coerce_fetcher_result(raw_result: Any, fallback_url: str, now: datetime) ->
                         title="",
                         url=fallback_url,
                         published_at=None,
+                        kind="item",
+                        section="default",
                     )
                 )
             elif isinstance(entry, dict):
@@ -428,6 +512,13 @@ def _coerce_fetcher_result(raw_result: Any, fallback_url: str, now: datetime) ->
                         published_at=parse_published_at(entry.get("published_at") or entry.get("publishedAt"), now=now),
                         thumbnail_url=str(entry.get("thumbnail_url") or entry.get("thumbnailUrl") or "").strip(),
                         kind=str(entry.get("kind") or "video"),
+                        section=str(entry.get("section") or ""),
+                        date_precision=str(entry.get("date_precision") or entry.get("datePrecision") or "unknown"),
+                        numeric_id=entry.get("numeric_id") if isinstance(entry.get("numeric_id"), int) else None,
+                        is_pinned=bool(entry.get("is_pinned") or entry.get("isPinned")),
+                        author_name=str(entry.get("author_name") or entry.get("authorName") or ""),
+                        media_count=entry.get("media_count") if isinstance(entry.get("media_count"), int) else None,
+                        quality_badge=str(entry.get("quality_badge") or entry.get("qualityBadge") or ""),
                     )
                 )
     return CreatorFetchResult(items=items, adapter="custom")
@@ -443,74 +534,274 @@ def _safe_store_get_target(store: Any, target_key: str) -> dict[str, Any] | None
         return None
 
 
-def _safe_store_count_seen(store: Any, target_key: str) -> int:
+def _safe_store_count_seen(store: Any, target_key: str, section: str | None = None) -> int:
     if store is None or not hasattr(store, "count_seen"):
         return 0
     try:
+        if section is not None:
+            return int(store.count_seen(target_key, section=section) or 0)
         return int(store.count_seen(target_key) or 0)
+    except TypeError:
+        try:
+            return int(store.count_seen(target_key) or 0)
+        except Exception:
+            return 0
     except Exception:
         return 0
+
+
+def _safe_store_get_seen_ids(store: Any, target_key: str, section: str | None = None) -> set[str]:
+    if store is None or not hasattr(store, "get_seen_ids"):
+        return set()
+    try:
+        return set(store.get_seen_ids(target_key, section=section) or set())
+    except Exception:
+        return set()
 
 
 def _safe_store_has_seen(store: Any, target_key: str, item_id: str) -> bool:
     if store is None or not hasattr(store, "has_seen"):
         return False
+
     try:
         return bool(store.has_seen(target_key, item_id))
     except Exception:
         return False
 
 
-def _safe_store_mark_seen_batch(store: Any, target_key: str, items: list[WatchedContentItem]) -> None:
-    if store is None or not hasattr(store, "mark_seen_batch") or not items:
-        return
-    batch = [
-        (item.item_id, item.published_at.isoformat() if item.published_at is not None else None)
-        for item in items
-        if item.item_id
-    ]
-    if not batch:
+
+def _safe_store_mark_seen_batch(store: Any, target_key: str, rows: list[tuple[Any, ...]]) -> None:
+    if store is None or not hasattr(store, "mark_seen_batch") or not rows:
         return
     try:
-        store.mark_seen_batch(target_key, batch)
+        store.mark_seen_batch(target_key, rows)
     except Exception as exc:
         logger.debug("Store mark_seen_batch skipped for %s: %s", target_key, exc)
 
 
-def _safe_store_upsert_target(
+def _safe_store_record_event(
     store: Any,
     *,
     target_key: str,
-    url_or_id: str,
-    display_name: str,
-    source: str,
-    enabled_at: str,
-    etag: str,
-    last_modified: str,
-    last_checked_at: str,
-    error_streak: int = 0,
-    last_error: str = "",
-    watermark_published_at: str | None = None,
+    provider: str,
+    event_type: str,
+    adapter: str = "",
+    section: str = "",
+    http_status: int | None = None,
+    duration_ms: int | None = None,
+    items_scanned: int = 0,
+    fresh_count: int = 0,
+    detail: str = "",
+    created_at: str | None = None,
 ) -> None:
-    if store is None or not hasattr(store, "upsert_target"):
+    if store is None or not hasattr(store, "record_watch_event"):
         return
     try:
-        store.upsert_target(
+        store.record_watch_event(
             target_key=target_key,
-            kind="creator",
-            url_or_id=url_or_id,
-            display_name=display_name,
-            source=source,
-            enabled_at=enabled_at,
-            etag=etag,
-            last_modified=last_modified,
-            last_checked_at=last_checked_at,
-            error_streak=error_streak,
-            last_error=last_error,
-            watermark_published_at=watermark_published_at,
+            provider=provider or adapter or "unknown",
+            event_type=event_type,
+            adapter=adapter,
+            section=section,
+            http_status=http_status,
+            duration_ms=duration_ms,
+            items_scanned=items_scanned,
+            fresh_count=fresh_count,
+            detail=detail,
+            created_at=created_at,
         )
     except Exception as exc:
+        logger.debug("Store record_watch_event skipped for %s: %s", target_key, exc)
+
+
+def _safe_store_upsert_target(store: Any, target_key: str, **kwargs: Any) -> dict[str, Any] | None:
+    if store is None or not hasattr(store, "upsert_target"):
+        return None
+    try:
+        return store.upsert_target(target_key=target_key, **kwargs)
+    except TypeError:
+        # Fallback for narrow mock stores supporting only v1 kwargs
+        v1_keys = {
+            "kind", "url_or_id", "display_name", "source", "enabled_at",
+            "etag", "last_modified", "last_checked_at", "next_check_at",
+            "error_streak", "last_error", "watermark_published_at",
+        }
+        filtered = {k: v for k, v in kwargs.items() if k in v1_keys}
+        try:
+            return store.upsert_target(target_key=target_key, **filtered)
+        except Exception:
+            return None
+    except Exception as exc:
         logger.debug("Store upsert_target skipped for %s: %s", target_key, exc)
+        return None
+
+
+def _get_x_session_connected() -> bool:
+    try:
+        from .x_watch_adapter import get_x_session_status
+
+        stat = get_x_session_status()
+        return bool(stat.get("connected") or stat.get("hasSavedProfile"))
+    except Exception:
+        return False
+
+
+
+def _detect_target_metadata(raw_url: str, source: str = "") -> tuple[str, str]:
+    adapter = "generic_portal"
+    try:
+        adapter = detect_creator_adapter(raw_url, source)
+    except Exception:
+        pass
+    has_x = _get_x_session_connected() if adapter == "x_public" else False
+    try:
+        tier = adapter_honesty_tier(adapter, has_x_session=has_x)
+    except Exception:
+        tier = "tier_b"
+    return adapter, tier
+
+
+def _round_robin_by_host(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Interleave watch targets across distinct hosts to avoid hammering any single origin."""
+    if len(entries) <= 1:
+        return entries
+    buckets: dict[str, list[dict[str, Any]]] = {}
+    for entry in entries:
+        raw_url = str(entry.get("url") or entry.get("url_or_id") or "")
+        host = (urlsplit(raw_url).hostname or "_unknown").strip().lower().removeprefix("www.")
+        buckets.setdefault(host, []).append(entry)
+    out: list[dict[str, Any]] = []
+    hosts = list(buckets.keys())
+    idx = 0
+    while True:
+        added_any = False
+        for host in hosts:
+            bucket = buckets[host]
+            if idx < len(bucket):
+                out.append(bucket[idx])
+                added_any = True
+        if not added_any:
+            break
+        idx += 1
+    return out
+
+
+def _compute_next_cadence_seconds(
+    tier: str,
+    adapter: str,
+    *,
+    consecutive_304: int = 0,
+    got_new_item: bool = False,
+    needs_fast_recheck: bool = False,
+    base_cadence: int = _DEFAULT_WATCH_CADENCE_SECONDS,
+) -> int:
+    """Compute adaptive per-target cadence with ±20% jitter (75s fast recheck for Layer 3 pending)."""
+    if needs_fast_recheck:
+        return 75
+
+    eff_tier = (tier or "tier_b").strip().lower()
+    if eff_tier == "tier_a" or adapter in ("youtube_atom", "pinterest_rss"):
+        floor, cap = max(120, min(300, base_cadence)), 600
+    elif eff_tier == "tier_c":
+        floor, cap = max(600, base_cadence), 1800
+    else:
+        floor, cap = max(180, min(300, base_cadence)), 900
+
+    if got_new_item:
+        raw = floor
+    elif consecutive_304 >= 12:
+        raw = cap
+    elif consecutive_304 >= 6:
+        raw = min(cap, int(floor * 1.5))
+    elif consecutive_304 >= 3:
+        raw = min(cap, int(floor * 1.25))
+    else:
+        raw = floor
+
+    jittered = int(round(raw * random.uniform(0.8, 1.2)))
+    return max(_MIN_WATCH_CADENCE_SECONDS, min(_MAX_WATCH_CADENCE_SECONDS, jittered))
+
+
+def _format_single_item_message(
+    kind: str,
+    lead: WatchedContentItem,
+    *,
+    is_pt: bool,
+) -> str:
+    title = (lead.title or "").strip()
+    media_count = lead.media_count if isinstance(lead.media_count, int) and lead.media_count > 1 else None
+    if title:
+        if media_count and kind in ("album", "photo", "gallery", "post"):
+            suffix = f" ({media_count} fotos)" if is_pt else f" ({media_count} photos)"
+            return f"{title}{suffix}"
+        return title
+
+    if kind == "forum_post":
+        return "1 nova resposta na thread." if is_pt else "1 new reply in thread."
+    if kind == "forum_thread":
+        return "1 nova thread publicada." if is_pt else "1 new thread posted."
+    if kind == "video":
+        return "Novo vídeo publicado." if is_pt else "Posted a new video."
+    if kind == "short":
+        return "Novo short publicado." if is_pt else "Posted a new short."
+    if kind == "album":
+        if media_count:
+            return f"Novo álbum com {media_count} fotos." if is_pt else f"Posted a new album ({media_count} photos)."
+        return "Novo álbum publicado." if is_pt else "Posted a new album."
+    if kind == "photo":
+        return "Nova foto publicada." if is_pt else "Posted a new photo."
+    if kind == "pin":
+        return "Novo pin publicado." if is_pt else "Saved a new pin."
+    if kind == "gif":
+        return "Novo GIF publicado." if is_pt else "Posted a new GIF."
+    if kind == "post":
+        return "Novo post publicado." if is_pt else "Posted a new update."
+    return "1 novo item publicado." if is_pt else "Posted 1 new item."
+
+
+def sync_watch_targets_from_favorites(service: NotificationsService) -> int:
+    """Reconcile Profile Hub favorites (including hidden NSFW) into SQLite watch_targets."""
+    store = getattr(service, "store", None)
+    if store is None or not hasattr(store, "upsert_target"):
+        return 0
+    favorites = load_favorite_profiles(strict=False, include_hidden=True)
+    synced = 0
+    now_iso = datetime.now(timezone.utc).isoformat()
+    for profile in favorites:
+        if not isinstance(profile, dict):
+            continue
+        raw_url = str(profile.get("url") or profile.get("profileUrl") or "").strip()
+        norm_url = _normalize_url(raw_url)
+        if not norm_url or raw_url.startswith("demo:"):
+            continue
+        if not is_http_watchable_creator(profile):
+            continue
+        source = str(profile.get("source") or profile.get("platform") or profile.get("site") or "").strip().lower()
+        creator_name = str(profile.get("name") or profile.get("handle") or norm_url).strip()
+        avatar_url = str(profile.get("avatar_url") or profile.get("avatarUrl") or "").strip()
+        is_nsfw = _classify_is_nsfw(profile)
+        adapter, tier = _detect_target_metadata(raw_url, source)
+        target_key = f"creator:{norm_url}"
+        existing = _safe_store_get_target(store, target_key)
+        kwargs: dict[str, Any] = {
+            "kind": "creator",
+            "url_or_id": raw_url,
+            "display_name": creator_name,
+            "source": source or adapter,
+            "adapter": adapter,
+            "tier": tier,
+            "is_nsfw": is_nsfw,
+        }
+        if avatar_url:
+            kwargs["avatar_url"] = avatar_url
+        if existing is None:
+            kwargs["enabled_at"] = now_iso
+            kwargs["next_check_at"] = now_iso
+            kwargs["paused"] = False
+            kwargs["last_status"] = "pending"
+        _safe_store_upsert_target(store, target_key, **kwargs)
+        synced += 1
+    return synced
 
 
 async def poll_creator_watch(
@@ -519,56 +810,248 @@ async def poll_creator_watch(
     *,
     delay_seconds: float = 0.5,
     now: datetime | None = None,
-) -> int:
-    """Check eligible favorited HTTP creators sequentially with strict freshness gating."""
+    target_key: str | None = None,
+    due_only: bool = False,
+    return_details: bool = False,
+) -> int | dict[str, Any]:
+    """Check eligible favorited HTTP creators via the 4-layer change detector and adaptive scheduler."""
     cfg = service.get_config(safe_mode_enabled=False)
-    if not cfg.get("creatorWatchEnabled", False):
+    is_single_target = bool(target_key and target_key.strip())
+    if not is_single_target and not cfg.get("creatorWatchEnabled", False):
+        if return_details:
+            return {"ok": True, "freshCount": 0, "notifiedCount": 0, "status": "disabled", "durationMs": 0, "target": None}
         return 0
 
     ref_now = now if now is not None else datetime.now(timezone.utc)
     if ref_now.tzinfo is None:
         ref_now = ref_now.replace(tzinfo=timezone.utc)
+    ref_now_iso = ref_now.isoformat()
 
     safe_locked = _is_safe_mode_locked()
     muted_set = {_normalize_url(u) for u in (cfg.get("mutedCreators") or []) if u}
-    favorites = load_favorite_profiles(strict=False, include_hidden=not safe_locked)
+    x_auth_enabled = bool(cfg.get("xAuthenticatedWatchEnabled", True))
+    base_cadence = _resolve_watch_cadence_seconds(cfg)
+    language = str(cfg.get("language") or "en-US")
+    is_pt = language.lower().startswith("pt")
+
     poller_state = service.get_poller_state()
     baselines: dict[str, str] = dict(poller_state.get("creatorWatchBaselines") or {})
     store = getattr(service, "store", None)
+    governor = get_host_quota_governor(store if hasattr(store, "get_host_quota") else None)
 
-    language = str(cfg.get("language") or "en-US")
-    is_pt = language.lower().startswith("pt")
+    # Sync favorites -> SQLite on full/due runs when using real HTTP fetcher
+    if due_only and fetcher is None and not is_single_target:
+        try:
+            for profile in load_favorite_profiles(strict=False, include_hidden=not safe_locked):
+                if not isinstance(profile, dict):
+                    continue
+                raw_u = str(profile.get("url") or profile.get("profileUrl") or "").strip()
+                norm_u = _normalize_url(raw_u)
+                if not norm_u or norm_u in muted_set or raw_u.startswith("demo:"):
+                    continue
+                if safe_locked and _classify_is_nsfw(profile):
+                    continue
+                if not is_http_watchable_creator(profile):
+                    src = str(profile.get("source") or profile.get("platform") or profile.get("site") or "").strip().lower()
+                    await ensure_watchable_connector_for_url(raw_u, src)
+        except Exception as exc:
+            logger.debug("favorite auto-bootstrap skipped: %s", exc)
+        try:
+            sync_watch_targets_from_favorites(service)
+        except Exception as exc:
+            logger.debug("sync_watch_targets_from_favorites skipped: %s", exc)
+
+    # Build candidate worklist
+    work_items: list[dict[str, Any]] = []
+    if is_single_target:
+        clean_tk = target_key.strip()  # type: ignore[union-attr]
+        trow = _safe_store_get_target(store, clean_tk)
+        if trow is None and not clean_tk.startswith("creator:"):
+            trow = _safe_store_get_target(store, f"creator:{_normalize_url(clean_tk)}")
+            if trow is not None:
+                clean_tk = str(trow["target_key"])
+        fav_match: dict[str, Any] | None = None
+        for fp in load_favorite_profiles(strict=False, include_hidden=True):
+            if not isinstance(fp, dict):
+                continue
+            fp_url = _normalize_url(str(fp.get("url") or fp.get("profileUrl") or ""))
+            if f"creator:{fp_url}" == clean_tk or fp_url == _normalize_url(clean_tk):
+                fav_match = fp
+                break
+        if trow is not None:
+            raw_u = str(trow.get("url_or_id") or (fav_match or {}).get("url") or "")
+            work_items.append({
+                "target_key": str(trow.get("target_key") or clean_tk),
+                "url": raw_u,
+                "name": str(trow.get("display_name") or (fav_match or {}).get("name") or raw_u),
+                "source": str(trow.get("source") or (fav_match or {}).get("source") or ""),
+                "avatar_url": str(trow.get("avatar_url") or (fav_match or {}).get("avatar_url") or ""),
+                "is_nsfw": bool(trow.get("is_nsfw")) or (bool(fav_match) and _classify_is_nsfw(fav_match)),
+                "paused": False,  # Explicit check-one runs even if paused
+                "row": trow,
+            })
+        elif fav_match is not None:
+            raw_u = str(fav_match.get("url") or fav_match.get("profileUrl") or "")
+            work_items.append({
+                "target_key": f"creator:{_normalize_url(raw_u)}",
+                "url": raw_u,
+                "name": str(fav_match.get("name") or fav_match.get("handle") or raw_u),
+                "source": str(fav_match.get("source") or fav_match.get("platform") or ""),
+                "avatar_url": str(fav_match.get("avatar_url") or fav_match.get("avatarUrl") or ""),
+                "is_nsfw": _classify_is_nsfw(fav_match),
+                "paused": False,
+                "row": None,
+            })
+    elif due_only and store is not None and hasattr(store, "list_due_targets"):
+        due_rows = store.list_due_targets(now_iso=ref_now_iso, kind="creator")
+        for trow in due_rows:
+            raw_u = str(trow.get("url_or_id") or "").strip()
+            norm_u = _normalize_url(raw_u)
+            if not norm_u or norm_u in muted_set:
+                continue
+            if safe_locked and bool(trow.get("is_nsfw")):
+                continue
+            work_items.append({
+                "target_key": str(trow.get("target_key") or f"creator:{norm_u}"),
+                "url": raw_u,
+                "name": str(trow.get("display_name") or norm_u),
+                "source": str(trow.get("source") or ""),
+                "avatar_url": str(trow.get("avatar_url") or ""),
+                "is_nsfw": bool(trow.get("is_nsfw")),
+                "paused": bool(trow.get("paused")),
+                "row": trow,
+            })
+    else:
+        favorites = load_favorite_profiles(strict=False, include_hidden=not safe_locked)
+        for profile in favorites:
+            if not isinstance(profile, dict):
+                continue
+            raw_u = str(profile.get("url") or profile.get("profileUrl") or "").strip()
+            norm_u = _normalize_url(raw_u)
+            if not norm_u or norm_u in muted_set:
+                continue
+            if not is_http_watchable_creator(profile):
+                if fetcher is None:
+                    src = str(profile.get("source") or profile.get("platform") or profile.get("site") or "").strip().lower()
+                    if not await ensure_watchable_connector_for_url(raw_u, src):
+                        continue
+                else:
+                    continue
+            is_nsfw = _classify_is_nsfw(profile)
+            if safe_locked and is_nsfw:
+                continue
+            tk = f"creator:{norm_u}"
+            trow = _safe_store_get_target(store, tk) or _safe_store_get_target(store, norm_u)
+            if trow is not None and bool(trow.get("paused")):
+                continue
+            work_items.append({
+                "target_key": tk,
+                "url": raw_u,
+                "name": str(profile.get("name") or profile.get("handle") or norm_u).strip(),
+                "source": str(profile.get("source") or profile.get("platform") or profile.get("site") or "").strip().lower(),
+                "avatar_url": str(profile.get("avatar_url") or profile.get("avatarUrl") or "").strip(),
+                "is_nsfw": is_nsfw,
+                "paused": False,
+                "row": trow,
+            })
+
+    if not is_single_target:
+        work_items = _round_robin_by_host(work_items)
+
     notified_count = 0
+    total_fresh_count = 0
+    last_status = "idle"
+    last_target_row: dict[str, Any] | None = None
     fetched_count = 0
     baselines_dirty = False
+    started_all_mono = time.monotonic()
 
-    for profile in favorites:
-        if not isinstance(profile, dict):
-            continue
-        raw_url = str(profile.get("url") or profile.get("profileUrl") or "").strip()
+    for entry in work_items:
+        raw_url = str(entry["url"] or "").strip()
         norm_url = _normalize_url(raw_url)
-        if not norm_url or norm_url in muted_set:
+        if not norm_url:
             continue
-        if not is_http_watchable_creator(profile):
+        if safe_locked and bool(entry.get("is_nsfw")):
+            last_status = "blocked_safe_mode"
+            continue
+        if entry.get("paused"):
             continue
 
-        is_nsfw = _classify_is_nsfw(profile)
-        if safe_locked and is_nsfw:
-            continue
+        source = str(entry.get("source") or "").strip().lower()
+        creator_name = str(entry.get("name") or norm_url).strip()
+        avatar_url = str(entry.get("avatar_url") or "").strip()
+        is_nsfw = bool(entry.get("is_nsfw"))
+        tk = str(entry.get("target_key") or f"creator:{norm_url}")
+        target_row = entry.get("row") or _safe_store_get_target(store, tk) or _safe_store_get_target(store, norm_url)
+
+        prev_etag = str((target_row or {}).get("etag") or "")
+        prev_lm = str((target_row or {}).get("last_modified") or "")
+        prev_channel_id = str((target_row or {}).get("resolved_channel_id") or "")
+        prev_feed_url = str((target_row or {}).get("resolved_feed_url") or "")
+        prev_last_page = int((target_row or {}).get("last_known_page") or 1)
+        prev_head_anchors = dict((target_row or {}).get("head_anchors") or {})
+        prev_max_nid = dict((target_row or {}).get("max_numeric_id") or {})
+        prev_pending = dict((target_row or {}).get("pending_candidates") or {})
+        prev_304 = int((target_row or {}).get("consecutive_304") or 0)
+        prev_streak = int((target_row or {}).get("error_streak") or 0)
+        watched_sections = list((target_row or {}).get("watched_sections") or [])
+        enabled_at_raw = str((target_row or {}).get("enabled_at") or "")
+        enabled_at_dt = parse_published_at(enabled_at_raw) if enabled_at_raw else None
+        det_adapter, det_tier = _detect_target_metadata(raw_url, source)
+        adapter_name = str((target_row or {}).get("adapter") or det_adapter)
+        tier_name = str((target_row or {}).get("tier") or det_tier)
+
+        # Skip hosts in HostQuotaGovernor backoff or Imgur low-budget floor (real fetches only)
+        if fetcher is None:
+            blocked, rem_sec = governor.is_backed_off(raw_url, now=ref_now)
+            if blocked:
+                next_at = (ref_now + timedelta(seconds=max(60, min(rem_sec, 1800)))).isoformat()
+                last_status = "cooldown"
+                last_target_row = _safe_store_upsert_target(
+                    store,
+                    tk,
+                    last_status="cooldown",
+                    last_checked_at=ref_now_iso,
+                    next_check_at=next_at,
+                )
+                _safe_store_record_event(
+                    store,
+                    target_key=tk,
+                    provider=source or adapter_name,
+                    adapter=adapter_name,
+                    event_type="cooldown",
+                    detail=f"host backoff {rem_sec}s remaining",
+                    created_at=ref_now_iso,
+                )
+                continue
+            if adapter_name == "imgur_public":
+                allowed_imgur, imgur_reason = governor.allow_imgur_request("low", now=ref_now)
+                if not allowed_imgur:
+                    next_at = (ref_now + timedelta(seconds=900)).isoformat()
+                    last_status = "quota_skip"
+                    last_target_row = _safe_store_upsert_target(
+                        store,
+                        tk,
+                        last_status="quota_skip",
+                        last_checked_at=ref_now_iso,
+                        next_check_at=next_at,
+                    )
+                    _safe_store_record_event(
+                        store,
+                        target_key=tk,
+                        provider=source or adapter_name,
+                        adapter=adapter_name,
+                        event_type="quota_skip",
+                        detail=imgur_reason,
+                        created_at=ref_now_iso,
+                    )
+                    continue
 
         if fetched_count > 0 and delay_seconds > 0:
             await asyncio.sleep(delay_seconds)
         fetched_count += 1
 
-        source = str(profile.get("source") or profile.get("platform") or profile.get("site") or "").strip().lower()
-        creator_name = str(profile.get("name") or profile.get("handle") or norm_url).strip()
-        target_key = f"creator:{norm_url}"
-        target_row = _safe_store_get_target(store, target_key) or _safe_store_get_target(store, norm_url)
-        prev_etag = str((target_row or {}).get("etag") or "")
-        prev_lm = str((target_row or {}).get("last_modified") or "")
-        enabled_at_raw = str((target_row or {}).get("enabled_at") or "")
-        enabled_at_dt = parse_published_at(enabled_at_raw) if enabled_at_raw else None
-
+        t0_mono = time.monotonic()
         try:
             if fetcher is not None:
                 raw_res = await fetcher(raw_url)
@@ -579,74 +1062,311 @@ async def poll_creator_watch(
                     source=source,
                     etag=prev_etag,
                     last_modified=prev_lm,
+                    known_channel_id=prev_channel_id,
+                    known_feed_url=prev_feed_url,
+                    last_known_page=prev_last_page,
+                    x_authenticated=x_auth_enabled,
                     now=ref_now,
                 )
         except Exception as exc:
+            duration_ms = int((time.monotonic() - t0_mono) * 1000)
             logger.debug("Creator watch fetch failed for %s: %s", norm_url, exc)
-            prev_streak = int((target_row or {}).get("error_streak") or 0)
-            _safe_store_upsert_target(
+            backoff_sec = governor.record_error(raw_url, now=ref_now) if fetcher is None else 0
+            cadence = max(backoff_sec, _compute_next_cadence_seconds(tier_name, adapter_name, base_cadence=base_cadence))
+            next_at = (ref_now + timedelta(seconds=cadence)).isoformat()
+            last_status = "error"
+            last_target_row = _safe_store_upsert_target(
                 store,
-                target_key=target_key,
+                tk,
+                kind="creator",
                 url_or_id=raw_url,
                 display_name=creator_name,
-                source=source,
-                enabled_at=enabled_at_raw or ref_now.isoformat(),
+                source=source or adapter_name,
+                enabled_at=enabled_at_raw or ref_now_iso,
                 etag=prev_etag,
                 last_modified=prev_lm,
-                last_checked_at=ref_now.isoformat(),
+                last_checked_at=ref_now_iso,
+                next_check_at=next_at,
                 error_streak=prev_streak + 1,
                 last_error=str(exc)[:240],
                 watermark_published_at=(target_row or {}).get("watermark_published_at"),
+                avatar_url=avatar_url,
+                adapter=adapter_name,
+                tier=tier_name,
+                is_nsfw=is_nsfw,
+                last_status="error",
+                cadence_seconds=cadence,
+            )
+            _safe_store_record_event(
+                store,
+                target_key=tk,
+                provider=source or adapter_name,
+                adapter=adapter_name,
+                event_type="poll_err",
+                duration_ms=duration_ms,
+                detail=str(exc)[:240],
+                created_at=ref_now_iso,
+            )
+            continue
+
+        duration_ms = int((time.monotonic() - t0_mono) * 1000)
+        eff_adapter = str(fetch_result.adapter or adapter_name or det_adapter)
+        eff_tier = str(fetch_result.tier or tier_name or det_tier)
+        eff_avatar = str(fetch_result.avatar_url or avatar_url or "").strip()
+        eff_channel_id = str(fetch_result.resolved_channel_id or prev_channel_id or "").strip()
+        eff_feed_url = str(fetch_result.resolved_feed_url or prev_feed_url or "").strip()
+        eff_last_page = int(fetch_result.last_known_page) if fetch_result.last_known_page else prev_last_page
+        http_status = int(getattr(fetch_result, "http_status", 200) or 0)
+
+        if getattr(fetch_result, "auth_required", False):
+            cadence = _compute_next_cadence_seconds("tier_c", eff_adapter, base_cadence=base_cadence)
+            next_at = (ref_now + timedelta(seconds=cadence)).isoformat()
+            last_status = "auth_required"
+            last_target_row = _safe_store_upsert_target(
+                store,
+                tk,
+                kind="creator",
+                url_or_id=raw_url,
+                display_name=creator_name,
+                source=source or eff_adapter,
+                enabled_at=enabled_at_raw or ref_now_iso,
+                etag=fetch_result.etag or prev_etag,
+                last_modified=fetch_result.last_modified or prev_lm,
+                last_checked_at=ref_now_iso,
+                next_check_at=next_at,
+                error_streak=0,
+                last_error="auth_required",
+                avatar_url=eff_avatar,
+                adapter=eff_adapter,
+                tier=eff_tier,
+                is_nsfw=is_nsfw,
+                resolved_channel_id=eff_channel_id,
+                resolved_feed_url=eff_feed_url,
+                last_known_page=eff_last_page,
+                last_status="auth_required",
+                cadence_seconds=cadence,
+            )
+            _safe_store_record_event(
+                store,
+                target_key=tk,
+                provider=source or eff_adapter,
+                adapter=eff_adapter,
+                event_type="auth_required",
+                http_status=http_status or None,
+                duration_ms=duration_ms,
+                detail=str(getattr(fetch_result, "error_detail", "") or "login required")[:240],
+                created_at=ref_now_iso,
             )
             continue
 
         if fetch_result.not_modified:
-            _safe_store_upsert_target(
+            if fetcher is None:
+                governor.record_success(raw_url, status_code=304)
+            new_304 = prev_304 + 1
+            cadence = _compute_next_cadence_seconds(
+                eff_tier, eff_adapter, consecutive_304=new_304, base_cadence=base_cadence
+            )
+            next_at = (ref_now + timedelta(seconds=cadence)).isoformat()
+            last_status = "304"
+            last_target_row = _safe_store_upsert_target(
                 store,
-                target_key=target_key,
+                tk,
+                kind="creator",
                 url_or_id=raw_url,
                 display_name=creator_name,
-                source=source or fetch_result.adapter,
-                enabled_at=enabled_at_raw or ref_now.isoformat(),
+                source=source or eff_adapter,
+                enabled_at=enabled_at_raw or ref_now_iso,
                 etag=fetch_result.etag or prev_etag,
                 last_modified=fetch_result.last_modified or prev_lm,
-                last_checked_at=ref_now.isoformat(),
+                last_checked_at=ref_now_iso,
+                next_check_at=next_at,
                 error_streak=0,
                 last_error="",
                 watermark_published_at=(target_row or {}).get("watermark_published_at"),
+                avatar_url=eff_avatar,
+                adapter=eff_adapter,
+                tier=eff_tier,
+                is_nsfw=is_nsfw,
+                resolved_channel_id=eff_channel_id,
+                resolved_feed_url=eff_feed_url,
+                last_known_page=eff_last_page,
+                consecutive_304=new_304,
+                last_status="304",
+                cadence_seconds=cadence,
+            )
+            _safe_store_record_event(
+                store,
+                target_key=tk,
+                provider=source or eff_adapter,
+                adapter=eff_adapter,
+                event_type="poll_304",
+                http_status=304,
+                duration_ms=duration_ms,
+                created_at=ref_now_iso,
             )
             continue
 
-        recent_items = fetch_result.items[:_WATCH_WINDOW]
-        if not recent_items:
+        if http_status >= 400:
+            backoff_sec = governor.record_error(raw_url, status_code=http_status, now=ref_now) if fetcher is None else 0
+            cadence = max(backoff_sec, _compute_next_cadence_seconds(eff_tier, eff_adapter, base_cadence=base_cadence))
+            next_at = (ref_now + timedelta(seconds=cadence)).isoformat()
+            last_status = "error"
+            err_msg = str(getattr(fetch_result, "error_detail", "") or f"HTTP {http_status}")[:240]
+            last_target_row = _safe_store_upsert_target(
+                store,
+                tk,
+                kind="creator",
+                url_or_id=raw_url,
+                display_name=creator_name,
+                source=source or eff_adapter,
+                enabled_at=enabled_at_raw or ref_now_iso,
+                etag=prev_etag,
+                last_modified=prev_lm,
+                last_checked_at=ref_now_iso,
+                next_check_at=next_at,
+                error_streak=prev_streak + 1,
+                last_error=err_msg,
+                avatar_url=eff_avatar,
+                adapter=eff_adapter,
+                tier=eff_tier,
+                is_nsfw=is_nsfw,
+                last_status="error",
+                cadence_seconds=cadence,
+            )
+            _safe_store_record_event(
+                store,
+                target_key=tk,
+                provider=source or eff_adapter,
+                adapter=eff_adapter,
+                event_type="poll_err",
+                http_status=http_status,
+                duration_ms=duration_ms,
+                detail=err_msg,
+                created_at=ref_now_iso,
+            )
             continue
 
+        if fetcher is None and http_status == 200:
+            governor.record_success(raw_url, status_code=200)
+
+        recent_items = fetch_result.items[:_WATCH_WINDOW]
+        if not recent_items:
+            cadence = _compute_next_cadence_seconds(eff_tier, eff_adapter, base_cadence=base_cadence)
+            next_at = (ref_now + timedelta(seconds=cadence)).isoformat()
+            last_status = "ok"
+            last_target_row = _safe_store_upsert_target(
+                store,
+                tk,
+                kind="creator",
+                url_or_id=raw_url,
+                display_name=creator_name,
+                source=source or eff_adapter,
+                enabled_at=enabled_at_raw or ref_now_iso,
+                etag=fetch_result.etag or prev_etag,
+                last_modified=fetch_result.last_modified or prev_lm,
+                last_checked_at=ref_now_iso,
+                next_check_at=next_at,
+                error_streak=0,
+                last_error="",
+                avatar_url=eff_avatar,
+                adapter=eff_adapter,
+                tier=eff_tier,
+                is_nsfw=is_nsfw,
+                resolved_channel_id=eff_channel_id,
+                resolved_feed_url=eff_feed_url,
+                last_known_page=eff_last_page,
+                consecutive_304=0,
+                last_status="ok",
+                cadence_seconds=cadence,
+            )
+            _safe_store_record_event(
+                store,
+                target_key=tk,
+                provider=source or eff_adapter,
+                adapter=eff_adapter,
+                event_type="poll_ok",
+                http_status=http_status or 200,
+                duration_ms=duration_ms,
+                items_scanned=0,
+                fresh_count=0,
+                created_at=ref_now_iso,
+            )
+            continue
+
+        # Gather section-scoped seen IDs + legacy JSON baselines
         previous_ids = _decode_baseline_ids(baselines.get(norm_url, ""))
-        seen_set: set[str] = set(previous_ids)
-        store_seen_count = _safe_store_count_seen(store, target_key) + _safe_store_count_seen(store, norm_url)
-        if store is not None and store_seen_count > 0:
-            for item in recent_items:
-                if _safe_store_has_seen(store, target_key, item.item_id) or _safe_store_has_seen(
-                    store, norm_url, item.item_id
-                ):
-                    seen_set.add(item.item_id)
+        legacy_seen_set = set(previous_ids)
+        active_sections = {it.effective_section() for it in recent_items}
+        seen_ids_by_section: dict[str, set[str]] = {}
+        section_seen_counts: dict[str, int] = {}
+        for sec in active_sections:
+            sec_seen = _safe_store_get_seen_ids(store, tk, section=sec)
+            sec_seen |= _safe_store_get_seen_ids(store, norm_url, section=sec)
+            sec_seen |= legacy_seen_set
+            seen_ids_by_section[sec] = sec_seen
+            section_seen_counts[sec] = max(
+                _safe_store_count_seen(store, tk, section=sec) + _safe_store_count_seen(store, norm_url, section=sec),
+                len(sec_seen),
+            )
 
-        is_first_scan = (norm_url not in baselines) and (store_seen_count == 0)
+        # One-time silent re-seed when upgrading legacy generic_portal targets to sort="latest"
+        sort_marker_key = f"{norm_url}#sort_latest_v2"
+        had_any_history = (norm_url in baselines) or any(c > 0 for c in section_seen_counts.values())
+        force_reseed = (
+            eff_adapter == "generic_portal"
+            and had_any_history
+            and not prev_head_anchors
+            and sort_marker_key not in baselines
+        )
+        if force_reseed:
+            logger.info("[NOTIF-WATCH] target=%s action=reseed reason=sort_mode_upgraded_to_latest", creator_name)
 
-        fresh_items = filter_fresh_new_items(
+        report = evaluate_target_changes(
             recent_items,
-            seen_ids=seen_set,
-            is_first_scan=is_first_scan,
+            seen_ids_by_section=seen_ids_by_section,
+            section_seen_counts=section_seen_counts,
+            section_orders=getattr(fetch_result, "section_orders", None) or None,
+            previous_head_anchors=prev_head_anchors,
+            previous_max_numeric_id=prev_max_nid,
+            previous_pending_candidates=prev_pending,
+            watched_sections=watched_sections or None,
             enabled_at=enabled_at_dt,
             now=ref_now,
+            force_first_scan=force_reseed,
         )
 
-        # Always persist all observed items into baseline/store
-        recent_ids = [item.item_id for item in recent_items if item.item_id]
-        merged = list(dict.fromkeys(recent_ids + previous_ids))[:_BASELINE_LIMIT]
-        baselines[norm_url] = json.dumps(merged)
-        baselines_dirty = True
-        _safe_store_mark_seen_batch(store, target_key, recent_items)
+        if eff_adapter == "generic_portal":
+            baselines[sort_marker_key] = "1"
+            baselines_dirty = True
+
+        fresh_items = report.fresh_items
+        total_fresh_count += len(fresh_items)
+
+        logger.info(
+            "[NOTIF-WATCH] target=%s adapter=%s first_scan=%s items=%d fresh=%d fast_recheck=%s drift=%s",
+            creator_name,
+            eff_adapter,
+            report.is_first_scan,
+            len(recent_items),
+            len(fresh_items),
+            report.needs_fast_recheck,
+            report.drift_guard_triggered,
+        )
+
+        # Persist confirmed seen items into SQLite (section + numeric_id aware)
+        _safe_store_mark_seen_batch(store, tk, report.items_to_mark_seen)
+        if _safe_store_count_seen(store, tk) > 2200 and hasattr(store, "prune_seen_items"):
+            try:
+                store.prune_seen_items(tk, max_per_section=2000)
+            except Exception:
+                pass
+
+        # Maintain legacy baselines map for backwards compatibility
+        confirmed_ids = [row[0] for row in report.items_to_mark_seen if row and row[0]]
+        if confirmed_ids:
+            merged = list(dict.fromkeys(confirmed_ids + previous_ids))[:_BASELINE_LIMIT]
+            baselines[norm_url] = json.dumps(merged)
+            baselines_dirty = True
 
         latest_pub = max(
             (item.published_at for item in recent_items if item.published_at is not None),
@@ -654,60 +1374,156 @@ async def poll_creator_watch(
         )
         prev_wm = (target_row or {}).get("watermark_published_at")
         wm_iso = latest_pub.isoformat() if latest_pub is not None else prev_wm
-        _safe_store_upsert_target(
+        cadence = _compute_next_cadence_seconds(
+            eff_tier,
+            eff_adapter,
+            consecutive_304=0,
+            got_new_item=bool(fresh_items),
+            needs_fast_recheck=report.needs_fast_recheck,
+            base_cadence=base_cadence,
+        )
+        next_at = (ref_now + timedelta(seconds=cadence)).isoformat()
+        if report.is_first_scan:
+            event_type = "baseline_seeded"
+            last_status = "seeded"
+        elif report.drift_guard_triggered:
+            event_type = "drift_guard"
+            last_status = "drift_guard"
+        elif fresh_items:
+            event_type = "new_item"
+            last_status = "ok"
+        elif report.needs_fast_recheck:
+            event_type = "candidate_pending"
+            last_status = "pending_confirm"
+        else:
+            event_type = "poll_ok"
+            last_status = "ok"
+
+        last_target_row = _safe_store_upsert_target(
             store,
-            target_key=target_key,
+            tk,
+            kind="creator",
             url_or_id=raw_url,
             display_name=creator_name,
-            source=source or fetch_result.adapter,
-            enabled_at=enabled_at_raw or ref_now.isoformat(),
+            source=source or eff_adapter,
+            enabled_at=enabled_at_raw or ref_now_iso,
             etag=fetch_result.etag or prev_etag,
             last_modified=fetch_result.last_modified or prev_lm,
-            last_checked_at=ref_now.isoformat(),
+            last_checked_at=ref_now_iso,
+            next_check_at=next_at,
             error_streak=0,
             last_error="",
             watermark_published_at=wm_iso,
+            avatar_url=eff_avatar,
+            adapter=eff_adapter,
+            tier=eff_tier,
+            is_nsfw=is_nsfw,
+            resolved_channel_id=eff_channel_id,
+            resolved_feed_url=eff_feed_url,
+            last_known_page=eff_last_page,
+            head_anchors=report.updated_head_anchors,
+            max_numeric_id=report.updated_max_numeric_id,
+            pending_candidates=report.updated_pending_candidates,
+            consecutive_304=0,
+            cadence_seconds=cadence,
+            last_new_item_at=ref_now_iso if fresh_items else (target_row or {}).get("last_new_item_at"),
+            last_status=last_status,
+        )
+        _safe_store_record_event(
+            store,
+            target_key=tk,
+            provider=source or eff_adapter,
+            adapter=eff_adapter,
+            event_type=event_type,
+            http_status=http_status or 200,
+            duration_ms=duration_ms,
+            items_scanned=len(recent_items),
+            fresh_count=len(fresh_items),
+            detail=(
+                "drift guard held alerts"
+                if report.drift_guard_triggered
+                else ("pending 2-scan confirmation" if report.needs_fast_recheck and not fresh_items else "")
+            ),
+            created_at=ref_now_iso,
         )
 
         if not fresh_items:
             continue
 
-        lead = fresh_items[0]
-        count = len(fresh_items)
-        if count == 1:
-            if lead.title:
-                msg = lead.title
+        # Group fresh items by contentKind so videos and albums produce crisp typed notifications
+        by_kind: dict[str, list[WatchedContentItem]] = {}
+        for item in fresh_items:
+            k = str(item.kind or "item").strip().lower() or "item"
+            by_kind.setdefault(k, []).append(item)
+
+        for content_kind, group_items in by_kind.items():
+            lead = group_items[0]
+            count = len(group_items)
+            if count == 1:
+                msg = _format_single_item_message(content_kind, lead, is_pt=is_pt)
+            elif content_kind == "item":
+                msg = f"{count} novos itens publicados." if is_pt else f"Posted {count} new items."
             else:
-                msg = "1 novo item publicado." if is_pt else "Posted 1 new item."
-        else:
-            msg = (
-                f"{count} novos itens publicados."
-                if is_pt
-                else f"Posted {count} new items."
-            )
+                msg = format_digest_message(content_kind, count, lead.title, language)
 
-        notif_payload: dict[str, Any] = {
-            "title": creator_name,
-            "message": msg,
-            "category": "creator",
-            "type": "info",
-            "linkViewId": "profile-hub",
-            "creatorUrl": raw_url,
-            "isNsfw": is_nsfw,
-        }
-        if lead.url:
-            notif_payload["watchUrl"] = lead.url
-        if lead.thumbnail_url:
-            notif_payload["thumbnailUrl"] = lead.thumbnail_url
-        if lead.published_at is not None:
-            notif_payload["publishedAt"] = lead.published_at.isoformat()
+            grouped_dicts: list[dict[str, str]] = []
+            for gi in group_items[:10]:
+                gd: dict[str, str] = {
+                    "id": str(gi.item_id),
+                    "title": str(gi.title or ""),
+                    "url": str(gi.url or raw_url),
+                    "kind": content_kind,
+                }
+                if gi.thumbnail_url:
+                    gd["thumbnailUrl"] = gi.thumbnail_url
+                if gi.published_at is not None:
+                    gd["publishedAt"] = gi.published_at.isoformat()
+                grouped_dicts.append(gd)
 
-        await service.publish_notification(notif_payload)
-        notified_count += 1
+            notif_payload: dict[str, Any] = {
+                "title": creator_name,
+                "message": msg,
+                "category": "creator",
+                "type": "info",
+                "linkViewId": "profile-hub",
+                "creatorUrl": raw_url,
+                "creatorName": creator_name,
+                "sourceId": source or eff_adapter,
+                "contentKind": content_kind,
+                "itemCount": count,
+                "groupedItems": grouped_dicts,
+                "isNsfw": is_nsfw,
+            }
+            if eff_avatar:
+                notif_payload["creatorAvatarUrl"] = eff_avatar
+            if lead.title:
+                notif_payload["itemTitle"] = lead.title
+            if isinstance(lead.media_count, int) and lead.media_count > 0:
+                notif_payload["mediaCount"] = lead.media_count
+            if lead.quality_badge:
+                notif_payload["qualityBadge"] = lead.quality_badge
+            if lead.url:
+                notif_payload["watchUrl"] = lead.url
+            if lead.thumbnail_url:
+                notif_payload["thumbnailUrl"] = lead.thumbnail_url
+            if lead.published_at is not None:
+                notif_payload["publishedAt"] = lead.published_at.isoformat()
+
+            await service.publish_notification(notif_payload)
+            notified_count += 1
 
     if baselines_dirty:
         service.update_poller_state(creatorWatchBaselines=baselines)
 
+    if return_details:
+        return {
+            "ok": last_status not in ("error",),
+            "target": last_target_row,
+            "freshCount": total_fresh_count,
+            "notifiedCount": notified_count,
+            "status": last_status,
+            "durationMs": int((time.monotonic() - started_all_mono) * 1000),
+        }
     return notified_count
 
 
@@ -724,9 +1540,11 @@ def _resolve_watch_cadence_seconds(cfg: dict[str, Any]) -> int:
 def _build_podcast_provider(service: NotificationsService) -> Any:
     try:
         from .music_library import MusicLibrary
+        from .music_notifications_poller import _resolve_music_db_path
         from .music_sources.podcast_rss import PodcastRssCatalogProvider
 
-        db_path = service.data_dir / "music" / "library.sqlite"
+        music_dir = service.data_dir / "music"
+        db_path = _resolve_music_db_path(music_dir) or (music_dir / "catalogue.sqlite3")
         return PodcastRssCatalogProvider(lambda: MusicLibrary(db_path), seed_defaults=False)
     except Exception as exc:
         logger.debug("PodcastRssCatalogProvider init skipped: %s", exc)
@@ -799,6 +1617,7 @@ class NotificationsScheduler:
         except asyncio.TimeoutError:
             return False
 
+
     async def _sleep_or_wake(self, seconds: float) -> bool:
         """Sleep up to `seconds`, returning True if stopped, False if timed out or woken."""
         stop_wait = asyncio.create_task(self._stop_event.wait())
@@ -823,6 +1642,7 @@ class NotificationsScheduler:
             self._wakeup_event.clear()
         return False
 
+
     async def _run_announcements_and_updates(self) -> None:
         if await self._sleep_or_stop(_STARTUP_DELAY_SECONDS):
             return
@@ -843,19 +1663,46 @@ class NotificationsScheduler:
             if await self._sleep_or_stop(min(_ANNOUNCEMENTS_INTERVAL_SECONDS, _UPDATES_INTERVAL_SECONDS)):
                 return
 
+    def _compute_creator_sleep_seconds(self, cfg: dict[str, Any]) -> float:
+        base_seconds = float(_resolve_watch_cadence_seconds(cfg))
+        fallback = max(15.0, min(300.0, base_seconds * random.uniform(0.9, 1.1)))
+        store = getattr(self.service, "store", None)
+        if store is None or not hasattr(store, "list_targets"):
+            return fallback
+        try:
+            targets = store.list_targets(kind="creator")
+        except Exception:
+            return fallback
+        now = datetime.now(timezone.utc)
+        earliest_delta: float | None = None
+        for trow in targets:
+            if bool(trow.get("paused")):
+                continue
+            raw_next = str(trow.get("next_check_at") or "").strip()
+            if not raw_next:
+                return 15.0
+            dt = parse_published_at(raw_next)
+            if dt is None:
+                continue
+            delta = (dt - now).total_seconds()
+            if earliest_delta is None or delta < earliest_delta:
+                earliest_delta = delta
+        if earliest_delta is None:
+            return fallback
+        return max(15.0, min(300.0, earliest_delta))
+
     async def _run_creator_watch(self) -> None:
         if await self._sleep_or_wake(_STARTUP_DELAY_SECONDS + 3.0):
             return
         while not self._stop_event.is_set():
             cfg = self.service.get_config(safe_mode_enabled=False)
-            base_seconds = _resolve_watch_cadence_seconds(cfg)
-            jittered_seconds = max(30.0, base_seconds * random.uniform(0.9, 1.1))
             if cfg.get("creatorWatchEnabled", False):
                 try:
-                    await poll_creator_watch(self.service)
+                    await poll_creator_watch(self.service, due_only=True)
                 except Exception as exc:
                     logger.debug("Creator watch loop error: %s", exc)
-            if await self._sleep_or_wake(jittered_seconds):
+            sleep_seconds = self._compute_creator_sleep_seconds(cfg)
+            if await self._sleep_or_wake(sleep_seconds):
                 return
 
     async def _run_music_watch(self) -> None:

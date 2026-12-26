@@ -3,6 +3,7 @@ import { Calendar, Check, ChevronLeft, ExternalLink, Globe, MapPin, UserCheck, U
 import { TimelineSocialBody, TimelineSocialMetricsRow } from './TimelineSocialContent';
 import { TimelinePostIdentity } from './TimelinePostIdentity';
 import { SourceAvatar } from '../common/SourceAvatar';
+import { CreatorNotificationBell } from '../../common/CreatorNotificationBell';
 import { XMediaGrid, XRichText, formatXRelativeTime } from './XPostDetailView';
 import {
   VerifiedSealIcon,
@@ -646,6 +647,16 @@ export function XProfileHeaderCard({
                     : 'Seguir'}
               </span>
             </button>
+            {isFollowed && (
+              <div className="contents [&_[data-creator-bell]]:h-9 [&_[data-creator-bell]]:w-9 [&_[data-creator-bell]]:rounded-full [&_[data-creator-bell]]:p-0">
+                <CreatorNotificationBell
+                  creatorUrl={profileUrl}
+                  source="x"
+                  active={isFollowed}
+                  variant="pill"
+                />
+              </div>
+            )}
           </div>
         </div>
 

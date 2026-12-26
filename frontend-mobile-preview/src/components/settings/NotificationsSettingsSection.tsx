@@ -4,15 +4,23 @@ import {
   AlertTriangle,
   BellRing,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   EyeOff,
+  History,
   Lock,
   Megaphone,
   Monitor,
+  Moon,
   Music2,
+  Pause,
+  Play,
   Power,
   Radio,
   RefreshCw,
+  RotateCcw,
+  Search,
   Send,
   ShieldCheck,
   Smartphone,
@@ -23,6 +31,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
+import { useContentSafetyStore } from '../../store/useContentSafetyStore';
 import { translations } from '../../i18n/translations';
 import { IconBadge } from '../common/IconBadge';
 import { OverlayHotkeySettingsCard } from './OverlayHotkeySettingsCard';
@@ -32,8 +41,10 @@ import {
   type PushSubscriptionSummary,
   type ServerNotificationsConfig,
   type ServerNotificationsConfigUpdate,
+  type WatchEventRecord,
+  type WatchTargetSummary,
 } from '../../services/notificationsApi';
-import { isAndroidEmbeddedApp } from '../../services/apiBase';
+import { isAndroidEmbeddedApp, resolveApiUrl } from '../../services/apiBase';
 import {
   desktopBackgroundApi,
   type DesktopBackgroundConfig,
@@ -55,6 +66,67 @@ import {
 } from '../../services/osNotificationBridge';
 import { soundEffects } from '../../services/soundEffects';
 import { getSpeedClass } from '../../services/motionConfig';
+
+function buildProxiedAvatarUrl(rawUrl?: string | null): string | null {
+  const cleaned = typeof rawUrl === 'string' ? rawUrl.trim() : '';
+  if (!cleaned) return null;
+  if (/^data:image\//i.test(cleaned)) return cleaned;
+  if (cleaned.startsWith('/api/proxy-image')) return resolveApiUrl(cleaned);
+  if (!/^https?:\/\//i.test(cleaned)) return null;
+  try {
+    const parsed = new URL(cleaned);
+    if (parsed.pathname === '/api/proxy-image') {
+      const apiBase = resolveApiUrl('/api/proxy-image');
+      const expectedOrigin = /^https?:\/\//i.test(apiBase)
+        ? new URL(apiBase).origin
+        : typeof window !== 'undefined'
+          ? window.location.origin
+          : '';
+      if (expectedOrigin && parsed.origin === expectedOrigin) return cleaned;
+    }
+  } catch {
+    return null;
+  }
+  return resolveApiUrl('/api/proxy-image?url=' + encodeURIComponent(cleaned));
+}
+
+const ProxiedTargetAvatar: React.FC<{
+  name: string;
+  rawUrl?: string | null;
+  alt: string;
+}> = ({ name, rawUrl, alt }) => {
+  const [failed, setFailed] = useState(false);
+  const proxiedUrl = buildProxiedAvatarUrl(rawUrl);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [rawUrl]);
+
+  if (!proxiedUrl || failed) {
+    const initials = (name || 'C').trim().charAt(0).toUpperCase() || 'C';
+    return (
+      <span
+        role="img"
+        aria-label={alt}
+        className="w-9 h-9 rounded-full bg-gradient-to-br from-brand-500 to-indigo-600 text-white text-xs font-bold inline-flex items-center justify-center shrink-0 ring-1 ring-border mt-0.5"
+      >
+        {initials}
+      </span>
+    );
+  }
+
+  return (
+    <img
+      src={proxiedUrl}
+      alt={alt}
+      loading="lazy"
+      decoding="async"
+      referrerPolicy="no-referrer"
+      onError={() => setFailed(true)}
+      className="w-9 h-9 rounded-full object-cover shrink-0 bg-surface-elevated ring-1 ring-border mt-0.5"
+    />
+  );
+};
 
 interface SwitchRowProps {
   icon: React.ReactNode;
@@ -118,13 +190,181 @@ function generatePrivateTopic(): string {
   return `imagex-${hex}`;
 }
 
+interface NormalizedTarget {
+  targetKey: string;
+  urlOrId: string;
+  displayName: string;
+  source: string;
+  adapter: string;
+  avatarUrl: string | null;
+  tier: string;
+  paused: boolean;
+  isNsfw: boolean;
+  lastStatus: string;
+  lastError: string | null;
+  lastCheckedAt: string | null;
+  nextCheckAt: string | null;
+  watchedSections: string[];
+  errorStreak: number;
+  consecutive304: number;
+}
+
+function normalizeTarget(raw: WatchTargetSummary): NormalizedTarget {
+  const r = raw as unknown as Record<string, unknown>;
+  const targetKey = String(r.targetKey ?? r.target_key ?? '');
+  const urlOrId = String(r.url ?? r.urlOrId ?? r.url_or_id ?? targetKey);
+  const displayName = String(r.displayName ?? r.display_name ?? urlOrId);
+  const source = String(r.source ?? r.provider ?? '');
+  const adapter = String(r.adapter ?? '');
+  const avatarRaw = r.avatarUrl ?? r.avatar_url;
+  const avatarUrl = typeof avatarRaw === 'string' && avatarRaw.trim() ? avatarRaw.trim() : null;
+  const tier = String(r.tier ?? 'tier_b').toLowerCase();
+  const paused = Boolean(r.paused);
+  const isNsfw = Boolean(r.isNsfw ?? r.is_nsfw);
+  const lastStatus = String(r.lastStatus ?? r.last_status ?? 'idle').toLowerCase();
+  const lastErrRaw = r.lastError ?? r.last_error;
+  const lastError = typeof lastErrRaw === 'string' && lastErrRaw.trim() ? lastErrRaw.trim() : null;
+  const lastCheckedRaw = r.lastCheckedAt ?? r.last_checked_at;
+  const lastCheckedAt = typeof lastCheckedRaw === 'string' && lastCheckedRaw ? lastCheckedRaw : null;
+  const nextCheckRaw = r.nextCheckAt ?? r.next_check_at;
+  const nextCheckAt = typeof nextCheckRaw === 'string' && nextCheckRaw ? nextCheckRaw : null;
+  const sectionsRaw = r.watchedSections ?? r.watched_sections;
+  const watchedSections = Array.isArray(sectionsRaw) ? sectionsRaw.map((s) => String(s)) : [];
+  const errorStreak = Number(r.errorStreak ?? r.error_streak ?? 0);
+  const consecutive304 = Number(r.consecutive304 ?? r.consecutive_304 ?? 0);
+  return {
+    targetKey,
+    urlOrId,
+    displayName,
+    source,
+    adapter,
+    avatarUrl,
+    tier,
+    paused,
+    isNsfw,
+    lastStatus,
+    lastError,
+    lastCheckedAt,
+    nextCheckAt,
+    watchedSections,
+    errorStreak,
+    consecutive304,
+  };
+}
+
+function formatPastRelative(iso: string | null | undefined, t: Record<string, string>, isEn: boolean): string {
+  if (!iso) return t.neverChecked || (isEn ? 'Never checked' : 'Nunca verificado');
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return t.neverChecked || (isEn ? 'Never checked' : 'Nunca verificado');
+  const diffSec = Math.round((Date.now() - ms) / 1000);
+  if (diffSec < 60) return t.relativeJustNow || (isEn ? 'just now' : 'agora');
+  const mins = Math.floor(diffSec / 60);
+  if (mins < 60) {
+    return (t.relativeMinutesAgo || (isEn ? '{count}m ago' : 'há {count} min')).replace('{count}', String(mins));
+  }
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) {
+    return (t.relativeHoursAgo || (isEn ? '{count}h ago' : 'há {count} h')).replace('{count}', String(hrs));
+  }
+  const days = Math.floor(hrs / 24);
+  return (t.relativeDaysAgo || (isEn ? '{count}d ago' : 'há {count} d')).replace('{count}', String(days));
+}
+
+function formatFutureRelative(iso: string | null | undefined, t: Record<string, string>, isEn: boolean): string {
+  if (!iso) return t.relativeDueNow || (isEn ? 'due now' : 'em breve');
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return t.relativeDueNow || (isEn ? 'due now' : 'em breve');
+  const diffSec = Math.round((ms - Date.now()) / 1000);
+  if (diffSec <= 10) return t.relativeDueNow || (isEn ? 'due now' : 'em breve');
+  if (diffSec < 60) {
+    return (t.relativeInSeconds || (isEn ? 'in {count}s' : 'em {count} s')).replace('{count}', String(diffSec));
+  }
+  const mins = Math.round(diffSec / 60);
+  if (mins < 60) {
+    return (t.relativeInMinutes || (isEn ? 'in {count}m' : 'em {count} min')).replace('{count}', String(mins));
+  }
+  const hrs = Math.round(mins / 60);
+  return (t.relativeInHours || (isEn ? 'in {count}h' : 'em {count} h')).replace('{count}', String(hrs));
+}
+
+function getTierBadge(tier: string, t: Record<string, string>, isEn: boolean): { label: string; classes: string } {
+  if (tier === 'tier_a' || tier === 'a') {
+    return {
+      label: t.targetsTierA || (isEn ? 'Fast · Official Feed' : 'Rápido · Feed Oficial'),
+      classes: 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400',
+    };
+  }
+  if (tier === 'tier_b' || tier === 'b') {
+    return {
+      label: t.targetsTierB || (isEn ? 'Watched · Polling' : 'Monitorado · Polling'),
+      classes: 'bg-brand-500/10 border-brand-500/30 text-brand-400',
+    };
+  }
+  return {
+    label: t.targetsTierC || 'Experimental',
+    classes: 'bg-amber-500/10 border-amber-500/30 text-amber-400',
+  };
+}
+
+function getStatusPill(target: NormalizedTarget, t: Record<string, string>, isEn: boolean): { label: string; classes: string } {
+  if (target.paused) {
+    return {
+      label: t.targetsStatusPaused || (isEn ? 'Paused' : 'Pausado'),
+      classes: 'bg-surface border-border text-[var(--text-muted)]',
+    };
+  }
+  const s = target.lastStatus;
+  if (s === 'ok' || s === 'poll_ok' || s === 'new_item' || s === 'baseline_seeded') {
+    return {
+      label: t.targetsStatusOk || 'OK',
+      classes: 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400',
+    };
+  }
+  if (s === '304' || s === 'poll_304' || s === 'not_modified') {
+    return {
+      label: t.targetsStatus304 || '304',
+      classes: 'bg-sky-500/10 border-sky-500/30 text-sky-400',
+    };
+  }
+  if (s === 'candidate_pending' || s === 'confirming' || s === 'pending_confirm') {
+    return {
+      label: t.targetsStatusPending || (isEn ? 'Confirming' : 'Confirmando'),
+      classes: 'bg-violet-500/10 border-violet-500/30 text-violet-400',
+    };
+  }
+  if (s === 'cooldown' || s === 'quota_skip' || s === 'backoff' || s === 'rate_limited') {
+    return {
+      label: t.targetsStatusCooldown || 'Cooldown',
+      classes: 'bg-amber-500/10 border-amber-500/30 text-amber-400',
+    };
+  }
+  if (s === 'auth_required' || s === 'login_required' || s === 'login') {
+    return {
+      label: t.targetsStatusAuth || 'Login',
+      classes: 'bg-orange-500/10 border-orange-500/30 text-orange-400',
+    };
+  }
+  if (s === 'error' || s === 'poll_err' || s === 'drift_guard' || target.errorStreak > 0) {
+    return {
+      label: t.targetsStatusError || (isEn ? 'Error' : 'Erro'),
+      classes: 'bg-rose-500/10 border-rose-500/30 text-rose-400',
+    };
+  }
+  return {
+    label: t.targetsStatusIdle || (isEn ? 'Idle' : 'Aguardando'),
+    classes: 'bg-surface border-border text-[var(--text-secondary)]',
+  };
+}
+
 export const NotificationsSettingsSection: React.FC = () => {
   const settings = useAppStore((s) => s.settings);
   const settingsFocusSection = useAppStore((s) => s.settingsFocusSection);
   const setSettingsFocusSection = useAppStore((s) => s.setSettingsFocusSection);
   const syncServerNotifications = useAppStore((s) => s.syncServerNotifications);
+  const safeModeEnabled = useContentSafetyStore((s) => s.enabled);
 
   const t: any = translations[settings.language]?.notifications || translations['en-US'].notifications;
+  const isEn = settings.language === 'en-US';
   const noAnim = Boolean(settings.disableAllAnimations);
   const speedClass = noAnim ? '' : getSpeedClass(settings.animationSpeed);
   const pressCls = noAnim ? '' : `cute-press ${speedClass}`;
@@ -139,8 +379,21 @@ export const NotificationsSettingsSection: React.FC = () => {
   const [ntfyServerUrl, setNtfyServerUrl] = useState('https://ntfy.sh');
   const [ntfyTopic, setNtfyTopic] = useState('');
   const [ntfyTokenInput, setNtfyTokenInput] = useState('');
+  const [quietStart, setQuietStart] = useState('23:00');
+  const [quietEnd, setQuietEnd] = useState('07:00');
   const [iosDiag, setIosDiag] = useState<IosNotificationDiagnostics | null>(null);
   const [osNotifEnabled, setOsNotifEnabled] = useState<boolean>(() => isOsNotificationsEnabled());
+  const [targets, setTargets] = useState<NormalizedTarget[]>([]);
+  const [xSession, setXSession] = useState<{ connected: boolean; hasSavedProfile: boolean; tier: string } | null>(null);
+  const [targetsLoading, setTargetsLoading] = useState(false);
+  const [targetsError, setTargetsError] = useState<string | null>(null);
+  const [targetsSearch, setTargetsSearch] = useState('');
+  const [checkingTargetKey, setCheckingTargetKey] = useState<string | null>(null);
+  const [mutatingTargetKey, setMutatingTargetKey] = useState<string | null>(null);
+  const [targetFeedback, setTargetFeedback] = useState<Record<string, string>>({});
+  const [expandedEventsKey, setExpandedEventsKey] = useState<string | null>(null);
+  const [eventsByTarget, setEventsByTarget] = useState<Record<string, WatchEventRecord[]>>({});
+  const [eventsLoadingKey, setEventsLoadingKey] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [checkingNow, setCheckingNow] = useState(false);
   const [savedPulse, setSavedPulse] = useState(false);
@@ -152,6 +405,27 @@ export const NotificationsSettingsSection: React.FC = () => {
     setSavedPulse(true);
     if (msg) setStatusMessage(msg);
     window.setTimeout(() => setSavedPulse(false), 1600);
+  };
+
+  const refreshTargets = async () => {
+    setTargetsLoading(true);
+    setTargetsError(null);
+    try {
+      const res = await notificationsApi.getTargets();
+      const rawTargets = Array.isArray(res?.targets) ? res.targets : [];
+      setTargets(rawTargets.map(normalizeTarget));
+      if (res?.xSession) {
+        setXSession({
+          connected: Boolean(res.xSession.connected),
+          hasSavedProfile: Boolean(res.xSession.hasSavedProfile),
+          tier: String(res.xSession.tier || 'tier_c'),
+        });
+      }
+    } catch (err) {
+      setTargetsError(err instanceof Error ? err.message : t.targetsErrorLoad);
+    } finally {
+      setTargetsLoading(false);
+    }
   };
 
   const refreshState = async () => {
@@ -167,6 +441,8 @@ export const NotificationsSettingsSection: React.FC = () => {
         serverEndpoints: subs.map((s) => s.endpoint),
       }).catch(() => null);
       setConfig(cfg);
+      setQuietStart(cfg.quietHoursStart || '23:00');
+      setQuietEnd(cfg.quietHoursEnd || '07:00');
       setHealth(healthRes);
       setBgConfig(desktopBg);
       setNtfyServerUrl(cfg.ntfyServerUrl || 'https://ntfy.sh');
@@ -174,6 +450,7 @@ export const NotificationsSettingsSection: React.FC = () => {
       setSubscriptions(subs);
       setCurrentEndpoint(endpoint);
       setIosDiag(diag);
+      void refreshTargets();
     } catch {
       const diag = await getIosNotificationDiagnostics().catch(() => null);
       if (diag) setIosDiag(diag);
@@ -183,7 +460,7 @@ export const NotificationsSettingsSection: React.FC = () => {
 
   useEffect(() => {
     void refreshState();
-  }, []);
+  }, [safeModeEnabled]);
 
   useEffect(() => {
     if (settingsFocusSection === 'notifications' && sectionRef.current) {
@@ -344,7 +621,123 @@ export const NotificationsSettingsSection: React.FC = () => {
   const activeCadenceSeconds =
     config?.watchCadenceSeconds ??
     health?.watchCadenceSeconds ??
-    (config?.creatorWatchIntervalMinutes ? config.creatorWatchIntervalMinutes * 60 : 120);
+    120;
+
+  const visibleTargets = targets.filter((item) => {
+    if (safeModeEnabled && item.isNsfw) return false;
+    const q = targetsSearch.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      item.displayName.toLowerCase().includes(q) ||
+      item.source.toLowerCase().includes(q) ||
+      item.urlOrId.toLowerCase().includes(q) ||
+      item.adapter.toLowerCase().includes(q)
+    );
+  });
+
+  const handleCheckTargetNow = async (target: NormalizedTarget) => {
+    if (checkingTargetKey) return;
+    setCheckingTargetKey(target.targetKey);
+    soundEffects.click(settings.soundEnabled);
+    try {
+      const res = await notificationsApi.checkTargetNow(target.targetKey);
+      if (res?.target) {
+        const updated = normalizeTarget(res.target);
+        setTargets((prev) => prev.map((it) => (it.targetKey === updated.targetKey ? updated : it)));
+      } else {
+        void refreshTargets();
+      }
+      const msg = String(t.targetsCheckDone || '{name}: {count} new ({status}).')
+        .replace('{name}', target.displayName)
+        .replace('{count}', String(res?.freshCount ?? 0))
+        .replace('{status}', String(res?.status ?? 'ok'));
+      setTargetFeedback((prev) => ({ ...prev, [target.targetKey]: msg }));
+      void syncServerNotifications();
+    } catch (err) {
+      const rawMsg = err instanceof Error ? err.message : String(t.testSentFail);
+      const secMatch = rawMsg.match(/(\d+)\s*s/);
+      const friendly = /429|cooldown|wait|aguarde/i.test(rawMsg)
+        ? String(t.targetsCooldownHint || 'Wait {sec}s before checking again.').replace(
+            '{sec}',
+            secMatch ? secMatch[1] : '30',
+          )
+        : rawMsg;
+      setTargetFeedback((prev) => ({ ...prev, [target.targetKey]: friendly }));
+    } finally {
+      setCheckingTargetKey(null);
+    }
+  };
+
+  const handleToggleTargetPaused = async (target: NormalizedTarget) => {
+    setMutatingTargetKey(target.targetKey);
+    soundEffects.click(settings.soundEnabled);
+    try {
+      const res = await notificationsApi.updateTarget({
+        targetKey: target.targetKey,
+        paused: !target.paused,
+      });
+      if (res?.target) {
+        const updated = normalizeTarget(res.target);
+        setTargets((prev) => prev.map((it) => (it.targetKey === updated.targetKey ? updated : it)));
+      } else {
+        void refreshTargets();
+      }
+      triggerPulse();
+    } catch (err) {
+      setTargetFeedback((prev) => ({
+        ...prev,
+        [target.targetKey]: err instanceof Error ? err.message : String(t.testSentFail),
+      }));
+    } finally {
+      setMutatingTargetKey(null);
+    }
+  };
+
+  const handleResetTargetBaseline = async (target: NormalizedTarget) => {
+    setMutatingTargetKey(target.targetKey);
+    soundEffects.click(settings.soundEnabled);
+    try {
+      const res = await notificationsApi.updateTarget({
+        targetKey: target.targetKey,
+        resetBaseline: true,
+      });
+      if (res?.target) {
+        const updated = normalizeTarget(res.target);
+        setTargets((prev) => prev.map((it) => (it.targetKey === updated.targetKey ? updated : it)));
+      } else {
+        void refreshTargets();
+      }
+      const msg = String(t.targetsResetBaselineDone || 'Baseline reset for {name}.').replace(
+        '{name}',
+        target.displayName,
+      );
+      setTargetFeedback((prev) => ({ ...prev, [target.targetKey]: msg }));
+    } catch (err) {
+      setTargetFeedback((prev) => ({
+        ...prev,
+        [target.targetKey]: err instanceof Error ? err.message : String(t.testSentFail),
+      }));
+    } finally {
+      setMutatingTargetKey(null);
+    }
+  };
+
+  const handleToggleTargetEvents = async (targetKey: string) => {
+    if (expandedEventsKey === targetKey) {
+      setExpandedEventsKey(null);
+      return;
+    }
+    setExpandedEventsKey(targetKey);
+    setEventsLoadingKey(targetKey);
+    try {
+      const list = await notificationsApi.getWatchEvents(targetKey, 15);
+      setEventsByTarget((prev) => ({ ...prev, [targetKey]: Array.isArray(list) ? list : [] }));
+    } catch {
+      setEventsByTarget((prev) => ({ ...prev, [targetKey]: [] }));
+    } finally {
+      setEventsLoadingKey(null);
+    }
+  };
 
   const bgConfigAny = bgConfig as (DesktopBackgroundConfig & { linuxSupported?: boolean; osFamily?: string }) | null;
   const isAndroidApkHost =
@@ -595,34 +988,137 @@ export const NotificationsSettingsSection: React.FC = () => {
               />
             </button>
           </div>
+        </div>
 
-          {config?.creatorWatchEnabled && (
-            <div className="flex items-center justify-between gap-3 pt-2 border-t border-border/70">
-              <span className="text-[11px] font-medium text-[var(--text-secondary)]">
-                {t.creatorWatchIntervalLabel}
-              </span>
-              <div className="flex items-center gap-1.5">
-                {([15, 30, 60] as const).map((mins) => {
-                  const selected = config.creatorWatchIntervalMinutes === mins;
-                  return (
-                    <button
-                      key={mins}
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void patchConfig({ creatorWatchIntervalMinutes: mins })}
-                      className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer ${
-                        selected
-                          ? 'bg-brand-600 border-brand-500 text-white'
-                          : 'bg-surface border-border text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                      } ${pressCls}`.trim()}
-                    >
-                      {mins} {t.minutesUnit}
-                    </button>
-                  );
-                })}
+        {/* Quiet Hours */}
+        <div
+          data-testid="notification-quiet-hours-card"
+          className="rounded-2xl safe-surface-card border border-border p-3.5 space-y-3"
+        >
+          <div className="flex items-start justify-between gap-4">
+            <div className="min-w-0 space-y-1">
+              <div className="text-xs font-bold text-[var(--text-primary)] flex items-center gap-1.5">
+                <Moon size={13} className="text-brand-400 shrink-0" aria-hidden="true" />
+                <span>{t.quietHoursTitle}</span>
               </div>
+              <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">{t.quietHoursDesc}</p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={Boolean(config?.quietHoursEnabled)}
+              aria-label={t.quietHoursTitle}
+              disabled={busy || !config}
+              onClick={() =>
+                void patchConfig({
+                  quietHoursEnabled: !config?.quietHoursEnabled,
+                  quietHoursStart: quietStart,
+                  quietHoursEnd: quietEnd,
+                })
+              }
+              className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors cursor-pointer disabled:opacity-50 ${
+                config?.quietHoursEnabled ? 'bg-brand-600 border-brand-500' : 'bg-surface border-border'
+              } ${pressCls}`.trim()}
+            >
+              <span
+                className={`inline-block h-4 w-4 rounded-full bg-white shadow transition-transform ${
+                  config?.quietHoursEnabled ? 'translate-x-5' : 'translate-x-1'
+                }`}
+              />
+            </button>
+          </div>
+
+          {config?.quietHoursEnabled && (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-border/70">
+              <div className="flex items-center gap-2">
+                <label className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-secondary)]">
+                  <span>{t.quietHoursStartLabel}</span>
+                  <input
+                    type="time"
+                    value={quietStart}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setQuietStart(val);
+                      if (/^\d{2}:\d{2}$/.test(val)) {
+                        void patchConfig({ quietHoursStart: val });
+                      }
+                    }}
+                    className="h-9 px-2.5 rounded-lg bg-surface border border-border text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-brand-500"
+                  />
+                </label>
+                <span className="text-[var(--text-muted)] text-xs">—</span>
+                <label className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-secondary)]">
+                  <span>{t.quietHoursEndLabel}</span>
+                  <input
+                    type="time"
+                    value={quietEnd}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setQuietEnd(val);
+                      if (/^\d{2}:\d{2}$/.test(val)) {
+                        void patchConfig({ quietHoursEnd: val });
+                      }
+                    }}
+                    className="h-9 px-2.5 rounded-lg bg-surface border border-border text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-brand-500"
+                  />
+                </label>
+              </div>
+              <span className="text-[11px] text-[var(--text-muted)]">
+                {String(t.quietHoursActiveHint || '')
+                  .replace('{start}', quietStart)
+                  .replace('{end}', quietEnd)}
+              </span>
             </div>
           )}
+        </div>
+
+        {/* X (Twitter) Local Session Toggle */}
+        <div
+          data-testid="notification-x-session-card"
+          className="rounded-2xl safe-surface-card border border-border p-3.5 space-y-2"
+        >
+          <div className="flex items-start justify-between gap-4">
+            <div className="min-w-0 space-y-1">
+              <div className="text-xs font-bold text-[var(--text-primary)] flex items-center gap-2 flex-wrap">
+                <span className="inline-flex items-center gap-1.5">
+                  <ShieldCheck size={13} className="text-brand-400 shrink-0" aria-hidden="true" />
+                  <span>{t.xSessionTitle}</span>
+                </span>
+                <span
+                  data-testid="x-session-honesty-badge"
+                  className={`inline-flex items-center h-6 px-2 rounded-md border text-[10px] font-semibold leading-tight ${
+                    xSession?.connected
+                      ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
+                      : 'bg-amber-500/10 border-amber-500/30 text-amber-400'
+                  }`}
+                >
+                  {xSession?.connected ? t.xSessionConnectedBadge : t.xSessionPublicBadge}
+                </span>
+              </div>
+              <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">{t.xSessionDesc}</p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={config?.xAuthenticatedWatchEnabled !== false}
+              aria-label={t.xSessionTitle}
+              disabled={busy || !config}
+              onClick={() =>
+                void patchConfig({
+                  xAuthenticatedWatchEnabled: !(config?.xAuthenticatedWatchEnabled !== false),
+                })
+              }
+              className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors cursor-pointer disabled:opacity-50 ${
+                config?.xAuthenticatedWatchEnabled !== false ? 'bg-brand-600 border-brand-500' : 'bg-surface border-border'
+              } ${pressCls}`.trim()}
+            >
+              <span
+                className={`inline-block h-4 w-4 rounded-full bg-white shadow transition-transform ${
+                  config?.xAuthenticatedWatchEnabled !== false ? 'translate-x-5' : 'translate-x-1'
+                }`}
+              />
+            </button>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
@@ -659,6 +1155,225 @@ export const NotificationsSettingsSection: React.FC = () => {
           speedClass={speedClass}
           onToggle={(next) => void patchConfig({ discreetLockScreen: next })}
         />
+      </div>
+
+      {/* Live Watched Sources & Creators Control Panel */}
+      <div
+        data-testid="notification-targets-panel"
+        className="rounded-2xl safe-surface-card border border-border p-3.5 space-y-3"
+      >
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div className="min-w-0 space-y-0.5">
+            <div className="text-xs font-bold text-[var(--text-primary)] flex items-center gap-2 flex-wrap">
+              <span className="inline-flex items-center gap-1.5">
+                <Radio size={13} className="text-brand-400 shrink-0" aria-hidden="true" />
+                <span>{t.targetsPanelTitle}</span>
+              </span>
+              <span className="inline-flex items-center h-6 px-2 rounded-md bg-surface border border-border text-[10px] font-mono font-semibold text-[var(--text-secondary)] tabular-nums">
+                {String(t.targetsCountBadge || '{count}').replace('{count}', String(visibleTargets.length))}
+              </span>
+            </div>
+            <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">{t.targetsPanelDesc}</p>
+          </div>
+          <button
+            type="button"
+            disabled={targetsLoading}
+            onClick={() => void refreshTargets()}
+            className={`self-start sm:self-auto inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-lg bg-surface border border-border text-[11px] font-semibold leading-tight text-[var(--text-primary)] hover:border-brand-500/40 cursor-pointer disabled:opacity-50 ${iconBtnCls}`.trim()}
+          >
+            <RefreshCw size={12} className={targetsLoading ? 'animate-spin text-brand-400' : 'text-brand-400'} />
+            <span>{t.targetsRefreshBtn}</span>
+          </button>
+        </div>
+
+        <div className="relative">
+          <Search size={13} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
+          <input
+            type="search"
+            value={targetsSearch}
+            onChange={(e) => setTargetsSearch(e.target.value)}
+            placeholder={t.targetsSearchPlaceholder}
+            aria-label={t.targetsSearchPlaceholder}
+            className="w-full h-9 pl-8 pr-3 rounded-xl bg-surface border border-border text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-brand-500"
+          />
+        </div>
+
+        {targetsError && (
+          <div role="alert" className="text-[11px] text-rose-400 bg-rose-500/10 border border-rose-500/30 rounded-xl px-3 py-2">
+            {targetsError}
+          </div>
+        )}
+
+        {visibleTargets.length === 0 ? (
+          <div className="py-6 text-center text-xs text-[var(--text-muted)]">
+            {targets.length === 0 ? t.targetsEmpty : t.targetsEmptyFiltered}
+          </div>
+        ) : (
+          <div className="space-y-2 max-h-[460px] overflow-y-auto pr-0.5">
+            {visibleTargets.map((target) => {
+              const tierBadge = getTierBadge(target.tier, t, isEn);
+              const statusPill = getStatusPill(target, t, isEn);
+              const isChecking = checkingTargetKey === target.targetKey;
+              const isMutating = mutatingTargetKey === target.targetKey;
+              const eventsExpanded = expandedEventsKey === target.targetKey;
+              const eventsList = eventsByTarget[target.targetKey] || [];
+              const feedback = targetFeedback[target.targetKey];
+
+              return (
+                <div
+                  key={target.targetKey}
+                  data-testid={`watch-target-row-${target.targetKey}`}
+                  className="rounded-xl bg-surface border border-border p-3 space-y-2.5"
+                >
+                  <div className="flex items-start gap-2.5">
+                    <ProxiedTargetAvatar
+                      name={target.displayName}
+                      rawUrl={target.avatarUrl}
+                      alt={target.displayName}
+                    />
+                    <div className="flex-1 min-w-0 space-y-1">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="text-xs font-bold text-[var(--text-primary)] truncate max-w-[180px]">
+                          {target.displayName}
+                        </span>
+                        {target.source && (
+                          <span className="text-[10px] font-mono text-[var(--text-muted)] uppercase">
+                            {target.source}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className={`inline-flex items-center h-6 px-2 rounded-md border text-[10px] font-semibold leading-tight ${tierBadge.classes}`}>
+                          {tierBadge.label}
+                        </span>
+                        <span className={`inline-flex items-center h-6 px-2 rounded-md border text-[10px] font-semibold leading-tight ${statusPill.classes}`}>
+                          {statusPill.label}
+                        </span>
+                        {target.watchedSections.length > 0 && (
+                          <span className="inline-flex items-center h-6 px-2 rounded-md border border-border bg-surface-elevated text-[10px] font-medium text-[var(--text-secondary)]">
+                            {String(t.targetsSectionCount || '{count}').replace('{count}', String(target.watchedSections.length))}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-3 flex-wrap text-[10.5px] text-[var(--text-muted)] font-mono tabular-nums">
+                        <span>
+                          {t.targetsLastCheck}: {formatPastRelative(target.lastCheckedAt, t, isEn)}
+                        </span>
+                        <span>
+                          {t.targetsNextCheck}: {formatFutureRelative(target.nextCheckAt, t, isEn)}
+                        </span>
+                      </div>
+                      {target.lastError && !target.paused && (
+                        <p className="text-[10.5px] text-rose-400 line-clamp-1">{target.lastError}</p>
+                      )}
+                      {feedback && (
+                        <p role="status" className="text-[10.5px] text-brand-400">
+                          {feedback}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 flex-wrap pt-2 border-t border-border/60">
+                    <button
+                      type="button"
+                      disabled={isChecking || isMutating}
+                      onClick={() => void handleCheckTargetNow(target)}
+                      className={`inline-flex items-center justify-center gap-1.5 h-8 px-2.5 rounded-lg border border-brand-500/35 bg-brand-500/10 hover:bg-brand-500/20 text-[11px] font-semibold leading-tight text-brand-400 cursor-pointer disabled:opacity-50 ${iconBtnCls}`.trim()}
+                    >
+                      <RefreshCw size={12} className={isChecking ? 'animate-spin' : ''} />
+                      <span>{isChecking ? t.targetsChecking : t.targetsCheckNow}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isMutating}
+                      onClick={() => void handleToggleTargetPaused(target)}
+                      className={`inline-flex items-center justify-center gap-1.5 h-8 px-2.5 rounded-lg border border-border bg-surface-elevated hover:border-brand-500/40 text-[11px] font-semibold leading-tight text-[var(--text-primary)] cursor-pointer disabled:opacity-50 ${pressCls}`.trim()}
+                    >
+                      {target.paused ? <Play size={11} /> : <Pause size={11} />}
+                      <span>{target.paused ? t.targetsResume : t.targetsPause}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isMutating}
+                      onClick={() => void handleResetTargetBaseline(target)}
+                      className={`inline-flex items-center justify-center gap-1.5 h-8 px-2.5 rounded-lg border border-border bg-surface-elevated hover:border-amber-500/40 text-[11px] font-semibold leading-tight text-[var(--text-secondary)] hover:text-amber-400 cursor-pointer disabled:opacity-50 ${pressCls}`.trim()}
+                    >
+                      <RotateCcw size={11} />
+                      <span>{t.targetsResetBaseline}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => void handleToggleTargetEvents(target.targetKey)}
+                      className={`ml-auto inline-flex items-center justify-center gap-1 h-8 px-2.5 rounded-lg border text-[11px] font-semibold leading-tight cursor-pointer ${
+                        eventsExpanded
+                          ? 'border-brand-500/40 bg-brand-500/10 text-brand-400'
+                          : 'border-transparent bg-surface-elevated/60 text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      } ${pressCls}`.trim()}
+                    >
+                      <History size={11} />
+                      <span>{t.targetsEventsToggle}</span>
+                      {eventsExpanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+                    </button>
+                  </div>
+
+                  {eventsExpanded && (
+                    <div className="rounded-lg bg-surface-elevated/60 border border-border/70 p-2.5 space-y-1.5">
+                      {eventsLoadingKey === target.targetKey ? (
+                        <div className="text-[11px] text-[var(--text-muted)] py-2 text-center">
+                          {t.targetsEventsLoading}
+                        </div>
+                      ) : eventsList.length === 0 ? (
+                        <div className="text-[11px] text-[var(--text-muted)] py-2 text-center">
+                          {t.targetsEventsEmpty}
+                        </div>
+                      ) : (
+                        <div className="space-y-1 max-h-48 overflow-y-auto">
+                          {eventsList.map((ev) => (
+                            <div
+                              key={ev.id}
+                              className="flex items-start justify-between gap-2 px-2 py-1 rounded bg-surface border border-border/60 text-[10.5px]"
+                            >
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className="font-mono font-semibold text-[var(--text-primary)]">
+                                    {ev.eventType}
+                                  </span>
+                                  {ev.section && (
+                                    <span className="text-[var(--text-muted)]">· {ev.section}</span>
+                                  )}
+                                  {typeof ev.httpStatus === 'number' && (
+                                    <span className="font-mono text-[var(--text-muted)]">
+                                      HTTP {ev.httpStatus}
+                                    </span>
+                                  )}
+                                  {ev.freshCount > 0 && (
+                                    <span className="text-emerald-400 font-semibold">
+                                      +{ev.freshCount}
+                                    </span>
+                                  )}
+                                </div>
+                                {ev.detail && (
+                                  <p className="text-[var(--text-secondary)] truncate">{ev.detail}</p>
+                                )}
+                              </div>
+                              <span className="font-mono text-[10px] text-[var(--text-muted)] shrink-0 tabular-nums">
+                                {formatPastRelative(ev.createdAt, t, isEn)}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* In-Game Desktop Overlay Shortcut & Mouse Keybind */}

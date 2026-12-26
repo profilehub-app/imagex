@@ -1,4 +1,4 @@
-import type { VideoItem } from '../types';
+import type { OfflineVideoQuality, VideoItem } from '../types';
 import { isAndroidEmbeddedApp, resolveApiUrl } from './apiBase';
 import {
   emitBackgroundNotification,
@@ -35,9 +35,55 @@ export interface OfflineVideoRecord {
   isNsfw?: boolean;
 }
 
+interface StoredMediaBytes {
+  buffer: ArrayBuffer;
+  mimeType: string;
+}
+
+interface StoredOfflineVideoBlobs {
+  video?: Blob | StoredMediaBytes;
+  thumbnail?: Blob | StoredMediaBytes;
+}
+
 interface OfflineVideoBlobs {
   video?: Blob;
   thumbnail?: Blob;
+}
+
+function isArrayBufferLike(val: unknown): val is ArrayBuffer {
+  if (!val || typeof val !== 'object') return false;
+  if (val instanceof ArrayBuffer) return true;
+  return Object.prototype.toString.call(val) === '[object ArrayBuffer]';
+}
+
+function isStoredMediaBytes(val: unknown): val is StoredMediaBytes {
+  return Boolean(
+    val &&
+    typeof val === 'object' &&
+    'buffer' in val &&
+    isArrayBufferLike((val as StoredMediaBytes).buffer),
+  );
+}
+
+function blobFromStoredEntry(raw: Blob | StoredMediaBytes | undefined, fallbackMime: string): Blob | undefined {
+  if (!raw) return undefined;
+  if (isStoredMediaBytes(raw)) {
+    const mime = raw.mimeType || fallbackMime;
+    const blob = new Blob([raw.buffer], { type: mime });
+    return blob.size > 0 ? blob : undefined;
+  }
+  if (typeof Blob !== 'undefined' && raw instanceof Blob) {
+    return raw.size > 0 ? raw : undefined;
+  }
+  return undefined;
+}
+
+function isTransientIdbTransactionError(err: unknown): boolean {
+  const name = (err as { name?: string })?.name || '';
+  const msg = err instanceof Error ? err.message : String(err || '');
+  return /AbortError|InvalidStateError|UnknownError|TransactionInactiveError|video_transaction_aborted|video_database_open_failed/i.test(
+    `${name} ${msg}`,
+  );
 }
 
 function emitChanged(): void {
@@ -133,7 +179,20 @@ function openDb(): Promise<IDBDatabase> {
     };
     request.onerror = () => reject(request.error ?? new Error('video_database_open_failed'));
     request.onblocked = () => reject(new Error('video_database_blocked'));
-    request.onsuccess = () => resolve(request.result);
+    request.onsuccess = () => {
+      const db = request.result;
+      db.onversionchange = () => {
+        try {
+          db.close();
+        } catch {
+          // Ignore close errors during version upgrade.
+        }
+      };
+      db.onclose = () => {
+        // Handle closed unexpectedly by iOS WebKit; next openDb() creates a fresh connection.
+      };
+      resolve(db);
+    };
   });
 }
 
@@ -154,7 +213,7 @@ async function readStore<T>(
   }
 }
 
-async function writeAtomic(
+async function writeAtomicOnce(
   update: (videos: IDBObjectStore, blobs: IDBObjectStore, tx: IDBTransaction) => void,
 ): Promise<void> {
   const db = await openDb();
@@ -176,6 +235,20 @@ async function writeAtomic(
   }
 }
 
+async function writeAtomic(
+  update: (videos: IDBObjectStore, blobs: IDBObjectStore, tx: IDBTransaction) => void,
+): Promise<void> {
+  try {
+    await writeAtomicOnce(update);
+  } catch (err) {
+    if (!isTransientIdbTransactionError(err)) {
+      throw err;
+    }
+    await new Promise<void>((resolve) => setTimeout(resolve, 120));
+    await writeAtomicOnce(update);
+  }
+}
+
 const PAUSED_OPFS_TASKS_KEY = 'imagex_paused_opfs_video_tasks_v1';
 
 export interface PersistedPausedOpfsTask {
@@ -187,6 +260,8 @@ export interface PersistedPausedOpfsTask {
   mimeType: string;
   etag: string | null;
   lastModified: string | null;
+  effectiveStreamUrl?: string;
+  quality?: OfflineVideoQuality;
   savedAt: number;
   pausedByUser: boolean;
 }
@@ -229,6 +304,8 @@ function persistPausedOpfsTask(task: VideoSaveTask, pausedByUserOverride?: boole
       mimeType: task.mimeType,
       etag: task.etag ?? null,
       lastModified: task.lastModified ?? null,
+      effectiveStreamUrl: task.effectiveStreamUrl,
+      quality: task.quality,
       savedAt: Date.now(),
       pausedByUser: pausedByUserOverride ?? task.pausedByUser,
     };
@@ -312,19 +389,19 @@ export async function listOfflineVideoIds(): Promise<Set<string>> {
 }
 
 export async function getOfflineVideoBlobs(id: string): Promise<OfflineVideoBlobs | undefined> {
-  const [record, blobs] = await Promise.all([
+  const [record, rawBlobs] = await Promise.all([
     readStore<OfflineVideoRecord | undefined>('videos', (store) => store.get(id)).catch(() => undefined),
-    readStore<OfflineVideoBlobs | undefined>('blobs', (store) => store.get(id)).catch(() => undefined),
+    readStore<StoredOfflineVideoBlobs | undefined>('blobs', (store) => store.get(id)).catch(() => undefined),
   ]);
-  let video = blobs?.video;
+  let video = blobFromStoredEntry(rawBlobs?.video, record?.mimeType || 'video/mp4');
   if ((!video || video.size === 0) && record?.storageBackend === 'opfs' && record.opfsFileName) {
     video = await readOpfsVideoFile(record.opfsFileName, record.mimeType || 'video/mp4');
   }
-  if (!video && !blobs?.thumbnail) return undefined;
+  const thumbnail = blobFromStoredEntry(rawBlobs?.thumbnail, 'image/jpeg');
+  if (!video && !thumbnail) return undefined;
   return {
-    ...(blobs || {}),
     video,
-    thumbnail: blobs?.thumbnail,
+    thumbnail,
   };
 }
 
@@ -383,6 +460,7 @@ interface VideoSaveTask {
   etag?: string | null;
   lastModified?: string | null;
   effectiveStreamUrl?: string;
+  quality?: OfflineVideoQuality;
   lastPercent: number;
   onProgress?: (percent: number) => void;
   waiters: Array<{ resolve: () => void; reject: (err: unknown) => void }>;
@@ -430,7 +508,7 @@ function parseContentRangeTotalStar(header: string | null): number | null {
   return m ? Number(m[1]) : null;
 }
 
-const STREAM_CHUNK_TIMEOUT_MS = 30_000;
+const STREAM_CHUNK_TIMEOUT_MS = 45_000;
 
 async function readChunkWithTimeout(
   reader: ReadableStreamDefaultReader<Uint8Array>,
@@ -1098,6 +1176,58 @@ export async function readResponseErrorDetail(response: Response): Promise<strin
   }
 }
 
+export function normalizeOfflineVideoQuality(raw: unknown): OfflineVideoQuality {
+  if (raw === 'best' || raw === '2160' || raw === '1440' || raw === '1080' || raw === '720' || raw === '480' || raw === '360') {
+    return raw;
+  }
+  // Legacy 'auto' and unset values default to 1080p Full HD.
+  return '1080';
+}
+
+export function getDefaultOfflineVideoQuality(): OfflineVideoQuality {
+  if (typeof localStorage === 'undefined') return '1080';
+  try {
+    const raw = localStorage.getItem('imagex_settings');
+    if (!raw) return '1080';
+    const parsed = JSON.parse(raw) as { offlineVideoQuality?: unknown };
+    return normalizeOfflineVideoQuality(parsed?.offlineVideoQuality);
+  } catch {
+    return '1080';
+  }
+}
+
+export function offlineQualityToRequestParams(quality?: OfflineVideoQuality): {
+  quality_mode: 'auto' | 'best' | 'cap';
+  preferred_height: number | null;
+} {
+  const q = normalizeOfflineVideoQuality(quality);
+  if (q === 'best') {
+    return { quality_mode: 'best', preferred_height: null };
+  }
+  return { quality_mode: 'cap', preferred_height: Number(q) };
+}
+
+export function isSafeOfflineFetchUrl(targetUrl: string): boolean {
+  const raw = (targetUrl || '').trim();
+  if (!raw) return false;
+  if (raw.startsWith('blob:') || raw.startsWith('/api/')) return true;
+  if (!/^https?:\/\//i.test(raw)) return false;
+  try {
+    const target = new URL(raw);
+    if (typeof window !== 'undefined' && window.location?.origin) {
+      if (target.origin === window.location.origin) return true;
+    }
+    const apiBase = resolveApiUrl('/api/');
+    if (/^https?:\/\//i.test(apiBase)) {
+      const apiOrigin = new URL(apiBase).origin;
+      if (target.origin === apiOrigin) return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 export function formatOfflineVideoError(err: unknown, isEn: boolean): string {
   if (err instanceof DOMException && err.name === 'QuotaExceededError') {
     return isEn ? 'Storage is full on this device.' : 'Espaço insuficiente neste aparelho.';
@@ -1144,10 +1274,15 @@ export function formatOfflineVideoError(err: unknown, isEn: boolean): string {
       ? 'Server failed to convert the video to MP4 (FFmpeg unavailable or error).'
       : 'O servidor falhou ao converter o vídeo para MP4 (FFmpeg indisponível ou erro).';
   }
-  if (/video_download_http_410/.test(msg)) {
+  if (/video_download_http_410|resolve_offline_http_410|source_unavailable/i.test(msg)) {
     return isEn
       ? 'This video is no longer available on the original source.'
       : 'Este vídeo não está mais disponível na fonte original.';
+  }
+  if (/video_transaction_aborted|video_transaction_error|video_database_/i.test(msg)) {
+    return isEn
+      ? 'Device offline storage rejected the save transaction. Free some space and try again.'
+      : 'O armazenamento offline do aparelho recusou a gravação. Libere espaço e tente novamente.';
   }
   if (/video_download_http_(401|403|470)/.test(msg)) {
     return isEn
@@ -1184,6 +1319,11 @@ export function formatOfflineVideoError(err: unknown, isEn: boolean): string {
     return isEn
       ? 'Source returned a webpage instead of video (expired or protected link).'
       : 'A fonte retornou uma página em vez do vídeo (link expirado ou protegido).';
+  }
+  if (/resolve_offline_http_403/i.test(msg)) {
+    return isEn
+      ? 'Blocked by Safe Mode. Unlock Safe Mode to save this video offline.'
+      : 'Bloqueado pelo Modo Seguro. Desbloqueie o Modo Seguro para salvar este vídeo offline.';
   }
   if (/video_stream_unresolved|resolve_offline_http_/i.test(msg)) {
     return isEn
@@ -1222,6 +1362,7 @@ export async function resolveOfflineFallbackSource(
   rawSource: string,
   signal: AbortSignal,
   alreadyTriedResolvedUrl?: string,
+  quality?: OfflineVideoQuality,
 ): Promise<string | null> {
   const unwrapped = unwrapProxyVideoStreamUrl(rawSource);
   const candidateStream =
@@ -1231,6 +1372,8 @@ export async function resolveOfflineFallbackSource(
   const pageUrl = (video.sourceUrl || video.url || unwrapped.referer || '').trim();
   const referer = pageUrl || candidateStream;
   const hasHttpPage = pageUrl.startsWith('http://') || pageUrl.startsWith('https://');
+  const qParams = offlineQualityToRequestParams(quality ?? getDefaultOfflineVideoQuality());
+  let pendingResolveError: Error | null = null;
 
   // 1) Prefer backend /resolve-offline-video so expired/volatile links (including an expired
   //    inner HLS token inside an earlier /offline-mp4 URL) are freshly re-resolved from pageUrl.
@@ -1249,6 +1392,8 @@ export async function resolveOfflineFallbackSource(
           thumbnail_url:
             video.thumbnailUrl && video.thumbnailUrl.startsWith('http') ? video.thumbnailUrl : null,
           stream_url: unwrapped.wasOfflineMp4 ? null : (candidateStream || null),
+          preferred_height: qParams.preferred_height,
+          quality_mode: qParams.quality_mode,
         }),
         signal,
       });
@@ -1271,9 +1416,23 @@ export async function resolveOfflineFallbackSource(
             return nextUrl;
           }
         }
+      } else if (res.status === 410 || res.status === 403) {
+        const detail = await readResponseErrorDetail(res);
+        throw new Error(
+          `resolve_offline_http_${res.status}:${detail || (res.status === 410 ? 'source_unavailable' : 'safe_mode')}`,
+        );
+      } else if (res.status === 409) {
+        const detail = await readResponseErrorDetail(res);
+        pendingResolveError = new Error(
+          `resolve_offline_http_409:${detail || 'video_stream_unresolved'}`,
+        );
       }
     } catch (resolveErr) {
       if (signal.aborted || (resolveErr as { name?: string })?.name === 'AbortError') {
+        throw resolveErr;
+      }
+      const errMsg = resolveErr instanceof Error ? resolveErr.message : '';
+      if (/^resolve_offline_http_(403|410)/.test(errMsg)) {
         throw resolveErr;
       }
       // Fall through to direct offline-mp4 remux fallback if we have an HLS/DASH URL.
@@ -1288,10 +1447,20 @@ export async function resolveOfflineFallbackSource(
     if (typeof video.durationSeconds === 'number' && Number.isFinite(video.durationSeconds) && video.durationSeconds > 0) {
       params.set('expected_duration', String(Math.round(video.durationSeconds)));
     }
+    if (qParams.preferred_height !== null) {
+      params.set('preferred_height', String(qParams.preferred_height));
+    }
+    if (qParams.quality_mode !== 'auto') {
+      params.set('quality_mode', qParams.quality_mode);
+    }
     const directRemux = resolveApiUrl(`/api/profile-hub/timeline/offline-mp4?${params.toString()}`);
     if (!alreadyTriedResolvedUrl || directRemux !== alreadyTriedResolvedUrl) {
       return directRemux;
     }
+  }
+
+  if (pendingResolveError) {
+    throw pendingResolveError;
   }
 
   return null;
@@ -1322,28 +1491,167 @@ async function fetchWithOfflineRemuxProgress(
     const response = await fetch(url, init);
     return { response, sawServerRemux: false };
   }
+  let target = '';
+  let ref = '';
+  let expectedDuration: number | null = null;
+  let preferredHeight: number | null = null;
+  let qualityMode: 'auto' | 'best' | 'cap' = 'auto';
   let progressUrl = '';
   try {
     const parsed = new URL(url, typeof window !== 'undefined' ? window.location.origin : 'http://localhost');
-    const target = parsed.searchParams.get('url') || '';
-    const ref = parsed.searchParams.get('referer') || '';
+    target = parsed.searchParams.get('url') || '';
+    ref = parsed.searchParams.get('referer') || '';
+    const expRaw = Number(parsed.searchParams.get('expected_duration') || '');
+    if (Number.isFinite(expRaw) && expRaw > 0) expectedDuration = expRaw;
+    const hRaw = Number(parsed.searchParams.get('preferred_height') || '');
+    if (Number.isFinite(hRaw) && hRaw >= 144 && hRaw <= 4320) preferredHeight = Math.round(hRaw);
+    const qRaw = (parsed.searchParams.get('quality_mode') || 'auto').toLowerCase();
+    if (qRaw === 'auto' || qRaw === 'best' || qRaw === 'cap') qualityMode = qRaw;
     if (target) {
       const p = new URLSearchParams({ url: target });
       if (ref) p.set('referer', ref);
+      if (preferredHeight !== null) p.set('preferred_height', String(preferredHeight));
+      if (qualityMode !== 'auto') p.set('quality_mode', qualityMode);
       progressUrl = resolveApiUrl(`/api/profile-hub/timeline/offline-mp4/progress?${p.toString()}`);
     }
   } catch {
     progressUrl = '';
   }
-  if (!progressUrl) {
+  if (!target || !progressUrl) {
     const response = await fetch(url, init);
     return { response, sawServerRemux: false };
   }
 
+  const sleepWithSignal = (ms: number) =>
+    new Promise<void>((resolve, reject) => {
+      if (init.signal?.aborted) {
+        reject(new DOMException('Save cancelled', 'AbortError'));
+        return;
+      }
+      const onAbort = () => {
+        clearTimeout(t);
+        reject(new DOMException('Save cancelled', 'AbortError'));
+      };
+      const t = setTimeout(() => {
+        init.signal?.removeEventListener('abort', onAbort);
+        resolve();
+      }, ms);
+      init.signal?.addEventListener('abort', onAbort, { once: true });
+    });
+
+  // 2-phase prepare -> progress poll -> instant GET /offline-mp4 (prevents 60s iOS Safari header timeout)
+  let sawServerRemux = false;
+  let useLegacyDirectGet = false;
+  const prepareUrl = resolveApiUrl('/api/profile-hub/timeline/offline-mp4/prepare');
+  const triggerPrepare = async () => {
+    const prepRes = await fetch(prepareUrl, {
+      method: 'POST',
+      cache: 'no-store',
+      credentials: videoRequestCredentials(),
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        url: target,
+        referer: ref,
+        expected_duration: expectedDuration,
+        preferred_height: preferredHeight,
+        quality_mode: qualityMode,
+      }),
+      signal: init.signal,
+    });
+    if (prepRes.status === 404 || prepRes.status === 405) {
+      useLegacyDirectGet = true;
+      return null;
+    }
+    if (!prepRes.ok) {
+      const detail = await readResponseErrorDetail(prepRes);
+      throw new Error(detail ? `video_download_http_${prepRes.status}:${detail}` : `video_download_http_${prepRes.status}`);
+    }
+    return (await prepRes.json().catch(() => null)) as { status?: string; percent?: number; detail?: string } | null;
+  };
+
+  try {
+    const prepData = await triggerPrepare();
+    if (!useLegacyDirectGet && prepData) {
+      if (prepData.status === 'ready') {
+        sawServerRemux = false;
+        const response = await fetch(url, init);
+        return { response, sawServerRemux };
+      }
+      sawServerRemux = true;
+      let idleCount = 0;
+      let reprepared = false;
+      while (true) {
+        if (init.signal?.aborted) {
+          throw new DOMException('Save cancelled', 'AbortError');
+        }
+        await sleepWithSignal(800);
+        const progRes = await fetch(progressUrl, {
+          cache: 'no-store',
+          credentials: videoRequestCredentials(),
+          signal: init.signal,
+        });
+        if (!progRes.ok) {
+          idleCount += 1;
+          if (idleCount >= 15) {
+            throw new Error(`video_download_http_${progRes.status}`);
+          }
+          continue;
+        }
+        const data = (await progRes.json().catch(() => null)) as {
+          status?: string;
+          percent?: number;
+          stage?: string;
+          detail?: string;
+        } | null;
+        if (!data || data.status === 'idle') {
+          idleCount += 1;
+          if (idleCount === 5 && !reprepared) {
+            reprepared = true;
+            const retryPrep = await triggerPrepare();
+            if (retryPrep?.status === 'ready') break;
+            idleCount = 0;
+          } else if (idleCount >= 15) {
+            throw new Error('video_download_http_502:ffmpeg_remux_failed');
+          }
+          continue;
+        }
+        idleCount = 0;
+        const srvPct = Math.max(0, Math.min(100, Number(data.percent) || 0));
+        if (data.status === 'ready') {
+          const uiPct = Math.max(task.lastPercent, mapOfflineRemuxProgress(100, 0, true));
+          task.lastPercent = uiPct;
+          task.onProgress?.(uiPct);
+          break;
+        }
+        if (data.status === 'failed') {
+          throw new Error(`video_download_http_502:${data.detail || 'ffmpeg_remux_failed'}`);
+        }
+        const uiPct = Math.max(task.lastPercent, mapOfflineRemuxProgress(srvPct, 0, true));
+        task.lastPercent = uiPct;
+        const label = isEn
+          ? `Preparing offline MP4 (${Math.round(srvPct)}%)...`
+          : `Preparando MP4 offline (${Math.round(srvPct)}%)...`;
+        pushVideoTaskActivity(task, label);
+        task.onProgress?.(uiPct);
+      }
+      const response = await fetch(url, init);
+      return { response, sawServerRemux };
+    }
+  } catch (prepErr) {
+    if (init.signal?.aborted || (prepErr as { name?: string })?.name === 'AbortError') {
+      throw prepErr;
+    }
+    const msg = prepErr instanceof Error ? prepErr.message : '';
+    if (msg.startsWith('video_download_http_')) {
+      throw prepErr;
+    }
+    useLegacyDirectGet = true;
+  }
+
+  // Legacy fallback: direct GET /offline-mp4 + concurrent /progress polling
   const pollAbort = new AbortController();
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
-  let sawServerRemux = false;
   const stopPolling = () => {
     if (stopped) return;
     stopped = true;
@@ -1369,10 +1677,6 @@ async function fetchWithOfflineRemuxProgress(
         const data = (await res.json().catch(() => null)) as {
           status?: string;
           percent?: number;
-          stage?: string;
-          current_seconds?: number;
-          elapsed_seconds?: number;
-          expected_duration?: number | null;
         } | null;
         if (data && (data.status === 'running' || (data.percent ?? 0) > 0)) {
           sawServerRemux = true;
@@ -1466,6 +1770,15 @@ async function runVideoTaskLoop(task: VideoSaveTask): Promise<void> {
     // Proactively route HLS/DASH streams and volatile remote CDNs through /resolve-offline-video
     // or /offline-mp4 so BOTH Video Gallery and Timeline Playlists work uniformly.
     const unwrappedInitial = unwrapProxyVideoStreamUrl(rawSource);
+    const resumeNeedsFreshResolve =
+      resumeAt > 0 &&
+      !task.effectiveStreamUrl &&
+      (isHlsOrMuxedStreamUrl(unwrappedInitial.url) || !isSafeOfflineFetchUrl(resolvedSource));
+    if (resumeNeedsFreshResolve) {
+      await resetPartialVideoState(task);
+      resumeAt = 0;
+    }
+
     if (!unwrappedInitial.wasOfflineMp4 && resumeAt === 0) {
       const isRemoteStream =
         video.storageLocation !== 'local' && /^https?:\/\//i.test(unwrappedInitial.url);
@@ -1477,6 +1790,7 @@ async function runVideoTaskLoop(task: VideoSaveTask): Promise<void> {
         /^https?:\/\//i.test((video.sourceUrl || video.url || '').trim());
       const needsProactiveResolve =
         isRemoteGalleryStream ||
+        !isSafeOfflineFetchUrl(resolvedSource) ||
         isHlsOrMuxedStreamUrl(unwrappedInitial.url) ||
         (isRemoteStream && isVolatileCdnStreamUrl(unwrappedInitial.url));
       if (needsProactiveResolve) {
@@ -1489,13 +1803,24 @@ async function runVideoTaskLoop(task: VideoSaveTask): Promise<void> {
           rawSource,
           abortController.signal,
           resolvedSource,
+          task.quality,
         );
         if (remuxUrl) {
           resolvedSource = remuxUrl;
           task.effectiveStreamUrl = remuxUrl;
-          fallbackAttemptedThisRun = true;
+          // Only consume the fallback budget if proactive resolve already routed to /offline-mp4;
+          // if it returned /api/proxy-video-stream and that proxy auto-re-resolves to HLS (.m3u8),
+          // reactive fallback MUST still run to remux it into MP4.
+          if (remuxUrl.includes('/api/profile-hub/timeline/offline-mp4')) {
+            fallbackAttemptedThisRun = true;
+          }
         }
       }
+    }
+
+    // Never fire a direct cross-origin fetch() from Safari to an external watch page.
+    if (!isSafeOfflineFetchUrl(resolvedSource)) {
+      throw new Error('video_stream_unresolved');
     }
 
     const requestHeaders: Record<string, string> = {};
@@ -1561,6 +1886,7 @@ async function runVideoTaskLoop(task: VideoSaveTask): Promise<void> {
           rawSource,
           abortController.signal,
           resolvedSource,
+          task.quality,
         );
         if (fallbackUrl && fallbackUrl !== resolvedSource) {
           await response.body?.cancel?.().catch(() => undefined);
@@ -1953,6 +2279,31 @@ async function runVideoTaskLoop(task: VideoSaveTask): Promise<void> {
 
     ensureNotCancelled();
 
+    // Convert Blobs to ArrayBuffer BEFORE opening any IndexedDB readwrite transaction (INV-006 iOS WebKit safety).
+    let storedThumb: StoredMediaBytes | undefined;
+    if (thumbnailBlob && thumbnailBlob.size > 0) {
+      try {
+        const thumbBuf = await thumbnailBlob.arrayBuffer();
+        if (thumbBuf.byteLength > 0) {
+          storedThumb = {
+            buffer: thumbBuf,
+            mimeType: thumbnailBlob.type || 'image/jpeg',
+          };
+        }
+      } catch {
+        storedThumb = undefined;
+      }
+    }
+
+    let storedVideo: StoredMediaBytes | undefined;
+    if (storageBackend === 'idb' && videoBlob && videoBlob.size > 0) {
+      const videoBuf = await videoBlob.arrayBuffer();
+      storedVideo = {
+        buffer: videoBuf,
+        mimeType: task.mimeType,
+      };
+    }
+
     const record: OfflineVideoRecord = {
       id: video.id,
       title: video.title,
@@ -1970,7 +2321,7 @@ async function runVideoTaskLoop(task: VideoSaveTask): Promise<void> {
       savedAt: new Date().toISOString(),
       totalBytes,
       mimeType: task.mimeType,
-      hasThumbnail: Boolean(thumbnailBlob),
+      hasThumbnail: Boolean(storedThumb),
       storageBackend,
       opfsFileName,
       isNsfw: Boolean(video.contentSafety?.isNsfw),
@@ -1984,23 +2335,43 @@ async function runVideoTaskLoop(task: VideoSaveTask): Promise<void> {
         }
         videos.put(record);
         if (storageBackend === 'opfs') {
-          if (thumbnailBlob) {
-            blobs.put({ thumbnail: thumbnailBlob }, video.id);
+          if (storedThumb) {
+            blobs.put({ thumbnail: storedThumb }, video.id);
           } else {
             blobs.delete(video.id);
           }
-        } else if (videoBlob) {
+        } else if (storedVideo) {
           blobs.put(
-            thumbnailBlob ? { video: videoBlob, thumbnail: thumbnailBlob } : { video: videoBlob },
+            storedThumb ? { video: storedVideo, thumbnail: storedThumb } : { video: storedVideo },
             video.id,
           );
         }
       });
     } catch (err) {
-      if (opfsFileName) {
-        await deleteOpfsFileQuietly(opfsFileName);
+      // Isolate thumbnail write failures when video bytes are already safely stored in OPFS.
+      if (storageBackend === 'opfs' && storedThumb) {
+        const recordWithoutThumb: OfflineVideoRecord = { ...record, hasThumbnail: false };
+        try {
+          await writeAtomic((videos, blobs, tx) => {
+            if (isStaleOrCancelled()) {
+              tx.abort();
+              return;
+            }
+            videos.put(recordWithoutThumb);
+            blobs.delete(video.id);
+          });
+        } catch (retryErr) {
+          if (opfsFileName) {
+            await deleteOpfsFileQuietly(opfsFileName);
+          }
+          throw retryErr;
+        }
+      } else {
+        if (opfsFileName) {
+          await deleteOpfsFileQuietly(opfsFileName);
+        }
+        throw err;
       }
-      throw err;
     }
 
     if (previousOpfsFileName && previousOpfsFileName !== opfsFileName) {
@@ -2050,9 +2421,17 @@ async function runVideoTaskLoop(task: VideoSaveTask): Promise<void> {
       abortController.signal.aborted;
     const isQuota = err instanceof DOMException && err.name === 'QuotaExceededError';
     const errMsg = err instanceof Error ? err.message : String(err || '');
-    const isFatalHttp = /video_download_http_(401|403|404|410|470)|video_download_invalid_content_type|video_download_not_media_payload/.test(errMsg);
+    const isFatalHttp = /video_download_http_(401|403|404|410|470)|resolve_offline_http_(401|403|404|409|410)|source_unavailable|video_download_invalid_content_type|video_download_not_media_payload/.test(errMsg);
+    const isStreamTimeout = /video_stream_timeout/i.test(errMsg);
     const isWorkerCrash = Boolean((err as { opfsWorkerFailed?: boolean })?.opfsWorkerFailed);
     const shouldPreservePartial = !aborted && !isQuota && !isFatalHttp && !isWorkerCrash && task.receivedBytes > 0;
+    if (shouldPreservePartial && isStreamTimeout && !task.pendingResume && !(task as VideoSaveTask & { _retriedTimeoutOnce?: boolean })._retriedTimeoutOnce) {
+      (task as VideoSaveTask & { _retriedTimeoutOnce?: boolean })._retriedTimeoutOnce = true;
+      task.pendingResume = true;
+      task.status = 'running';
+      persistPausedOpfsTask(task, false);
+      return;
+    }
     if (!shouldPreservePartial) {
       await resetPartialVideoState(task);
     }
@@ -2112,10 +2491,12 @@ async function runVideoTaskLoop(task: VideoSaveTask): Promise<void> {
 export function saveVideoOffline(
   video: VideoItem,
   onProgress?: (percent: number) => void,
+  options?: { quality?: OfflineVideoQuality },
 ): Promise<void> {
   const existing = videoTasks.get(video.id);
   if (existing && (existing.running || existing.status === 'paused')) {
     if (onProgress) existing.onProgress = onProgress;
+    if (options?.quality) existing.quality = normalizeOfflineVideoQuality(options.quality);
     return new Promise<void>((resolve, reject) => {
       existing.waiters.push({ resolve, reject });
       if (existing.status === 'paused' && !existing.running) {
@@ -2126,6 +2507,11 @@ export function saveVideoOffline(
 
   const persisted = readPersistedPausedOpfsTasks()[video.id];
   const hasPersistedOpfs = Boolean(persisted?.opfsFileName && persisted.receivedBytes > 0);
+  const chosenQuality = options?.quality
+    ? normalizeOfflineVideoQuality(options.quality)
+    : (hasPersistedOpfs && persisted.quality
+        ? normalizeOfflineVideoQuality(persisted.quality)
+        : getDefaultOfflineVideoQuality());
   const epoch = saveEpochs.get(video.id) ?? 0;
   const task: VideoSaveTask = {
     video,
@@ -2143,6 +2529,8 @@ export function saveVideoOffline(
     mimeType: (hasPersistedOpfs && persisted.mimeType) ? persisted.mimeType : 'video/mp4',
     etag: hasPersistedOpfs ? persisted.etag : null,
     lastModified: hasPersistedOpfs ? persisted.lastModified : null,
+    effectiveStreamUrl: hasPersistedOpfs ? persisted.effectiveStreamUrl : undefined,
+    quality: chosenQuality,
     lastPercent: hasPersistedOpfs && persisted.expectedTotalBytes > 0
       ? Math.min(99, Math.round((persisted.receivedBytes * 100) / persisted.expectedTotalBytes))
       : 0,

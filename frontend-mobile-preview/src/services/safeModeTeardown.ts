@@ -124,6 +124,7 @@ export async function runSafeModeTeardown(options?: TeardownOptions): Promise<vo
     // 5. Reset Profile Hub / Timeline / Directory / Execution / Avatar stores in RAM
     try {
       useProfileTimelineStore.getState().resetForSafeMode?.();
+      useProfileTimelineStore.setState({ pendingTimelineDeepLink: null });
     } catch {}
 
     try {

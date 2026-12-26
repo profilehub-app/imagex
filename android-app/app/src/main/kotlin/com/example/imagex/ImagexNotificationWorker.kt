@@ -94,7 +94,27 @@ class ImagexNotificationWorker : BroadcastReceiver() {
             return ServerUrlValidator.normalize(raw)
         }
 
-        private fun buildTargetUrl(item: JSONObject): String {
+        private fun resolveOpenKind(contentKind: String?): String {
+            return when (contentKind?.trim()?.lowercase()) {
+                "video", "short" -> "video"
+                "album", "photo", "gif", "pin" -> "album"
+                "forum_thread", "forum_post" -> "forum_thread"
+                else -> "profile"
+            }
+        }
+
+        private fun isHttpUrl(raw: String): Boolean {
+            return raw.startsWith("http://", ignoreCase = true) || raw.startsWith("https://", ignoreCase = true)
+        }
+
+        private fun buildTargetUrl(item: JSONObject, discreetLockScreen: Boolean = false): String {
+            if (discreetLockScreen) {
+                return "/#/timeline-preview"
+            }
+            val settingsSection = item.optString("settingsSection", "").trim()
+            if (settingsSection.isNotEmpty()) {
+                return "/#/settings?section=${Uri.encode(settingsSection)}"
+            }
             val musicRoute = item.optString("musicRoute", "").trim()
             if (musicRoute.isNotEmpty()) {
                 return if (musicRoute.startsWith("/#/") || musicRoute.startsWith("#/")) {
@@ -103,15 +123,66 @@ class ImagexNotificationWorker : BroadcastReceiver() {
                     "/#/music-lab?${musicRoute.trimStart('?')}"
                 }
             }
+            val watchUrl = item.optString("watchUrl", "").trim()
+                .ifEmpty { item.optString("actionUrl", "").trim() }
             val creatorUrl = item.optString("creatorUrl", "").trim()
-            if (creatorUrl.isNotEmpty()) {
-                return "/#/profile-hub?url=${Uri.encode(creatorUrl)}"
+            if (isHttpUrl(watchUrl)) {
+                val openKind = resolveOpenKind(item.optString("contentKind", ""))
+                val params = mutableListOf(
+                    "open=${Uri.encode(openKind)}",
+                    "url=${Uri.encode(watchUrl)}"
+                )
+                if (isHttpUrl(creatorUrl)) {
+                    params.add("creator=${Uri.encode(creatorUrl)}")
+                }
+                val itemTitle = item.optString("itemTitle", "").trim()
+                    .ifEmpty { item.optString("title", "").trim() }
+                if (itemTitle.isNotEmpty()) {
+                    params.add("title=${Uri.encode(itemTitle)}")
+                }
+                val sourceId = item.optString("sourceId", "").trim()
+                if (sourceId.isNotEmpty()) {
+                    params.add("source=${Uri.encode(sourceId)}")
+                }
+                return "/#/timeline-preview?${params.joinToString("&")}"
+            }
+            if (isHttpUrl(creatorUrl)) {
+                return "/#/timeline-preview?open=profile&url=${Uri.encode(creatorUrl)}"
             }
             val linkViewId = item.optString("linkViewId", "").trim()
             if (linkViewId.isNotEmpty()) {
                 return "/#/$linkViewId"
             }
             return "/#/"
+        }
+
+        private fun fetchDiscreetLockScreen(serverUrl: String): Boolean {
+            var connection: HttpURLConnection? = null
+            return try {
+                connection = (URL("$serverUrl/api/notifications/config").openConnection() as? HttpURLConnection)
+                    ?: return false
+                connection.requestMethod = "GET"
+                connection.connectTimeout = HTTP_TIMEOUT_MS
+                connection.readTimeout = HTTP_TIMEOUT_MS
+                connection.setRequestProperty("Accept", "application/json")
+
+                val status = connection.responseCode
+                if (status == HttpURLConnection.HTTP_NOT_FOUND) return false
+                if (status !in 200..299) return true
+
+                val body = BufferedReader(InputStreamReader(connection.inputStream, Charsets.UTF_8)).use {
+                    it.readText()
+                }
+                JSONObject(body).optBoolean("discreetLockScreen", false)
+            } catch (_: Exception) {
+                true
+            } finally {
+                try {
+                    connection?.disconnect()
+                } catch (_: Exception) {
+                    // Ignore disconnect errors.
+                }
+            }
         }
 
         internal fun pollFeed(context: Context) {
@@ -138,7 +209,8 @@ class ImagexNotificationWorker : BroadcastReceiver() {
                 }
                 val root = JSONObject(body)
                 val items = root.optJSONArray("notifications") ?: return
-                processFeedItems(context, items)
+                val discreetLockScreen = fetchDiscreetLockScreen(serverUrl)
+                processFeedItems(context, items, discreetLockScreen)
             } catch (_: Exception) {
                 // Network may be unreachable on LAN/Tailscale while device sleeps; retry on next alarm.
             } finally {
@@ -150,7 +222,11 @@ class ImagexNotificationWorker : BroadcastReceiver() {
             }
         }
 
-        private fun processFeedItems(context: Context, items: JSONArray) {
+        private fun processFeedItems(
+            context: Context,
+            items: JSONArray,
+            discreetLockScreen: Boolean = false
+        ) {
             val workerPrefs = context.getSharedPreferences(WORKER_PREFS_NAME, Context.MODE_PRIVATE)
             val initialized = workerPrefs.getBoolean(KEY_INITIALIZED, false)
             val seenOrdered = loadSeenIds(workerPrefs.getString(KEY_SEEN_IDS, "[]"))
@@ -163,7 +239,7 @@ class ImagexNotificationWorker : BroadcastReceiver() {
                 if (id.isEmpty()) continue
                 if (seenSet.add(id)) {
                     seenOrdered.add(0, id)
-                    if (initialized && !item.optBoolean("isRead", false)) {
+                    if (initialized && !item.optBoolean("isRead", false) && !item.optBoolean("silent", false)) {
                         unseenItems.add(item)
                     }
                 }
@@ -182,11 +258,11 @@ class ImagexNotificationWorker : BroadcastReceiver() {
             // Post oldest-first so the newest notification sits on top of the shade.
             for (item in unseenItems.asReversed()) {
                 val id = item.optString("id", "").trim()
-                val title = item.optString("title", "ImageX")
-                val message = item.optString("message", "")
+                val title = if (discreetLockScreen) "ImageX" else item.optString("title", "ImageX")
+                val message = if (discreetLockScreen) "New update available" else item.optString("message", "")
                 val category = item.optString("category", "system")
                 val tag = item.optString("tag", "").trim().ifEmpty { "imagex-$id" }
-                val targetUrl = buildTargetUrl(item)
+                val targetUrl = buildTargetUrl(item, discreetLockScreen)
                 NotificationBridge.postNotification(
                     context = context,
                     title = title,
