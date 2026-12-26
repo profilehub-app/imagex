@@ -394,6 +394,8 @@ def test_build_external_push_payload_music_watch_url_and_image():
         "tag": "m-1",
         "url": "/#/music-lab?screen=release&id=alb-1",
         "image": "https://cdn.example/cover.jpg",
+        "musicRoute": "#/music-lab?screen=release&id=alb-1",
+        "thumbnailUrl": "https://cdn.example/cover.jpg",
     }
 
     # Music normal mode fallback route without musicRoute

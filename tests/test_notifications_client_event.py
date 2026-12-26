@@ -119,9 +119,9 @@ def test_build_external_push_payload_tag_behavior():
     )
     assert discreet_payload == {
         "title": "ImageX",
-        "body": "New post on your Timeline",
+        "body": "New update available",
         "tag": "imagex-creator",
-        "url": "/#/profile-hub",
+        "url": "/#/timeline-preview",
     }
     assert "Secret" not in str(discreet_payload)
     assert "alice" not in str(discreet_payload)
@@ -178,6 +178,7 @@ def test_dispatch_client_event_sends_web_push_ntfy_and_desktop(tmp_path: Path, m
         "body": "5 videos downloaded successfully.",
         "tag": "imagex-playlist-offline-42",
         "url": "/#/profile-hub",
+        "badgeCount": 0,
     }
 
     assert len(ntfy_calls) == 1
@@ -301,13 +302,13 @@ def test_dispatch_client_event_discreet_lock_screen_redacts_payload(tmp_path: Pa
     wp_payload = web_calls[0]["payload"]
     assert wp_payload == {
         "title": "ImageX",
-        "body": "Novo post na sua Timeline",
+        "body": "Nova atualização disponível",
         "tag": "imagex-creator",
-        "url": "/#/profile-hub",
+        "url": "/#/timeline-preview",
     }
     assert ntfy_calls[0]["title"] == "ImageX"
-    assert ntfy_calls[0]["body"] == "Novo post na sua Timeline"
-    assert desktop_calls == [("ImageX", "Novo post na sua Timeline")]
+    assert ntfy_calls[0]["body"] == "Nova atualização disponível"
+    assert desktop_calls == [("ImageX", "Nova atualização disponível")]
     combined = f"{wp_payload} {ntfy_calls[0]} {desktop_calls}"
     assert "Sensível" not in combined
     assert "confidencial" not in combined

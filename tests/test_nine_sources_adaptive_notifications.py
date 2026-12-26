@@ -149,6 +149,8 @@ async def test_archetype_1_rich_html5_tube_autodiscover_json_etag_and_shorts(tmp
             tag = '"v2"' if state["step"] == 3 else '"v1"'
             return httpx.Response(200, json={"videos": videos, "nb_videos": len(videos)}, headers={"ETag": tag})
         if url.endswith("/shorts/new/0"):
+            if state["step"] == 2:
+                return httpx.Response(304, headers={"ETag": '"sv1"'})
             shorts = [
                 {
                     "id": 9002 if state["step"] == 3 else 9001,
@@ -159,7 +161,7 @@ async def test_archetype_1_rich_html5_tube_autodiscover_json_etag_and_shorts(tmp
                     "d": "30 sec",
                 }
             ]
-            return httpx.Response(200, json={"videos": shorts, "nb_videos": len(shorts)})
+            return httpx.Response(200, json={"videos": shorts, "nb_videos": len(shorts)}, headers={"ETag": '"sv2"' if state["step"] == 3 else '"sv1"'})
         return httpx.Response(200, text=root_html, headers={"Content-Type": "text/html"})
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
@@ -200,7 +202,7 @@ async def test_archetype_1_rich_html5_tube_autodiscover_json_etag_and_shorts(tmp
             now=NOW + timedelta(minutes=5),
         )
         seen_by_sec: dict[str, set[str]] = {}
-        for iid, sec, _pub, _nid in rep1.items_to_mark_seen:
+        for iid, _pub, sec, _nid in rep1.items_to_mark_seen:
             seen_by_sec.setdefault(sec, set()).add(iid)
         rep3 = evaluate_target_changes(
             r3.items,
@@ -736,41 +738,50 @@ async def test_archetype_9_x_public_snowflake_pinned_immunity_and_x_session_tier
     new_id = 1900000000000000200
     old_id = 1899999999999999900
 
-    base_payload = {
-        "tweets": [
-            {"id": str(pinned_id), "text": "Pinned intro", "is_pinned": True, "created_at": "2026-01-01T00:00:00Z"},
-            {"id": str(base_id), "text": "Baseline post", "created_at": "2026-12-20T12:00:00Z"},
-            {"id": str(old_id), "text": "Older post", "created_at": "2026-12-19T12:00:00Z"},
-        ]
-    }
-    updated_payload = {
-        "tweets": [
-            {"id": str(pinned_id), "text": "Pinned intro", "is_pinned": True, "created_at": "2026-01-01T00:00:00Z"},
-            {"id": str(new_id), "text": "Fresh snowflake post", "created_at": "2026-12-25T17:45:00Z"},
-            {"id": str(base_id), "text": "Baseline post", "created_at": "2026-12-20T12:00:00Z"},
-        ]
-    }
+    base_entries = [
+        {"content": {"tweet": {"id_str": str(base_id), "full_text": "Baseline post", "created_at": "Sun Dec 20 12:00:00 +0000 2026"}}},
+        {"content": {"tweet": {"id_str": str(old_id), "full_text": "Older post", "created_at": "Sat Dec 19 12:00:00 +0000 2026"}}},
+    ]
+    updated_entries = [
+        {"content": {"tweet": {"id_str": str(new_id), "full_text": "Fresh snowflake post", "created_at": "Fri Dec 25 17:45:00 +0000 2026"}}},
+        {"content": {"tweet": {"id_str": str(base_id), "full_text": "Baseline post", "created_at": "Sun Dec 20 12:00:00 +0000 2026"}}},
+    ]
 
     state = {"v": 1}
 
     def handler(request: httpx.Request) -> httpx.Response:
-        if "api.fxtwitter.com" in str(request.url):
-            data = base_payload if state["v"] == 1 else updated_payload
-            return httpx.Response(200, json=data)
+        if "syndication.twitter.com" in str(request.url):
+            entries = base_entries if state["v"] == 1 else updated_entries
+            next_data = {"props": {"pageProps": {"timeline": {"entries": entries}}}}
+            html_body = f'<script id="__NEXT_DATA__" type="application/json">{json.dumps(next_data)}</script>'
+            return httpx.Response(200, text=html_body, headers={"Content-Type": "text/html"})
         return httpx.Response(404)
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         r1 = await cwa.fetch_x_profile("https://x.com/demo_handle", x_authenticated=False, client=client, now=NOW)
         assert r1.adapter == "x_public"
         assert r1.tier == "tier_c"
+        assert r1.section_orders == {"posts": "unverified_top"}
         rep1 = evaluate_target_changes(r1.items, seen_ids_by_section={}, section_orders=r1.section_orders, now=NOW)
         assert rep1.is_first_scan is True
 
         state["v"] = 2
         r2 = await cwa.fetch_x_profile("https://x.com/demo_handle", x_authenticated=False, client=client, now=NOW + timedelta(minutes=2))
-        seen_posts = {it.item_id for it in r1.items}
+        seen_posts = {it.item_id for it in r1.items} | {str(pinned_id)}
+        # Include an older pinned item to verify pinned immunity alongside new Snowflake detection
+        pinned_item = cwa.WatchedContentItem(
+            item_id=str(pinned_id),
+            title="Pinned intro",
+            url=f"https://x.com/demo_handle/status/{pinned_id}",
+            published_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+            kind="post",
+            section="posts",
+            date_precision="exact",
+            numeric_id=pinned_id,
+            is_pinned=True,
+        )
         rep2 = evaluate_target_changes(
-            r2.items,
+            [pinned_item, *r2.items],
             seen_ids_by_section={"posts": seen_posts},
             section_orders=r2.section_orders,
             previous_head_anchors=rep1.updated_head_anchors,
