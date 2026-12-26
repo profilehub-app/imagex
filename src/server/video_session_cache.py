@@ -11,6 +11,8 @@ import threading
 import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
+from datetime import timezone
+from email.utils import parsedate_to_datetime
 from typing import Dict, Optional, Tuple
 
 from .content_safety_service import get_content_safety_service
@@ -38,6 +40,39 @@ def normalize_range_key(range_header: Optional[str]) -> str:
         return "full"
     cleaned = " ".join(range_header.strip().lower().split())
     return cleaned if cleaned else "full"
+
+
+def entry_matches_if_range(entry: VideoCacheEntry, if_range_header: Optional[str]) -> bool:
+    """Validate an HTTP If-Range precondition against a cached entry per RFC 9110.
+
+    Strong comparison is enforced for ETags (weak W/ tags always fail). Naive HTTP-date
+    values are normalized to UTC before comparing against the entry's Last-Modified header.
+    """
+    if not if_range_header or not isinstance(if_range_header, str):
+        return True
+    token = if_range_header.strip()
+    if not token:
+        return True
+    if token.startswith('"') or token.startswith("W/"):
+        if token.startswith("W/"):
+            return False
+        cached_etag = (entry.etag or "").strip()
+        if not cached_etag or cached_etag.startswith("W/"):
+            return False
+        return token == cached_etag
+    cached_lm = (entry.last_modified or "").strip()
+    if not cached_lm:
+        return False
+    try:
+        req_dt = parsedate_to_datetime(token)
+        if req_dt.tzinfo is None:
+            req_dt = req_dt.replace(tzinfo=timezone.utc)
+        entry_dt = parsedate_to_datetime(cached_lm)
+        if entry_dt.tzinfo is None:
+            entry_dt = entry_dt.replace(tzinfo=timezone.utc)
+        return int(entry_dt.timestamp()) <= int(req_dt.timestamp())
+    except (TypeError, ValueError, OverflowError):
+        return False
 
 
 class VideoSessionCache:

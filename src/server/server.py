@@ -328,6 +328,11 @@ async def on_app_startup():
 @app.on_event("shutdown")
 async def on_app_shutdown():
     try:
+        from .timeline_video_save import cancel_offline_prepare_tasks
+        cancel_offline_prepare_tasks(nsfw_only=False)
+    except Exception:
+        pass
+    try:
         if _notifications_scheduler is not None:
             await _notifications_scheduler.stop()
     except Exception:
@@ -363,6 +368,11 @@ app.add_middleware(
         "X-ImageX-Media-Kind",
         "X-ImageX-Video-Mode",
         "X-ImageX-Video-Height",
+        "X-ImageX-Estimated-Size",
+        "X-ImageX-Offline-Remux",
+        "X-ImageX-Stream-Is-Hls",
+        "X-ImageX-Video-Cache",
+        "X-Imagex-Diagnostic",
     ],
 )
 
@@ -2787,6 +2797,7 @@ async def download_to_disk_endpoint(req: DownloadToDiskRequest):
                 if fresh_url:
                     fresh_v, fresh_a = split_mux_audio_url(fresh_url)
                     if fresh_a:
+                        safety.assert_url_allowed(fresh_a, allow_safe_asset_rescue=True)
                         muxed_file = await _ensure_muxed_video_file(fresh_v, fresh_a, referer=target_page)
         if muxed_file and os.path.exists(muxed_file):
             fname = req.filename or f"video_{url_hash[:10]}.mp4"
@@ -2889,7 +2900,63 @@ _domain_cookies: Dict[str, str] = {}
 
 _MUXED_VIDEO_CACHE_DIR = os.path.join(DATA_DIR, "cache", "muxed_videos")
 os.makedirs(_MUXED_VIDEO_CACHE_DIR, exist_ok=True)
+_MUXED_VIDEO_CACHE_TTL_S = 24 * 60 * 60
+_MUXED_VIDEO_CACHE_MAX_BYTES = 1024 * 1024 * 1024
+_MUXED_VIDEO_CACHE_MAX_FILES = 32
 _INFLIGHT_MUX_EVENTS: Dict[str, asyncio.Event] = {}
+
+
+def _cleanup_muxed_video_cache(active_hash: Optional[str] = None) -> None:
+    try:
+        if not os.path.isdir(_MUXED_VIDEO_CACHE_DIR):
+            return
+        now = time.time()
+        protected = set(_INFLIGHT_MUX_EVENTS.keys())
+        if active_hash:
+            protected.add(active_hash)
+        mp4_entries: list[tuple[float, int, str, str]] = []
+        for fname in os.listdir(_MUXED_VIDEO_CACHE_DIR):
+            fpath = os.path.join(_MUXED_VIDEO_CACHE_DIR, fname)
+            if not os.path.isfile(fpath):
+                continue
+            try:
+                st = os.stat(fpath)
+            except OSError:
+                continue
+            stem_hash = fname.split("_", 1)[0].split(".", 1)[0]
+            if stem_hash in protected:
+                continue
+            if fname.endswith(".tmp") or ".muxed." in fname:
+                if (now - st.st_mtime) >= 15 * 60:
+                    try:
+                        os.remove(fpath)
+                    except OSError:
+                        pass
+                continue
+            if not fname.endswith(".mp4"):
+                continue
+            if st.st_size <= 0 or (now - st.st_mtime) >= _MUXED_VIDEO_CACHE_TTL_S:
+                try:
+                    os.remove(fpath)
+                except OSError:
+                    pass
+                continue
+            mp4_entries.append((st.st_atime, st.st_size, stem_hash, fpath))
+        total_bytes = sum(item[1] for item in mp4_entries)
+        total_files = len(mp4_entries)
+        if total_bytes > _MUXED_VIDEO_CACHE_MAX_BYTES or total_files > _MUXED_VIDEO_CACHE_MAX_FILES:
+            mp4_entries.sort(key=lambda item: item[0])
+            for _, sz, _, fpath in mp4_entries:
+                if total_bytes <= _MUXED_VIDEO_CACHE_MAX_BYTES and total_files <= _MUXED_VIDEO_CACHE_MAX_FILES:
+                    break
+                try:
+                    os.remove(fpath)
+                    total_bytes -= sz
+                    total_files -= 1
+                except OSError:
+                    pass
+    except Exception:
+        pass
 
 
 async def _ensure_muxed_video_file(
@@ -2940,9 +3007,12 @@ async def _ensure_muxed_video_file(
 
     ev = asyncio.Event()
     _INFLIGHT_MUX_EVENTS[url_hash] = ev
-    tmp_v = os.path.join(_MUXED_VIDEO_CACHE_DIR, f"{url_hash}_{os.getpid()}.video.tmp")
-    tmp_a = os.path.join(_MUXED_VIDEO_CACHE_DIR, f"{url_hash}_{os.getpid()}.audio.tmp")
-    tmp_out = os.path.join(_MUXED_VIDEO_CACHE_DIR, f"{url_hash}_{os.getpid()}.muxed.mp4")
+    _cleanup_muxed_video_cache(active_hash=url_hash)
+    import uuid as _mux_uuid
+    mux_suffix = f"{os.getpid()}_{_mux_uuid.uuid4().hex[:8]}"
+    tmp_v = os.path.join(_MUXED_VIDEO_CACHE_DIR, f"{url_hash}_{mux_suffix}.video.tmp")
+    tmp_a = os.path.join(_MUXED_VIDEO_CACHE_DIR, f"{url_hash}_{mux_suffix}.audio.tmp")
+    tmp_out = os.path.join(_MUXED_VIDEO_CACHE_DIR, f"{url_hash}_{mux_suffix}.muxed.mp4")
 
     try:
         from .resilient_downloader import get_ffmpeg_path
@@ -4245,7 +4315,7 @@ async def proxy_video_stream(
         "Access-Control-Allow-Origin": "*",
         "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
         "Access-Control-Allow-Headers": "*",
-        "Access-Control-Expose-Headers": "Content-Range, Content-Length, Accept-Ranges, Content-Type, Content-Disposition, X-ImageX-Video-Cache, X-Imagex-Diagnostic, X-ImageX-Stream-Is-Hls",
+        "Access-Control-Expose-Headers": "Content-Range, Content-Length, Accept-Ranges, Content-Type, Content-Disposition, ETag, Last-Modified, X-ImageX-Video-Cache, X-Imagex-Diagnostic, X-ImageX-Stream-Is-Hls",
     }
     if request.method == "OPTIONS":
         return Response(status_code=200, headers=cors_headers)
@@ -4296,10 +4366,12 @@ async def proxy_video_stream(
     if not url or not (url.startswith("http://") or url.startswith("https://")):
         raise HTTPException(status_code=400, detail="Invalid video stream URL", headers=cors_headers)
 
-    clean_stream_u, _ = split_mux_audio_url(url)
+    clean_stream_u, raw_mux_audio_u = split_mux_audio_url(url)
     target_media_url = clean_stream_u or url
     safety = get_content_safety_service()
     safety.assert_url_allowed(target_media_url, allow_safe_asset_rescue=True)
+    if raw_mux_audio_u:
+        safety.assert_url_allowed(raw_mux_audio_u, allow_safe_asset_rescue=True)
     stream_rescued = safety.is_url_rescued_by_safe_override(target_media_url)
     if referer and (referer.startswith("http://") or referer.startswith("https://")):
         safety.assert_url_allowed(referer, allow_safe_asset_rescue=stream_rescued)
@@ -4343,6 +4415,7 @@ async def proxy_video_stream(
                 if fresh_url:
                     fresh_v, fresh_a = split_mux_audio_url(fresh_url)
                     if fresh_a:
+                        safety.assert_url_allowed(fresh_a, allow_safe_asset_rescue=True)
                         muxed_file = await _ensure_muxed_video_file(fresh_v, fresh_a, referer=target_page)
                     else:
                         url = fresh_v
@@ -4400,6 +4473,7 @@ async def proxy_video_stream(
             upstream_headers["If-Range"] = if_range_header
 
     from src.server.video_session_cache import (
+        entry_matches_if_range,
         get_cached_video_chunk,
         get_video_session_cache,
         normalize_range_key,
@@ -4412,7 +4486,7 @@ async def proxy_video_stream(
     if is_cacheable_req and not bypass_session_cache:
         manifest_ttl = 45.0 if is_hls_req_url else None
         cached_entry = get_cached_video_chunk(url, effective_cache_range, max_age_seconds=manifest_ttl)
-        if cached_entry is not None:
+        if cached_entry is not None and (not range_header or not if_range_header or entry_matches_if_range(cached_entry, if_range_header)):
             if getattr(cached_entry, "final_url", None):
                 safety.assert_url_allowed(cached_entry.final_url, allow_safe_asset_rescue=True)
             hit_headers = dict(cors_headers)
@@ -4494,8 +4568,11 @@ async def proxy_video_stream(
                             url = fresh_url
                             upstream_headers = _get_video_download_headers(url, target_page)
                             upstream_headers["Accept"] = "*/*"
+                            upstream_headers["Accept-Encoding"] = "identity"
                             if range_header and not _is_hls_url(url):
                                 upstream_headers["Range"] = range_header
+                                if if_range_header:
+                                    upstream_headers["If-Range"] = if_range_header
                             if is_head and not _is_hls_url(url) and "Range" not in upstream_headers:
                                 upstream_headers["Range"] = "bytes=0-0"
                             upstream_req = client.build_request("GET", url, headers=upstream_headers)
@@ -4661,8 +4738,11 @@ async def proxy_video_stream(
                     reresolved_from_non_hls = not is_hls_request
                     upstream_headers = _get_video_download_headers(url, target_page)
                     upstream_headers["Accept"] = "*/*"
+                    upstream_headers["Accept-Encoding"] = "identity"
                     if range_header and not _is_hls_url(url):
                         upstream_headers["Range"] = range_header
+                        if if_range_header:
+                            upstream_headers["If-Range"] = if_range_header
                     if is_head and not _is_hls_url(url) and "Range" not in upstream_headers:
                         upstream_headers["Range"] = "bytes=0-0"
 
@@ -4967,7 +5047,9 @@ async def proxy_video_stream(
                 res_headers["content-length"] = str(len(final_bytes))
                 res_headers.pop("content-range", None)
                 res_headers.pop("accept-ranges", None)
-                if is_cacheable_req:
+                if is_cacheable_req and bypass_session_cache:
+                    res_headers["X-ImageX-Video-Cache"] = "BYPASS"
+                elif is_cacheable_req:
                     res_headers["X-ImageX-Video-Cache"] = "MISS"
                     try:
                         put_cached_video_chunk(
@@ -5003,11 +5085,12 @@ async def proxy_video_stream(
         expected_cl = int(cl_raw) if (cl_raw and str(cl_raw).isdigit()) else None
         can_tee_cache = (
             is_cacheable_req
+            and not bypass_session_cache
             and final_status in (200, 206)
             and (expected_cl is None or expected_cl <= max_entry_bytes)
         )
         if is_cacheable_req:
-            res_headers["X-ImageX-Video-Cache"] = "MISS"
+            res_headers["X-ImageX-Video-Cache"] = "BYPASS" if bypass_session_cache else "MISS"
 
         async def stream_generator():
             cache_buf = bytearray() if can_tee_cache else None
@@ -14971,9 +15054,10 @@ async def stream_video(video_id: str, request: Request):
         if not mime_type:
             mime_type = "video/mp4"
 
+        is_head_hf = request.method.upper() == "HEAD"
         client = httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=10.0, read=30.0, write=15.0, pool=10.0), follow_redirects=True)
         try:
-            hf_req = client.build_request("GET", cloud_url, headers=proxy_headers)
+            hf_req = client.build_request("HEAD" if is_head_hf else "GET", cloud_url, headers=proxy_headers)
             hf_resp = await client.send(hf_req, stream=True)
         except Exception as e:
             await client.aclose()
@@ -14999,6 +15083,8 @@ async def stream_video(video_id: str, request: Request):
         resp_headers = {
             "Content-Type": hf_resp.headers.get("content-type", mime_type),
             "Cache-Control": "private, no-cache",
+            "Access-Control-Allow-Origin": "*",
+            "Access-Control-Expose-Headers": "Content-Range, Content-Length, Accept-Ranges, Content-Type, ETag, Last-Modified",
         }
         if ar := hf_resp.headers.get("accept-ranges"):
             resp_headers["Accept-Ranges"] = ar
@@ -15007,6 +15093,11 @@ async def stream_video(video_id: str, request: Request):
         for hk in ("content-length", "content-range", "etag", "last-modified"):
             if hk in hf_resp.headers:
                 resp_headers[hk.title() if hk != "etag" else "ETag"] = hf_resp.headers[hk]
+
+        if is_head_hf:
+            await hf_resp.aclose()
+            await client.aclose()
+            return Response(status_code=hf_resp.status_code, headers=resp_headers)
 
         async def _stream_hf_generator():
             try:
@@ -15044,7 +15135,7 @@ async def stream_video(video_id: str, request: Request):
             "Accept-Ranges": "bytes",
             "Cache-Control": "private, no-cache",
             "Access-Control-Allow-Origin": "*",
-            "Access-Control-Expose-Headers": "Content-Range, Content-Length, Accept-Ranges, Content-Type"
+            "Access-Control-Expose-Headers": "Content-Range, Content-Length, Accept-Ranges, Content-Type, ETag, Last-Modified"
         }
     )
 
@@ -15828,6 +15919,11 @@ def _flush_all_safety_caches() -> None:
         clear_watch_html_cache()
     except Exception:
         pass
+    try:
+        from .x_watch_adapter import clear_passive_x_cache
+        clear_passive_x_cache()
+    except Exception:
+        pass
     _local_cache_stats.update({"bytes": 0, "files": 0, "timestamp": 0.0})
     try:
         if hasattr(_social_timeline, "feeds") and hasattr(_social_timeline.feeds, "clear"):
@@ -15963,6 +16059,11 @@ def _pause_active_nsfw_jobs_and_scans() -> None:
 
     try:
         _profile_hub_execution.abort_nsfw_tasks()
+    except Exception:
+        pass
+    try:
+        from .timeline_video_save import cancel_offline_prepare_tasks
+        cancel_offline_prepare_tasks(nsfw_only=True)
     except Exception:
         pass
 
@@ -17526,6 +17627,8 @@ async def _timeline_offline_resolve(
 
         def _is_av1_only_url(u: str) -> bool:
             low = (u or '').lower()
+            if _looks_like_hls_url(low):
+                return False
             return '.av1.' in low or '_av1_' in low or '/av1/' in low
 
         # Collect deduped direct non-HLS MP4 candidates with real height and codec rank
@@ -17566,7 +17669,7 @@ async def _timeline_offline_resolve(
 
         hls = _unwrap_proxy(payload.get('master_hls_url'))
         hls_valid = bool(hls and hls != page_url and hls.startswith('https://'))
-        hls_compatible = hls_valid and (not _is_av1_only_url(hls)) and _offline_ios_codec_rank('', hls) >= 2
+        hls_compatible = hls_valid and (not _is_av1_only_url(hls)) and (_looks_like_hls_url(hls) or _offline_ios_codec_rank('', hls) >= 2)
 
         if direct_pool:
             best_h, best_rank, best_u = _pick_height_candidate(direct_pool, q_mode, pref_h)
