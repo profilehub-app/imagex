@@ -193,15 +193,18 @@ def test_build_youtube_client_variants_omits_cookiefile_on_cookieless_clients(
         anchor_dir=tmp_path,
         js_runtimes={"deno": {}},
     )
-    assert len(variants) == 4
-    # Default/web variant includes cookiefile.
+    assert len(variants) == 5
+    # Authenticated clients: ("web_music", "default") both include cookiefile.
+    assert variants[0].get("extractor_args") == {"youtube": {"player_client": ["web_music"]}}
     assert variants[0].get("cookiefile") == str(cookies.resolve())
     assert variants[0].get("js_runtimes") == {"deno": {}}
+    assert variants[1].get("cookiefile") == str(cookies.resolve())
+    assert variants[1].get("js_runtimes") == {"deno": {}}
 
     # Cookieless clients: ("android_vr", "tv_simply", "ios") with cookiefile omitted.
-    clients = [v["extractor_args"]["youtube"]["player_client"][0] for v in variants[1:]]
+    clients = [v["extractor_args"]["youtube"]["player_client"][0] for v in variants[2:]]
     assert clients == ["android_vr", "tv_simply", "ios"]
-    for v in variants[1:]:
+    for v in variants[2:]:
         assert "cookiefile" not in v
 
 

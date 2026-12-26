@@ -302,15 +302,18 @@ def download_public_youtube_audio(video_id, staging, *, cancelled):
         check_youtube_bot_cooldown,
         classify_ytdlp_youtube_error,
         get_cooldown_epoch,
+        info_has_drm,
         pace_youtube_offline_download,
         pace_youtube_variant_retry,
         record_soft_breaker_result,
         record_youtube_bot_check,
         record_youtube_client_win,
         record_youtube_success,
+        release_soft_breaker_half_open_probe,
         variant_client_name,
     )
     from .music_sources.youtube_session import (
+        STALE_TRIGGER_ERROR_CODES,
         get_youtube_session_snapshot,
         record_auth_session_failure,
         record_auth_session_success,
@@ -362,8 +365,10 @@ def download_public_youtube_audio(video_id, staging, *, cancelled):
     session_epoch, session_cookiefile = get_youtube_session_snapshot(safe_mode_blocked=safe_mode_blocked)
     auth_mode = bool(session_cookiefile and not safe_mode_blocked)
     fast_single_probe, is_half_open_probe = acquire_soft_breaker_probe(auth_mode=auth_mode)
+    half_open_resolved = False
 
     def _run_variants(use_cookiefile: str | None, *, is_auth: bool, fast_probe: bool, half_open: bool):
+        nonlocal half_open_resolved
         variants = build_youtube_client_variants(
             base_opts,
             anchor_dir=staging_path.parent,
@@ -393,7 +398,7 @@ def download_public_youtube_audio(video_id, staging, *, cancelled):
                     info = downloader.extract_info("https://www.youtube.com/watch?v=" + video_id, download=True)
                     if cancelled() or not isinstance(info, dict) or info.get("id") != video_id:
                         raise RuntimeError("Audio download stopped or did not match")
-                    if info.get("has_drm"):
+                    if info_has_drm(info):
                         raise RuntimeError("This video is DRM protected")
                     path = Path(downloader.prepare_filename(info))
                     if (path.parent.resolve() != staging_path.resolve() or path.is_symlink() or not path.is_file()
@@ -411,6 +416,8 @@ def download_public_youtube_audio(video_id, staging, *, cancelled):
                         auth_mode=False,
                         is_half_open_probe=half_open,
                     )
+                    if half_open:
+                        half_open_resolved = True
                 return (path, _youtube_music_tags(info), str(info.get("title") or video_id)), None, "", False
             except Exception as exc:
                 if cancelled():
@@ -427,45 +434,58 @@ def download_public_youtube_audio(video_id, staging, *, cancelled):
                 continue
         return None, last_exc, last_code, recorded_cd
 
-    result, last_exc, last_code, recorded_cd = _run_variants(
-        session_cookiefile,
-        is_auth=auth_mode,
-        fast_probe=fast_single_probe,
-        half_open=is_half_open_probe,
-    )
-    if result is not None:
-        return result
-
-    # If authenticated attempt hit bot-check, track stale_session and immediately fallback once to anon.
-    if auth_mode and last_code == "stream_bot_check":
-        record_auth_session_failure(video_id, last_code, session_epoch)
-        anon_fast, anon_half = acquire_soft_breaker_probe(auth_mode=False)
+    try:
         result, last_exc, last_code, recorded_cd = _run_variants(
-            None,
-            is_auth=False,
-            fast_probe=anon_fast,
-            half_open=anon_half,
+            session_cookiefile,
+            is_auth=auth_mode,
+            fast_probe=fast_single_probe,
+            half_open=is_half_open_probe,
         )
         if result is not None:
             return result
-        auth_mode = False
-        is_half_open_probe = anon_half
 
-    if not auth_mode and last_code == "stream_bot_check":
-        record_soft_breaker_result(
-            video_id=video_id,
-            success=False,
-            error_code=last_code,
-            auth_mode=False,
-            is_half_open_probe=is_half_open_probe,
-        )
+        # If authenticated attempt hit a recoverable failure, fallback once to anon;
+        # only track stale_session for auth/bot-check codes.
+        if auth_mode and last_code not in EARLY_EXIT_STREAM_ERRORS:
+            if last_code in STALE_TRIGGER_ERROR_CODES:
+                record_auth_session_failure(video_id, last_code, session_epoch)
+            auth_exc, auth_code = last_exc, last_code
+            anon_fast, anon_half = acquire_soft_breaker_probe(auth_mode=False)
+            is_half_open_probe = anon_half
+            result, anon_exc, anon_code, recorded_cd = _run_variants(
+                None,
+                is_auth=False,
+                fast_probe=anon_fast,
+                half_open=anon_half,
+            )
+            if result is not None:
+                return result
+            if anon_code and anon_code != "youtube_audio_unavailable":
+                last_exc, last_code = anon_exc, anon_code
+            else:
+                last_exc, last_code = (auth_exc or anon_exc), auth_code
+            auth_mode = False
 
-    if not recorded_cd and last_code in ("stream_bot_check", "stream_rate_limited"):
-        retry_s = record_youtube_bot_check(last_code, video_id=video_id)
-        raise YouTubeBotCheckError(last_code, retry_s, str(last_exc or last_code)) from None
-    if last_exc is not None:
-        raise last_exc
-    raise RuntimeError("No complete local audio")
+        if not auth_mode and last_code == "stream_bot_check":
+            record_soft_breaker_result(
+                video_id=video_id,
+                success=False,
+                error_code=last_code,
+                auth_mode=False,
+                is_half_open_probe=is_half_open_probe,
+            )
+            if is_half_open_probe:
+                half_open_resolved = True
+
+        if not recorded_cd and last_code in ("stream_bot_check", "stream_rate_limited"):
+            retry_s = record_youtube_bot_check(last_code, video_id=video_id)
+            raise YouTubeBotCheckError(last_code, retry_s, str(last_exc or last_code)) from None
+        if last_exc is not None:
+            raise last_exc
+        raise RuntimeError("No complete local audio")
+    finally:
+        if is_half_open_probe and not half_open_resolved:
+            release_soft_breaker_half_open_probe()
 
 
 def _youtube_music_tags(info: dict) -> dict:

@@ -288,3 +288,220 @@ def test_ta6_telemetry_204_on_cache_miss_and_has_drm_early_exit(tmp_path: Path, 
         )
     assert str(exc_info.value) == "stream_premium_or_drm"
     assert extract_calls == 1
+
+
+def test_remote_components_fallback_when_ejs_missing(monkeypatch: pytest.MonkeyPatch):
+    """When local yt-dlp-ejs is missing, variants include remote_components=['ejs:github'] unless overridden."""
+    monkeypatch.delenv("IMAGEX_YTDLP_REMOTE_COMPONENTS", raising=False)
+    monkeypatch.setattr(guard.shutil, "which", lambda name: "/usr/bin/node" if name == "node" else None)
+    monkeypatch.setattr(guard, "_probe_binary_version", lambda p: ("24.20.0", (24, 20, 0)))
+    monkeypatch.setattr(guard, "_check_ytdlp_ejs_available", lambda: False)
+    guard.check_js_runtime_health(force=True, log_result=False)
+
+    assert guard.detect_ytdlp_remote_components() == ["ejs:github"]
+    variants_auto = guard.build_youtube_client_variants({"format": "bestaudio"})
+    assert all(v.get("remote_components") == ["ejs:github"] for v in variants_auto)
+
+    # Also populated when caller passes js_runtimes explicitly (e.g. stream_proxy.py).
+    variants_explicit = guard.build_youtube_client_variants({"format": "bestaudio"}, js_runtimes={"node": {}})
+    assert all(v.get("remote_components") == ["ejs:github"] for v in variants_explicit)
+
+    # Explicit env override disables remote component download.
+    monkeypatch.setenv("IMAGEX_YTDLP_REMOTE_COMPONENTS", "off")
+    assert guard.detect_ytdlp_remote_components() is None
+    variants_off = guard.build_youtube_client_variants({"format": "bestaudio"}, js_runtimes={"node": {}})
+    assert all("remote_components" not in v for v in variants_off)
+
+    # When local yt-dlp-ejs is installed, remote_components is omitted.
+    monkeypatch.delenv("IMAGEX_YTDLP_REMOTE_COMPONENTS", raising=False)
+    monkeypatch.setattr(guard, "_check_ytdlp_ejs_available", lambda: True)
+    guard.check_js_runtime_health(force=True, log_result=False)
+    assert guard.detect_ytdlp_remote_components() is None
+    variants_local = guard.build_youtube_client_variants({"format": "bestaudio"})
+    assert all("remote_components" not in v for v in variants_local)
+
+
+def test_reset_session_adaptive_state_clears_per_video_cooldown_but_preserves_429():
+    """Connecting/disconnecting session clears per-video bot cooldowns without wiping global 429 cooldown or epoch."""
+    guard.record_youtube_bot_check("stream_bot_check", video_id="botVid00001")
+    assert guard.check_youtube_bot_cooldown(video_id="botVid00001")[0] > 0
+
+    guard.record_youtube_bot_check("stream_rate_limited", video_id="rateVid0001")
+    epoch_before = guard.get_cooldown_epoch()
+    assert epoch_before > 0
+    assert guard.check_youtube_bot_cooldown(video_id="otherVid001")[1] == "stream_rate_limited"
+
+    guard.reset_youtube_session_adaptive_state()
+
+    # Global 429 and epoch MUST remain intact (INV-003).
+    assert guard.get_cooldown_epoch() == epoch_before
+    rem_global, code_global = guard.check_youtube_bot_cooldown(video_id="otherVid001")
+    assert rem_global > 0 and code_global == "stream_rate_limited"
+
+    # Per-video bot cooldown MUST be cleared once global 429 expires/clears.
+    guard._GLOBAL_429_COOLDOWN_UNTIL = 0.0
+    assert guard.check_youtube_bot_cooldown(video_id="botVid00001") == (0.0, "")
+
+
+def test_stream_proxy_auth_fallback_on_unavailable_and_preserves_bot_check(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Auth mode falls back once to anon on stream_audio_unavailable without stale_session strike,
+    and preserves stream_bot_check when anon only returns generic error_code."""
+    import yt_dlp
+    from src.server.music_sources import youtube_session as yts
+
+    cookie_file = tmp_path / "youtube_cookies.1.txt"
+    cookie_file.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
+    stale_calls: list[tuple[str, str, int]] = []
+    monkeypatch.setattr(yts, "record_auth_session_failure", lambda vid, code, ep: stale_calls.append((vid, code, ep)) or False)
+
+    seen_has_cookie: list[bool] = []
+
+    class _FallbackSuccessYDL:
+        def __init__(self, opts):
+            self.has_cookie = "cookiefile" in opts
+            seen_has_cookie.append(self.has_cookie)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def extract_info(self, url, download=False):
+            if self.has_cookie:
+                raise RuntimeError("Requested format is not available")
+            return {
+                "id": "fbTrack0001",
+                "duration": 180,
+                "formats": [{"url": urlunsplit(("https", _FAKE_CDN_HOST, "/videoplayback", "", "")), "acodec": "mp4a.40.2", "ext": "m4a"}],
+            }
+
+    monkeypatch.setattr(yt_dlp, "YoutubeDL", _FallbackSuccessYDL)
+    info, best = stream_proxy._extract_youtube_info_in_memory(
+        "fbTrack0001",
+        format_selector=lambda fmts: fmts[0] if fmts else None,
+        error_code="stream_audio_unavailable",
+        cookiefile_override=str(cookie_file),
+        session_epoch=1,
+    )
+    assert info["id"] == "fbTrack0001" and best["ext"] == "m4a"
+    assert True in seen_has_cookie and False in seen_has_cookie
+    assert stale_calls == []
+
+    # Second scenario: auth hits stream_bot_check, anon hits generic "Requested format is not available".
+    stale_calls.clear()
+    guard.reset_youtube_guard_state()
+
+    class _BotCheckThenGenericYDL:
+        def __init__(self, opts):
+            self.has_cookie = "cookiefile" in opts
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def extract_info(self, url, download=False):
+            if self.has_cookie:
+                raise RuntimeError("Sign in to confirm you're not a bot")
+            raise RuntimeError("Requested format is not available")
+
+    monkeypatch.setattr(yt_dlp, "YoutubeDL", _BotCheckThenGenericYDL)
+    with pytest.raises(stream_proxy.StreamUnavailableError) as exc_info:
+        stream_proxy._extract_youtube_info_in_memory(
+            "bcTrack0002",
+            format_selector=lambda fmts: None,
+            error_code="stream_audio_unavailable",
+            cookiefile_override=str(cookie_file),
+            session_epoch=1,
+        )
+    assert str(exc_info.value) == "stream_bot_check"
+    assert stale_calls == [("bcTrack0002", "stream_bot_check", 1)]
+
+
+def test_resilient_downloader_auth_fallback_and_half_open_release(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """download_public_youtube_audio falls back auth->anon on youtube_audio_unavailable without stale strike,
+    and releases half-open probe lock on cancellation/early exit."""
+    import yt_dlp
+    from src.server import resilient_downloader as rd
+    from src.server.music_sources import youtube_session as yts
+
+    cookie_file = tmp_path / "youtube_cookies.2.txt"
+    cookie_file.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
+    stale_calls: list[tuple[str, str, int]] = []
+    monkeypatch.setattr(yts, "get_youtube_session_snapshot", lambda safe_mode_blocked=False: (2, str(cookie_file)))
+    monkeypatch.setattr(yts, "record_auth_session_failure", lambda vid, code, ep: stale_calls.append((vid, code, ep)) or False)
+
+    staging = tmp_path / "staging"
+    staging.mkdir()
+
+    class _DlFallbackYDL:
+        def __init__(self, opts):
+            self.has_cookie = "cookiefile" in opts
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def prepare_filename(self, info):
+            return str(staging / "source.m4a")
+
+        def extract_info(self, url, download=True):
+            if self.has_cookie:
+                raise RuntimeError("Requested format is not available")
+            (staging / "source.m4a").write_bytes(b"fake-m4a-data")
+            return {"id": "dlTrack0001", "title": "Test Track"}
+
+    monkeypatch.setattr(yt_dlp, "YoutubeDL", _DlFallbackYDL)
+    path, _tags, title = rd.download_public_youtube_audio("dlTrack0001", staging, cancelled=lambda: False)
+    assert path == staging / "source.m4a"
+    assert title == "Test Track"
+    assert stale_calls == []
+
+    # Half-open probe lock must be released if extraction exits via early error/cancel.
+    now = [5000.0]
+    monkeypatch.setattr(guard.time, "monotonic", lambda: now[0])
+    guard.reset_youtube_guard_state()
+    for vid in ("hOpen000001", "hOpen000002", "hOpen000003", "hOpen000004"):
+        guard.record_soft_breaker_result(video_id=vid, success=False, error_code="stream_bot_check")
+    assert guard.get_soft_breaker_snapshot()["state"] == "open"
+    now[0] += 91.0  # Ready to enter half_open
+
+    monkeypatch.setattr(yts, "get_youtube_session_snapshot", lambda safe_mode_blocked=False: (2, None))
+
+    class _DlCancelYDL:
+        def __init__(self, opts):
+            self.opts = opts
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def extract_info(self, url, download=True):
+            raise RuntimeError("HTTP Error 429: Too Many Requests")
+
+    monkeypatch.setattr(yt_dlp, "YoutubeDL", _DlCancelYDL)
+    with pytest.raises(guard.YouTubeBotCheckError) as exc_info:
+        rd.download_public_youtube_audio("dlTrack0002", staging, cancelled=lambda: False)
+    assert exc_info.value.code == "stream_rate_limited"
+    assert guard.get_soft_breaker_snapshot()["half_open_in_flight"] is False
+
+
+def test_auth_clients_prioritize_web_music_with_cookiefile(tmp_path: Path):
+    """auth_only variants prioritize web_music ahead of default and keep cookiefile on both."""
+    cookie_file = tmp_path / "youtube_cookies.3.txt"
+    cookie_file.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
+
+    variants = guard.build_youtube_client_variants(
+        {"format": "bestaudio"},
+        cookiefile_override=str(cookie_file),
+        auth_only=True,
+    )
+    assert [guard.variant_client_name(v) for v in variants] == ["web_music", "default"]
+    assert all(v.get("cookiefile") == str(cookie_file.resolve()) for v in variants)
+    assert guard.get_sticky_client(auth_mode=True) == "web_music"

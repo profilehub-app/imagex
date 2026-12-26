@@ -489,6 +489,7 @@ def _extract_youtube_info_in_memory(
         variant_client_name,
     )
     from .youtube_session import (
+        STALE_TRIGGER_ERROR_CODES,
         record_auth_session_failure,
         record_auth_session_success,
     )
@@ -590,12 +591,13 @@ def _extract_youtube_info_in_memory(
         if resolved_pair is not None:
             return resolved_pair
 
-        if auth_mode and final_err == "stream_bot_check":
-            if session_epoch is not None:
+        if auth_mode and final_err not in EARLY_EXIT_STREAM_ERRORS and final_err != "stream_identity_mismatch":
+            if session_epoch is not None and final_err in STALE_TRIGGER_ERROR_CODES:
                 record_auth_session_failure(video_id, final_err, session_epoch)
+            auth_err = final_err
             anon_fast, anon_half = acquire_soft_breaker_probe(auth_mode=False)
             is_half_open_probe = anon_half
-            resolved_pair, final_err, recorded_cooldown = _attempt(
+            resolved_pair, anon_err, recorded_cooldown = _attempt(
                 None,
                 is_auth=False,
                 fast_probe=anon_fast,
@@ -603,6 +605,7 @@ def _extract_youtube_info_in_memory(
             )
             if resolved_pair is not None:
                 return resolved_pair
+            final_err = anon_err if (anon_err and anon_err != error_code) else auth_err
             auth_mode = False
 
         if not auth_mode and final_err == "stream_bot_check":

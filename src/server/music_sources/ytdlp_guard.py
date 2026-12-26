@@ -65,7 +65,7 @@ EARLY_EXIT_STREAM_ERRORS = frozenset({
 
 YOUTUBE_CLIENT_VARIANTS: tuple[str, ...] = ("android_vr", "tv_simply", "ios")
 COOKIELESS_YOUTUBE_CLIENTS = frozenset({"android_vr", "tv_simply", "ios"})
-_AUTH_CLIENTS: tuple[str, ...] = ("default",)
+_AUTH_CLIENTS: tuple[str, ...] = ("web_music", "default")
 _ANON_CLIENT_POOL: tuple[str, ...] = ("android_vr", "tv_simply", "ios", "default")
 
 _PER_VIDEO_COOLDOWN_TTL_S: float = 45.0
@@ -305,6 +305,29 @@ def detect_ytdlp_js_runtimes() -> dict[str, dict] | None:
     return None
 
 
+def detect_ytdlp_remote_components() -> list[str] | None:
+    """Return yt-dlp ``remote_components`` fallback when local ``yt-dlp-ejs`` is absent.
+
+    - Respects ``IMAGEX_YTDLP_REMOTE_COMPONENTS``: ``0``/``false``/``off``/``none`` disables it;
+      comma-separated values override the default list.
+    - When unset and ``ejs_ok`` is False, enables ``["ejs:github"]`` so ``yt-dlp`` can solve
+      YouTube JS ``n``/signature challenges using the detected JS runtime (Deno/Node).
+    - When local ``yt-dlp-ejs`` is installed (``ejs_ok=True``), returns ``None``.
+    """
+    raw = os.environ.get("IMAGEX_YTDLP_REMOTE_COMPONENTS")
+    if raw is not None:
+        cleaned = raw.strip()
+        if cleaned.lower() in {"0", "false", "off", "none"}:
+            return None
+        if cleaned:
+            parts = [item.strip() for item in cleaned.split(",") if item.strip()]
+            return parts or None
+    health = get_js_runtime_health()
+    if not health.get("ejs_ok"):
+        return ["ejs:github"]
+    return None
+
+
 def _default_data_music_dir() -> Path:
     try:
         from src.core.runtime_paths import get_app_base_dir
@@ -407,7 +430,7 @@ _VIDEO_BOT_COOLDOWNS: OrderedDict[str, tuple[float, str]] = OrderedDict()
 
 # Sticky winning clients (Etapa 3 Trilha A.2).
 _STICKY_CLIENT_ANON: str = "android_vr"
-_STICKY_CLIENT_AUTH: str = "default"
+_STICKY_CLIENT_AUTH: str = "web_music"
 
 # Soft circuit-breaker (anonymous mode only, Etapa 3 Trilha A.1).
 # Isolated completely from _GLOBAL_429_COOLDOWN_UNTIL and _COOLDOWN_EPOCH.
@@ -440,12 +463,16 @@ def record_youtube_client_win(client_name: str, *, auth_mode: bool = False) -> N
 
 
 def reset_youtube_session_adaptive_state() -> None:
-    """Reset sticky clients and anonymous soft circuit-breaker (on connect/disconnect/stale)."""
+    """Reset sticky clients, per-video bot cooldowns, and anonymous soft circuit-breaker.
+
+    Intentionally preserves global HTTP 429 cooldown and ``_COOLDOWN_EPOCH`` (INV-003).
+    """
     global _STICKY_CLIENT_ANON, _STICKY_CLIENT_AUTH
     global _SOFT_BREAKER_STATE, _SOFT_BREAKER_OPEN_UNTIL, _SOFT_BREAKER_HALF_OPEN_IN_FLIGHT
     with _STATE_LOCK:
+        _VIDEO_BOT_COOLDOWNS.clear()
         _STICKY_CLIENT_ANON = "android_vr"
-        _STICKY_CLIENT_AUTH = "default"
+        _STICKY_CLIENT_AUTH = "web_music"
         _SOFT_BREAKER_STATE = "closed"
         _SOFT_BREAKER_OPEN_UNTIL = 0.0
         _SOFT_BREAKER_HALF_OPEN_IN_FLIGHT = False
@@ -649,6 +676,10 @@ def build_youtube_client_variants(
         js_runtimes = detect_ytdlp_js_runtimes()
     if js_runtimes:
         common["js_runtimes"] = js_runtimes
+    if "remote_components" not in common:
+        remote_components = detect_ytdlp_remote_components()
+        if remote_components:
+            common["remote_components"] = remote_components
 
     cookiefile = get_ytdlp_cookiefile(
         anchor_dir=anchor_dir,
@@ -710,7 +741,7 @@ def reset_youtube_guard_state() -> None:
         _VIDEO_BOT_COOLDOWNS.clear()
         _LAST_OFFLINE_EXTRACT_AT = 0.0
         _STICKY_CLIENT_ANON = "android_vr"
-        _STICKY_CLIENT_AUTH = "default"
+        _STICKY_CLIENT_AUTH = "web_music"
         _SOFT_BREAKER_STATE = "closed"
         _SOFT_BREAKER_OPEN_UNTIL = 0.0
         _SOFT_BREAKER_HALF_OPEN_IN_FLIGHT = False
