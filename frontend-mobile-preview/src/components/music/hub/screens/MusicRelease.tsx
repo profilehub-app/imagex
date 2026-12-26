@@ -128,6 +128,13 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
   const [remoteSnapshot, setRemoteDetail] = useState<{ key: string; value: AlbumDetail } | null>(null);
   const [loading, setLoading] = useState(true);
   const readerRef = React.useRef<MusicCollectionReader<AlbumDetail> | null>(null);
+  const bypassCacheNextRef = React.useRef(false);
+  const pendingDownloadRef = React.useRef<MusicCollectionReader<AlbumDetail> | null>(null);
+  const mountedRef = React.useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
   const [albumPagesLoading, setAlbumPagesLoading] = useState(false);
   const [albumPagesError, setAlbumPagesError] = useState(false);
   const [albumReload, setAlbumReload] = useState(0);
@@ -171,6 +178,7 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
 
   useEffect(() => {
     if ((scope === 'device' && !catalogId) || offlineOnly || (localRelease && !provider && !catalogId)) {
+      bypassCacheNextRef.current = false;
       setRemoteDetail(null);
       setLoading(false);
       return;
@@ -179,11 +187,13 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
     setLoading(true);
     setAlbumPagesError(false);
     setAlbumPagesLoading(false);
+    const forceRefresh = bypassCacheNextRef.current;
+    bypassCacheNextRef.current = false;
     void (async () => {
       try {
         const reader = await MusicCollectionReader.open('album', {
           provider: catalogId ? 'youtube_music' : provider, id: catalogId || albumId, locale: language, market,
-          refresh: albumReload > 0, display: true,
+          refresh: forceRefresh, display: true,
         }, ctrl.signal);
         if (ctrl.signal.aborted) return;
         setAlbumPagesLoading(true);
@@ -455,6 +465,35 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
   };
   const download = () => {
     setRemoveFeedback(null);
+    const activeReader = readerRef.current;
+    if (activeReader) {
+      if (pendingDownloadRef.current === activeReader) return;
+      let release: (() => void) | null = null;
+      try {
+        release = activeReader.retain();
+      } catch {
+        return;
+      }
+      pendingDownloadRef.current = activeReader;
+      void activeReader.awaitSettled()
+        .then(settled => {
+          if (mountedRef.current && downloadBtnRef.current) {
+            launchFlyToBell(downloadBtnRef.current, 'music_collection');
+          }
+          return startAlbumDownload(settled.detail, quality);
+        })
+        .catch(err => {
+          const aborted = err instanceof Error && err.name === 'AbortError';
+          if (!aborted && mountedRef.current && readerRef.current === activeReader) {
+            setAlbumPagesError(true);
+          }
+        })
+        .finally(() => {
+          if (pendingDownloadRef.current === activeReader) pendingDownloadRef.current = null;
+          release?.();
+        });
+      return;
+    }
     launchFlyToBell(downloadBtnRef.current, 'music_collection');
     void startAlbumDownload(detail, quality);
   };
@@ -510,26 +549,41 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
           releaseId: targetReleaseId,
         });
       } else {
+        const activeReader = readerRef.current;
+        let settledDetail = detail;
+        if (activeReader) {
+          const release = activeReader.retain();
+          try {
+            settledDetail = (await activeReader.awaitSettled()).detail;
+          } finally {
+            release();
+          }
+        }
         let coverKey: string | null = null;
-        if (!offlineOnly) coverKey = await saveAlbumMetadata(detail);
+        if (!offlineOnly) coverKey = await saveAlbumMetadata(settledDetail);
         await toggleSaveAlbum({
           album_key: albumKey,
-          ref: detail.album.ref.provider === 'device' ? null : detail.album.ref,
+          ref: settledDetail.album.ref.provider === 'device' ? null : settledDetail.album.ref,
           release_id: localRelease?.release_id ?? downloadId,
-          title: detail.album.title,
-          artist_display: detail.album.artists.map(a => a.name).join(', '),
-          year: detail.album.year,
-          art: detail.album.art,
+          title: settledDetail.album.title,
+          artist_display: settledDetail.album.artists.map(a => a.name).join(', '),
+          year: settledDetail.album.year,
+          art: settledDetail.album.art,
           cover_blob_key: coverKey ?? null,
           saved_at: Date.now(),
         });
       }
-    } catch {
-      setOptimisticSaved(null);
-      setSaveError(true);
+    } catch (err) {
+      const aborted = err instanceof Error && err.name === 'AbortError';
+      if (mountedRef.current) {
+        setOptimisticSaved(null);
+        if (!aborted) setSaveError(true);
+      }
     } finally {
-      setSavingMetadata(false);
-      setOptimisticSaved(null);
+      if (mountedRef.current) {
+        setSavingMetadata(false);
+        setOptimisticSaved(null);
+      }
     }
   };
 
@@ -980,7 +1034,7 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
       {albumPagesError && (
         <div role="alert" className="flex flex-col items-center gap-2 text-xs text-[var(--tl-text-secondary)]">
           <span>{dt.loadMoreFailed}</span>
-          <button type="button" onClick={() => setAlbumReload(value => value + 1)}
+          <button type="button" onClick={() => { bypassCacheNextRef.current = true; setAlbumReload(value => value + 1); }}
             className="music-tier1 min-h-[44px] px-4 rounded-full inline-flex items-center justify-center border border-[var(--tl-border-strong)]">
             {t.retry}
           </button>

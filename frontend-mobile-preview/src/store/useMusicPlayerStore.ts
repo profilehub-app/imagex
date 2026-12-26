@@ -58,10 +58,11 @@ export function resolveEligibleYouTubeFallbackVideoId(
   if (!entry || entry.kind !== 'song') return null;
   if (ctx.isOffline || ctx.playbackSource === 'offline_blob') return null;
   if (ctx.connectMode === 'remote_controlling' || ctx.safeModeLocked) return null;
-  const candidate =
-    entry.video_id?.trim() ||
-    (entry.ref?.provider === 'youtube_music' ? entry.ref.id?.trim() : '') ||
-    '';
+  const candidate = entry.catalogOccurrence
+    ? (entry.catalogOccurrence.audio?.provider === 'youtube_music' ? entry.catalogOccurrence.audio.id?.trim() : '') || ''
+    : (entry.video_id?.trim() ||
+      (entry.ref?.provider === 'youtube_music' ? entry.ref.id?.trim() : '') ||
+      '');
   return YT_VIDEO_ID_RE.test(candidate) ? candidate : null;
 }
 
@@ -945,6 +946,7 @@ export const useMusicPlayerStore = create<MusicPlayerStore>((set, get) => ({
   },
 
   resetForSafeMode: () => {
+    persistenceEpoch++;
     const prevGen = get().generation;
     set({
       ...INITIAL_STATE,

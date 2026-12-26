@@ -47,12 +47,23 @@ function isBrowserNetworkOffline(): boolean {
   return typeof navigator !== 'undefined' && navigator.onLine === false;
 }
 
-function isMusicApiUrl(url: string): boolean {
+export function isMusicApiUrl(url: string): boolean {
   if (!url) return false;
   if (url.startsWith('/api/music/')) return true;
   try {
     const parsed = new URL(url, typeof window !== 'undefined' ? window.location.origin : 'http://localhost');
     return parsed.pathname.startsWith('/api/music/');
+  } catch {
+    return false;
+  }
+}
+
+function isCatalogMediaUrl(url: string): boolean {
+  if (!url) return false;
+  if (url.startsWith('/api/music/media/catalog/')) return true;
+  try {
+    const parsed = new URL(url, typeof window !== 'undefined' ? window.location.origin : 'http://localhost');
+    return parsed.pathname.startsWith('/api/music/media/catalog/');
   } catch {
     return false;
   }
@@ -86,6 +97,19 @@ export async function probeStreamStatus(
     });
     if (!res.ok) {
       const serverErr = (res.headers.get('X-ImageX-Stream-Error') || '').trim();
+      if (
+        res.status === 410 &&
+        isCatalogMediaUrl(url) &&
+        (serverErr === '' ||
+          serverErr === 'catalog_cursor_expired' ||
+          serverErr === 'catalog_binding_expired')
+      ) {
+        return {
+          httpStatus: res.status,
+          streamError: serverErr || null,
+          errorCode: 'stream_url_expired',
+        };
+      }
       if (KNOWN_STREAM_SERVER_ERRORS.has(serverErr)) {
         return {
           httpStatus: res.status,

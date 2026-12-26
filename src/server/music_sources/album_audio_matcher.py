@@ -751,6 +751,7 @@ def select_best_playlist_audio_candidate(
 
 __all__ = [
     "AlbumTrackCandidate",
+    "AudioDecision",
     "CandidateScoreResult",
     "ExpectedAlbumTrack",
     "MIN_ACCEPT_SCORE",
@@ -758,10 +759,13 @@ __all__ = [
     "MIN_PLAYLIST_ACCEPT_SCORE",
     "MIN_TITLE_SIMILARITY",
     "clean_expected_music_video_title",
+    "decide_catalog_audio",
     "duration_tolerance_ms",
+    "matches_catalog_title",
     "normalize_artist",
     "normalize_text",
     "normalize_title_base",
+    "official_track_title",
     "score_album_track_candidate",
     "score_playlist_audio_candidate",
     "select_best_album_track_candidate",

@@ -835,3 +835,96 @@ def test_playlist_merge_preserves_old_removals_after_more_than_500_changes():
     assert len(merged["removed_entry_ids"]) == 650
     assert removed[0] in merged["removed_entry_ids"]
     assert merged["entries"] == []
+
+
+def test_playlist_merge_unions_removed_source_keys_and_source_map():
+    from src.server.music_library import MusicLibrary
+
+    server = {
+        "entries": [],
+        "removedSourceKeys": ["src:a", "src:b"],
+        "sourceMap": {"src:1": {"entry_id": "e_srv_1", "position": 1}},
+    }
+    client = {
+        "entries": [],
+        "removedSourceKeys": ["src:b", "src:c", 123, {"bad": True}],
+        "sourceMap": {
+            "src:1": {"entry_id": "e_cli_1", "position": 1},
+            "src:2": {"entry_id": "e_cli_2", "position": 2},
+            "src:dup": {"entry_id": "e_srv_1", "position": 3},
+            "src:bad": "not-a-dict",
+        },
+    }
+    merged, _ = MusicLibrary._merge_playlist_payloads(server, client)
+    assert merged["removedSourceKeys"] == ["src:a", "src:b", "src:c"]
+    assert merged["sourceMap"] == {
+        "src:1": {"entry_id": "e_srv_1", "position": 1},
+        "src:2": {"entry_id": "e_cli_2", "position": 2},
+    }
+
+
+def test_completion_rebase_returned_over_http_with_latest_entity(tmp_path, monkeypatch):
+    monkeypatch.delenv("IMAGEX_MUSIC_LAN_TOKEN", raising=False)
+    app = FastAPI()
+    app.include_router(create_music_router(tmp_path, None, lambda: False, desktop_host=True))
+    client = TestClient(app, base_url="http://localhost", client=("127.0.0.1", 50000))
+    pid = "catalog-playlist:youtube_music:rebase_test"
+    url = "/api/music/library/sync"
+
+    def make_payload(order):
+        return {
+            "playlist_id": pid,
+            "entries": [
+                {"entry_id": k, "recording_id": k, "playlist_position": i + 1, "release_id": "ed", "added_at": 42}
+                for i, k in enumerate(order)
+            ],
+            "removed_entry_ids": [],
+        }
+
+    r1 = client.post(
+        url,
+        headers=LOCAL_HEADERS,
+        json={"device_id": "desktop_001", "base_revision": 0, "mutations": [
+            {"entity_type": "playlist", "entity_id": pid, "payload": make_payload("ac")},
+        ]},
+    )
+    assert r1.status_code == 200
+    base_rev = r1.json()["revision"]
+
+    r2 = client.post(
+        url,
+        headers=LOCAL_HEADERS,
+        json={"device_id": "mobile_0001", "base_revision": base_rev, "mutations": [
+            {"entity_type": "playlist", "entity_id": pid, "payload": make_payload("acd")},
+        ]},
+    )
+    assert r2.status_code == 200
+    server_rev = r2.json()["revision"]
+    assert server_rev > base_rev
+
+    # Request top-level base_revision is already at server_rev, while the completion mutation's
+    # own base_revision is stale (base_rev). Server must return completion_rebase AND include
+    # the latest server playlist in entities so the client can recompute.
+    token = "completion_rebase_1"
+    r3 = client.post(
+        url,
+        headers=LOCAL_HEADERS,
+        json={"device_id": "desktop_001", "base_revision": server_rev, "mutations": [
+            {
+                "entity_type": "playlist",
+                "entity_id": pid,
+                "payload": make_payload("abcd"),
+                "completion_id": token,
+                "base_revision": base_rev,
+            },
+        ]},
+    )
+    assert r3.status_code == 200
+    body = r3.json()
+    assert body["applied"] == 0
+    assert body["completion_acks"] == []
+    assert body["completion_rebase"] == {token: server_rev}
+    assert f"playlist:{pid}" in body["conflict_keys"]
+    pl_entities = [e for e in body["entities"] if e["entity_id"] == pid]
+    assert len(pl_entities) == 1
+    assert [e["entry_id"] for e in pl_entities[0]["payload"]["entries"]] == list("acd")

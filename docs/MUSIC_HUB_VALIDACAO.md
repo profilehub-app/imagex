@@ -2,6 +2,18 @@
 
 Base local `81572a2`, alterações no checkout, Windows, rodada inicial com o servidor do projeto na porta 8100, dados de teste separados da biblioteca pessoal. A revisão do Git identifica a base. A página servida pela rede local apontou para `index-px45C_Z7.js` e o recurso retornou HTTP 200.
 
+## Atualização de 26 de dezembro de 2026 (HEAD `dac5185`)
+
+Auditoria e correção cirúrgica de pontas soltas e regressões introduzidas após `d52ba98`, preservando todas as melhorias posteriores (`INV-001`–`INV-006`):
+
+- **`src/server/music_library_sync_router.py`:** movido `"completion_rebase": result.get("completion_rebase") or {},` da docstring do módulo (linha 3) para o `JSONResponse` de `POST /api/music/library/sync`.
+- **`src/server/music_library.py`:** em conflito de conclusão concorrente, `effective_since` agora recua até `max(0, server_rev - 1)` para devolver o payload atualizado da playlist em `entities` mesmo quando `batch_base_rev >= existing["revision"]`; `_merge_playlist_payloads` agora faz união ordenada de `removedSourceKeys` e mescla `sourceMap` preservando chaves do servidor e adições do cliente.
+- **`frontend-mobile-preview/src/services/musicStreamProbe.ts` & `MusicAudioEngine.tsx`:** HTTP `410` em `/api/music/media/catalog/{binding_id}` (sem header não-retentável) passa a mapear para `stream_url_expired` (retentável), permitindo renovação do `binding_id`; `handleDeckError` passou a usar `isMusicApiUrl(probedSrc)` para cobrir URLs absolutas no Android/host embutido.
+- **`frontend-mobile-preview/src/store/useMusicPlayerStore.ts`:** `resolveEligibleYouTubeFallbackVideoId` ignora `entry.video_id` (possível OMV) quando `entry.catalogOccurrence` existe, usando exclusivamente `catalogOccurrence.audio.id` verificado; `resetForSafeMode` incrementa `persistenceEpoch` para invalidar saves agendados.
+- **`frontend-mobile-preview/src/components/music/hub/screens/MusicRelease.tsx`:** `refresh` deixou de ficar preso após reload manual (`bypassCacheNextRef` one-shot); `download` e `saveMetadata` agora aguardam `readerRef.current.awaitSettled()` quando há leitor ativo.
+- **Higiene & testes:** exportados os símbolos faltantes em `__all__` (`music_catalog_models.py`, `album_audio_matcher.py`), adicionado `CollectionSessions.close()`, corrigido stub `./useContentSafetyStore` em `scripts/test_music_lune_review_and_ux_unit.cjs`, e adicionados testes para `completion_rebase`/merge de `removedSourceKeys`/`sourceMap`, renovação de binding `410` e fallback YouTube IFrame em `catalogOccurrence`.
+- **Resultados verificados:** `git diff --check` (`0`), `verify_ai_guardrails.py --docs-only` (`PASS`, 579 refs), `pytest` (16 suítes music + i18n: `222 passed`), `tsc --noEmit` (`0`), `scripts/test_music_*.cjs` (`40/40 passed`, 0 falhas; contrato `check_music_manifest_contract.cjs` validado via `tests/test_music_catalog_router.py`), `vite build` (`0`).
+
 ## Atualização de 13 de dezembro de 2026
 
 T6 e T9, base 81572a2. Em `test_music_offline_replace_unit.cjs`, a troca de edição na fila com prova antiga no arquivo retornou true antes da correção. A validação compartilhada de `musicPlaybackIdentity.ts` e `MusicAudioEngine.tsx` agora recusa a divergência de provedor, edição, versão ou referência na fila. A suíte de iOS também usa o comparador compartilhado. P1, P2, N, TS, V e G retornaram 0. Verificados individualmente os 16 arquivos fora do índice quanto a marcadores de conflito e espaços finais, com análise de sintaxe dos arquivos Python e CJS. A linha 27 do roteiro original tem espaços, preservados por ser material de entrada.

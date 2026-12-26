@@ -252,6 +252,15 @@ class CollectionSessions:
         while self.bindings and next(iter(self.bindings.values()))[0] <= now:
             self.bindings.popitem(last=False)
 
+    def close(self) -> None:
+        for session in list(self.sessions.values()):
+            try:
+                session.spool.close()
+            except Exception:
+                pass
+        self.sessions.clear()
+        self.bindings.clear()
+
     def lookup(self, key, sid):
         self.prune()
         session = self.sessions.get(sid)

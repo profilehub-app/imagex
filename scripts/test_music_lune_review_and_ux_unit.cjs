@@ -745,6 +745,7 @@ test('progressive player queue preserves removals and waits for more context bef
     } },
     '../services/musicOfflineDb': { clearLastPlayerSession: async () => {}, getLastPlayerSession: async () => null, saveLastPlayerSession: async () => {} },
     './useMusicPreferencesStore': { useMusicPreferencesStore: { getState: () => ({ openContextOnPlay: false, autoplayEnabled: true, isPrivateSessionActive: () => false }) } },
+    './useContentSafetyStore': { useContentSafetyStore: { getState: () => ({}) }, selectIsMusicLockedForAudio: () => false },
     '../services/musicPlaybackIdentity': { patchQueueEntryForOfflineReplacement: entry => entry },
     '../services/musicPlaybackResilience': { MAX_RECONNECT_ATTEMPTS: 4 },
   });
@@ -849,6 +850,7 @@ test('playlist reader extends the live player queue after screen closes and stop
     } },
     '../services/musicOfflineDb': { clearLastPlayerSession: async () => {}, getLastPlayerSession: async () => null, saveLastPlayerSession: async () => {} },
     './useMusicPreferencesStore': { useMusicPreferencesStore: { getState: () => ({ openContextOnPlay: false, autoplayEnabled: false, isPrivateSessionActive: () => false }) } },
+    './useContentSafetyStore': { useContentSafetyStore: { getState: () => ({}) }, selectIsMusicLockedForAudio: () => false },
     '../services/musicPlaybackIdentity': { patchQueueEntryForOfflineReplacement: entry => entry },
     '../services/musicPlaybackResilience': { MAX_RECONNECT_ATTEMPTS: 4 },
   });

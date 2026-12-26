@@ -42,6 +42,7 @@ import {
 
 import {
   NON_RETRYABLE_STREAM_ERRORS,
+  isMusicApiUrl,
   isStrictBotCheckProbe,
   probeStreamStatus,
 } from '../../../services/musicStreamProbe';
@@ -2747,7 +2748,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
         return;
       }
       const probedSrc = el.getAttribute('src') || '';
-      if (probedSrc.startsWith('/api/music/')) {
+      if (isMusicApiUrl(probedSrc)) {
         const probe = await probeStreamStatus(probedSrc);
         if (useMusicPlayerStore.getState().generation !== snapGen) return;
         if (isStrictBotCheckProbe(probe)) {

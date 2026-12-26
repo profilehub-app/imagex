@@ -1,6 +1,5 @@
 """FastAPI sub-router for IMAGEX Music Shared LAN Library Sync (Frente B).
 
-                "completion_rebase": result.get("completion_rebase") or {},
 Mounted inside `create_music_router()` under `/api/music/library/*`.
 - Uses instance-scoped SQLite storage (`library_sync_entities` + `library_sync_conflicts`
   + server-monotonic `revision`) protected by `sync_guard(request)` so loopback PC and
@@ -175,6 +174,7 @@ def create_music_library_sync_router(
                 "revision": result["revision"],
                 "applied": result["applied"],
                 "completion_acks": result.get("completion_acks") or [],
+                "completion_rebase": result.get("completion_rebase") or {},
                 "merged_keys": result.get("merged_keys") or [],
                 "conflict_keys": result.get("conflict_keys") or [],
                 "conflicts": result.get("conflicts") or [],

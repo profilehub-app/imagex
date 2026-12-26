@@ -1437,6 +1437,51 @@ class MusicLibrary:
             merged["removed_entry_ids"] = removed_ordered
         else:
             merged.pop("removed_entry_ids", None)
+
+        removed_source_ordered: list[str] = []
+        removed_source_set: set[str] = set()
+        for raw_list in (
+            server_payload.get("removedSourceKeys") or [],
+            client_payload.get("removedSourceKeys") or [],
+        ):
+            if not isinstance(raw_list, list):
+                continue
+            for raw_key in raw_list:
+                if not isinstance(raw_key, str):
+                    continue
+                rkey = raw_key.strip()
+                if rkey and rkey not in removed_source_set:
+                    removed_source_set.add(rkey)
+                    removed_source_ordered.append(rkey)
+        if removed_source_ordered:
+            merged["removedSourceKeys"] = removed_source_ordered
+        else:
+            merged.pop("removedSourceKeys", None)
+
+        server_source_map = server_payload.get("sourceMap")
+        client_source_map = client_payload.get("sourceMap")
+        if isinstance(server_source_map, dict) or isinstance(client_source_map, dict):
+            merged_source_map: dict[str, Any] = {}
+            used_entry_ids: set[str] = set()
+            if isinstance(server_source_map, dict):
+                for sk, sv in server_source_map.items():
+                    if isinstance(sk, str) and sk and isinstance(sv, dict):
+                        merged_source_map[sk] = sv
+                        eid = sv.get("entry_id")
+                        if isinstance(eid, str) and eid:
+                            used_entry_ids.add(eid)
+            if isinstance(client_source_map, dict):
+                for ck, cv in client_source_map.items():
+                    if not (isinstance(ck, str) and ck and isinstance(cv, dict)) or ck in merged_source_map:
+                        continue
+                    eid = cv.get("entry_id")
+                    if isinstance(eid, str) and eid and eid in used_entry_ids:
+                        continue
+                    merged_source_map[ck] = cv
+                    if isinstance(eid, str) and eid:
+                        used_entry_ids.add(eid)
+            merged["sourceMap"] = merged_source_map
+
         merged["updated_at"] = max(
             float(server_payload.get("updated_at") or 0),
             float(client_payload.get("updated_at") or 0),
@@ -1511,6 +1556,7 @@ class MusicLibrary:
         conflict_keys: list[str] = []
         acknowledged: list[str] = []
         rebase: dict[str, int] = {}
+        rebase_since: int | None = None
 
         with self._transaction(write=True) as db:
             row = db.execute(
@@ -1566,7 +1612,10 @@ class MusicLibrary:
                     if is_concurrent and original != payload:
                         # Safe to retry once at this revision only because preservation was
                         # checked above. A subsequent edit must pass the same check again.
-                        rebase[completion] = int(existing["revision"])
+                        server_rev = int(existing["revision"])
+                        rebase[completion] = server_rev
+                        prev_rev = max(0, server_rev - 1)
+                        rebase_since = prev_rev if rebase_since is None else min(rebase_since, prev_rev)
                         conflict_keys.append(entity_key)
                         continue
 
@@ -1755,6 +1804,8 @@ class MusicLibrary:
             effective_since = batch_base_rev
             for c in conflicts:
                 effective_since = min(effective_since, int(c["base_revision"]))
+            if rebase_since is not None:
+                effective_since = min(effective_since, rebase_since)
             if effective_since == 0 or effective_since > current_rev:
                 delta_rows = db.execute(
                     """SELECT entity_type, entity_id, payload_json, deleted, revision, updated_by, updated_at

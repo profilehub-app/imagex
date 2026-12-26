@@ -611,3 +611,115 @@ test('7. Windows minimized resilience: no rAF in standby preload/crossfade, inte
     'onEnded must call cancelCrossfade() before promoteStandbyToActive(nextEntry) when crossfade is active',
   );
 });
+
+test('8. catalog media 410 maps to retryable stream_url_expired (including absolute URLs) while preserving generic 410 non-retryable', async () => {
+  const ts = require('../frontend-mobile-preview/node_modules/typescript');
+  const mod = {};
+  const code = ts.transpileModule(readSrc('services/musicStreamProbe.ts'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+  }).outputText;
+
+  let nextResponse = { ok: false, status: 410, headers: new Map() };
+  const fakeWindow = { setTimeout: () => 0, clearTimeout() {}, location: { origin: 'http://localhost:8100' } };
+  const fakeFetch = async () => ({
+    ok: nextResponse.ok,
+    status: nextResponse.status,
+    headers: { get: k => nextResponse.headers.get(k) ?? null },
+  });
+  new Function('exports', 'fetch', 'window', code)(mod, fakeFetch, fakeWindow);
+
+  // Catalog media binding 410 with catalog_cursor_expired -> retryable stream_url_expired
+  nextResponse = { ok: false, status: 410, headers: new Map([['X-ImageX-Stream-Error', 'catalog_cursor_expired']]) };
+  const r1 = await mod.probeStreamStatus('/api/music/media/catalog/bind_abc123');
+  assert.equal(r1.errorCode, 'stream_url_expired');
+  assert.equal(mod.NON_RETRYABLE_STREAM_ERRORS.has(r1.errorCode), false);
+
+  // Absolute URL (Android APK / embedded host) must also be probed as catalog media
+  assert.equal(mod.isMusicApiUrl('http://192.168.1.10:8100/api/music/media/catalog/bind_abc123'), true);
+  nextResponse = { ok: false, status: 410, headers: new Map() };
+  const r2 = await mod.probeStreamStatus('http://192.168.1.10:8100/api/music/media/catalog/bind_abc123');
+  assert.equal(r2.errorCode, 'stream_url_expired');
+
+  // Explicit non-retryable header on catalog media still blocks retry
+  nextResponse = { ok: false, status: 410, headers: new Map([['X-ImageX-Stream-Error', 'stream_track_unavailable']]) };
+  const r3 = await mod.probeStreamStatus('/api/music/media/catalog/bind_abc123');
+  assert.equal(r3.errorCode, 'stream_track_unavailable');
+  assert.equal(mod.NON_RETRYABLE_STREAM_ERRORS.has(r3.errorCode), true);
+
+  // Unknown future error header on catalog media 410 does NOT silently become retryable
+  nextResponse = { ok: false, status: 410, headers: new Map([['X-ImageX-Stream-Error', 'future_catalog_forbidden']]) };
+  const r3b = await mod.probeStreamStatus('/api/music/media/catalog/bind_abc123');
+  assert.equal(r3b.errorCode, 'stream_track_unavailable');
+  assert.equal(mod.NON_RETRYABLE_STREAM_ERRORS.has(r3b.errorCode), true);
+
+  // Non-catalog /api/music/stream/{id} 410 stays non-retryable
+  nextResponse = { ok: false, status: 410, headers: new Map() };
+  const r4 = await mod.probeStreamStatus('/api/music/stream/dQw4w9WgXcQ');
+  assert.equal(r4.errorCode, 'stream_track_unavailable');
+  assert.equal(mod.NON_RETRYABLE_STREAM_ERRORS.has(r4.errorCode), true);
+
+  // MusicAudioEngine handleDeckError uses isMusicApiUrl (not startsWith)
+  const engineSrc = readSrc('components/music/player/MusicAudioEngine.tsx');
+  assert.ok(engineSrc.includes('if (isMusicApiUrl(probedSrc))'));
+  assert.ok(!engineSrc.includes("if (probedSrc.startsWith('/api/music/'))"));
+});
+
+test('9. YouTube IFrame fallback ignores OMV video_id for verified catalogOccurrence entries', () => {
+  const ts = require('../frontend-mobile-preview/node_modules/typescript');
+  const mod = {};
+  const code = ts.transpileModule(readSrc('store/useMusicPlayerStore.ts'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+  }).outputText;
+  const stub = name => {
+    if (name === 'zustand') return { create: init => ({ getState: () => ({}), setState: () => {}, subscribe: () => () => {}, _init: init }) };
+    if (name === './useMusicPreferencesStore') return { useMusicPreferencesStore: { subscribe: () => () => {}, getState: () => ({}) } };
+    if (name === './useContentSafetyStore') return { useContentSafetyStore: { getState: () => ({}) }, selectIsMusicLockedForAudio: () => false };
+    if (name === '../services/musicOfflineDb') return {};
+    if (name === '../services/musicPlaybackIdentity') return {};
+    if (name === '../services/musicPlaybackResilience') return { MAX_RECONNECT_ATTEMPTS: 4 };
+    throw new Error('Unexpected stub: ' + name);
+  };
+  new Function('exports', 'require', code)(mod, stub);
+
+  const ctx = {
+    httpStatus: 503,
+    streamError: 'stream_bot_check',
+    isOffline: false,
+    connectMode: 'local',
+    safeModeLocked: false,
+    playbackSource: 'remote_stream',
+  };
+  const verifiedEntry = {
+    entry_id: 'e1',
+    kind: 'song',
+    video_id: 'OMVvideo123',
+    ref: { provider: 'youtube_music', kind: 'song', id: 'OMVvideo123' },
+    catalogOccurrence: {
+      entry_id: 'e1',
+      source_id: 'OMVvideo123',
+      kind: 'playlist',
+      collection_id: 'pl1',
+      locale: 'pt-BR',
+      market: 'BR',
+      position: 1,
+      audio: { provider: 'youtube_music', id: 'ATVaudio456', edition_id: null, version: null, duration_ms: 200000 },
+    },
+  };
+  assert.equal(mod.resolveEligibleYouTubeFallbackVideoId(verifiedEntry, ctx), 'ATVaudio456');
+
+  const nonYtVerified = {
+    ...verifiedEntry,
+    catalogOccurrence: { ...verifiedEntry.catalogOccurrence, audio: { ...verifiedEntry.catalogOccurrence.audio, provider: 'other' } },
+  };
+  assert.equal(mod.resolveEligibleYouTubeFallbackVideoId(nonYtVerified, ctx), null);
+
+  const nullAudioVerified = {
+    ...verifiedEntry,
+    catalogOccurrence: { ...verifiedEntry.catalogOccurrence, audio: null },
+  };
+  assert.equal(mod.resolveEligibleYouTubeFallbackVideoId(nullAudioVerified, ctx), null);
+
+  // Regular non-occurrence song keeps existing behavior
+  const plainEntry = { entry_id: 'e2', kind: 'song', video_id: 'OMVvideo123', ref: { provider: 'youtube_music', kind: 'song', id: 'refAudio789' } };
+  assert.equal(mod.resolveEligibleYouTubeFallbackVideoId(plainEntry, ctx), 'OMVvideo123');
+});
