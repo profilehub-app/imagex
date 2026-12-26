@@ -7,8 +7,8 @@ Etapa 1 + Etapa 3 (Trilha A) canonical responsibilities:
   (``stream_rate_limited``) or explicit ``scope="global"``, guarded by a monotonic
   ``_COOLDOWN_EPOCH`` counter so late successes never wipe a newer 429 window.
 - Sticky winning client per mode: ``_STICKY_CLIENT_ANON = "android_vr"`` (avoids burning web
-  ``default`` first on anonymous IP) and ``_STICKY_CLIENT_AUTH = "default"`` (strict allowlist
-  ``_AUTH_CLIENTS``, never passing ``cookiefile`` to cookieless clients).
+  ``default`` first on anonymous IP) and ``_STICKY_CLIENT_AUTH = "web_music"`` (strict allowlist
+  ``_AUTH_CLIENTS = ("web_music", "default")``, never passing ``cookiefile`` to cookieless clients).
 - Soft circuit-breaker (anonymous mode only): >= 4 distinct ``video_id`` ``stream_bot_check``
   failures within 60s opens 1-probe fast mode for 90s (zero fallbacks, zero jitter, never
   returns blind 503 for healthy tracks), with exclusive 1-probe ``half_open`` recovery.
@@ -661,7 +661,7 @@ def build_youtube_client_variants(
 ) -> list[dict[str, Any]]:
     """Build ordered yt-dlp option dicts for YouTube extraction with sticky client rotation.
 
-    - Authenticated mode (``cookiefile`` active): starts with sticky auth client (``default``)
+    - Authenticated mode (``cookiefile`` active): starts with sticky auth client (default ``web_music``)
       from ``_AUTH_CLIENTS`` (with ``cookiefile``), followed by cookieless fallbacks unless
       ``auth_only=True`` (used when caller handles auth->anon fallback explicitly).
     - Anonymous mode (no ``cookiefile``): starts with sticky anon client (default ``android_vr``)

@@ -5046,6 +5046,20 @@ rawTranslations["pt-BR"].profileHubLibrary = {
   previousVideo: 'Anterior',
   nextVideo: 'Próximo',
   autoAdvanceLabel: 'Reprodução automática',
+  offlineCreatorUnavailable: 'Criador indisponível offline',
+  offlineDetailsNotSaved: 'Detalhes ainda não salvos offline. Conecte-se para atualizar.',
+  offlineRelatedNotice: 'Reprodução offline — vídeos relacionados exigem conexão.',
+  offlineCommentsNotSaved: 'Reprodução offline — nenhum comentário salvo para este vídeo.',
+  offlineCommentsEmpty: 'Nenhum comentário na origem.',
+  offlineCommentsDisabled: 'Comentários desativados na origem.',
+  offlineCommentsUnsupported: 'Comentários não suportados nesta origem.',
+  offlineRepliesPartial: 'Mostrando {shown} de {total} respostas salvas offline.',
+  offlineShowHiddenComment: 'Mostrar comentário oculto',
+  offlineHideHiddenComment: 'Ocultar comentário',
+  offlineActionOnlineOnly: 'Disponível apenas online.',
+  offlineRefreshDetails: 'Atualizar detalhes offline',
+  offlineRefreshingDetails: 'Atualizando detalhes...',
+  offlineDetailsRefreshedToast: 'Detalhes offline atualizados ({count} vídeo(s))',
 };
 
 rawTranslations["en-US"].profileHubLibrary = {
@@ -5143,6 +5157,20 @@ rawTranslations["en-US"].profileHubLibrary = {
   previousVideo: 'Previous',
   nextVideo: 'Next',
   autoAdvanceLabel: 'Auto-advance',
+  offlineCreatorUnavailable: 'Creator unavailable offline',
+  offlineDetailsNotSaved: "Details aren't saved offline yet. Connect to refresh.",
+  offlineRelatedNotice: 'Offline playback — related videos require a connection.',
+  offlineCommentsNotSaved: 'Offline playback — no comments saved for this video.',
+  offlineCommentsEmpty: 'No comments on the source.',
+  offlineCommentsDisabled: 'Comments are disabled on the source.',
+  offlineCommentsUnsupported: 'Comments are not supported for this source.',
+  offlineRepliesPartial: 'Showing {shown} of {total} replies saved offline.',
+  offlineShowHiddenComment: 'Show hidden comment',
+  offlineHideHiddenComment: 'Hide comment',
+  offlineActionOnlineOnly: 'Available online only.',
+  offlineRefreshDetails: 'Refresh offline details',
+  offlineRefreshingDetails: 'Refreshing details...',
+  offlineDetailsRefreshedToast: 'Offline details refreshed ({count} video(s))',
 };
 
 rawTranslations["pt-BR"].timelineSearch = {

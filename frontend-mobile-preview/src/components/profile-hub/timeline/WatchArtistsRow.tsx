@@ -11,6 +11,7 @@ export interface WatchArtistsRowProps {
   sourceUrl: string | null;
   creatorIdentity?: string | null;
   followedProfileIdentities?: ReadonlySet<string> | string[];
+  offlineAvatarUrls?: Record<string, string>;
   onOpenArtist: (artist: WatchVideoArtist) => void;
   isEn: boolean;
   disableMotion?: boolean;
@@ -37,6 +38,7 @@ export const WatchArtistsRow: React.FC<WatchArtistsRowProps> = ({
   sourceUrl,
   creatorIdentity = null,
   followedProfileIdentities,
+  offlineAvatarUrls,
   onOpenArtist,
   isEn,
   disableMotion = false,
@@ -106,15 +108,24 @@ export const WatchArtistsRow: React.FC<WatchArtistsRowProps> = ({
                     : 'bg-[var(--tl-surface)] border-[var(--tl-border)] text-[var(--tl-text-primary)] hover:bg-[var(--tl-surface-hover)] hover:border-[var(--tl-accent-border)] active:bg-[var(--tl-surface-elevated)]'
                 }`}
               >
-                <SourceAvatar
-                  name={artist.name}
-                  src={artist.avatar_url}
-                  profileUrl={artist.url}
-                  referer={sourceUrl || artist.url}
-                  hydrate
-                  disableMotion={disableMotion}
-                  className={`w-6 h-6 rounded-full object-cover shrink-0 bg-[var(--tl-surface-elevated)] ring-1 ring-[var(--tl-border)] group-hover:ring-[var(--tl-accent-hover)] ${disableMotion ? '' : 'transition-transform duration-200 group-hover:scale-110 group-hover:-rotate-6'}`}
-                />
+                {offlineAvatarUrls?.[artist.url] ? (
+                  <img
+                    src={offlineAvatarUrls[artist.url]}
+                    alt={artist.name}
+                    data-offline-artist-avatar="true"
+                    className={`w-6 h-6 rounded-full object-cover shrink-0 bg-[var(--tl-surface-elevated)] ring-1 ring-[var(--tl-border)] group-hover:ring-[var(--tl-accent-hover)] ${disableMotion ? '' : 'transition-transform duration-200 group-hover:scale-110 group-hover:-rotate-6'}`}
+                  />
+                ) : (
+                  <SourceAvatar
+                    name={artist.name}
+                    src={artist.avatar_url}
+                    profileUrl={artist.url}
+                    referer={sourceUrl || artist.url}
+                    hydrate
+                    disableMotion={disableMotion}
+                    className={`w-6 h-6 rounded-full object-cover shrink-0 bg-[var(--tl-surface-elevated)] ring-1 ring-[var(--tl-border)] group-hover:ring-[var(--tl-accent-hover)] ${disableMotion ? '' : 'transition-transform duration-200 group-hover:scale-110 group-hover:-rotate-6'}`}
+                  />
+                )}
                 <span className="truncate max-w-[11.5rem] sm:max-w-[14rem]">{artist.name}</span>
                 {artist.verified && (
                   <>

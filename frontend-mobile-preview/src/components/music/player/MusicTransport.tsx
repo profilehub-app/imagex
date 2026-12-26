@@ -258,7 +258,7 @@ export const MusicTransport: React.FC<MusicTransportProps> = ({
         >
           {hoverSec !== null && safeDur > 0 && (
             <span
-              className="pointer-events-none absolute -top-6 px-1.5 py-0.5 rounded bg-[var(--tl-surface-elevated,#1e293b)] border border-[var(--tl-border-strong,rgba(148,163,184,0.28))] text-[10px] font-mono tabular-nums text-[var(--tl-text-primary,#f1f5f9)] shadow"
+              className="pointer-events-none absolute -top-6 z-20 px-1.5 py-0.5 rounded bg-[var(--tl-surface-elevated,#1e293b)] border border-[var(--tl-border-strong,rgba(148,163,184,0.28))] text-[10px] font-mono tabular-nums text-[var(--tl-text-primary,#f1f5f9)] shadow"
               style={{ left: `clamp(0px, ${(hoverSec / safeDur) * 100}% - 18px, calc(100% - 36px))` }}
             >
               {formatMusicClock(hoverSec)}

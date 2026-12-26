@@ -8,7 +8,7 @@
  * detaching `<video>` before the backing URL is invalidated.
  */
 
-export type OfflineBlobOwner = 'library-watch' | 'persistent-host' | 'mini-player';
+export type OfflineBlobOwner = 'library-list' | 'library-watch' | 'persistent-host' | 'mini-player';
 
 interface RegistryEntry {
   owners: Set<OfflineBlobOwner>;
@@ -17,6 +17,8 @@ interface RegistryEntry {
 }
 
 const entries = new Map<string, RegistryEntry>();
+const avatarKeyToBlobUrl = new Map<string, string>();
+const blobUrlToAvatarKey = new Map<string, string>();
 
 function isRevocableBlobUrl(url?: string | null): url is string {
   return typeof url === 'string' && /^blob:/i.test(url.trim());
@@ -31,6 +33,13 @@ function clearPendingRevoke(entry: RegistryEntry): void {
 }
 
 function revokeNow(blobUrl: string): void {
+  const mappedKey = blobUrlToAvatarKey.get(blobUrl);
+  if (mappedKey) {
+    blobUrlToAvatarKey.delete(blobUrl);
+    if (avatarKeyToBlobUrl.get(mappedKey) === blobUrl) {
+      avatarKeyToBlobUrl.delete(mappedKey);
+    }
+  }
   try {
     if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
       URL.revokeObjectURL(blobUrl);
@@ -86,6 +95,67 @@ export function releaseOfflineBlobUrl(
   }
 }
 
+export function getOfflineAvatarBlobUrlSync(avatarKey: string | null | undefined): string | null {
+  const clean = (avatarKey || '').trim();
+  if (!clean) return null;
+  const existing = avatarKeyToBlobUrl.get(clean);
+  if (!existing) return null;
+  const entry = entries.get(existing);
+  return entry && entry.owners.size > 0 ? existing : null;
+}
+
+export function retainOfflineAvatarBlobUrl(
+  avatarKey: string | null | undefined,
+  owner: OfflineBlobOwner,
+  blob?: Blob | null,
+): string | null {
+  const clean = (avatarKey || '').trim();
+  if (!clean) return null;
+  const existing = avatarKeyToBlobUrl.get(clean);
+  if (existing && entries.has(existing)) {
+    retainOfflineBlobUrl(existing, owner);
+    return existing;
+  }
+  if (!blob || blob.size <= 0 || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+    return null;
+  }
+  try {
+    const url = URL.createObjectURL(blob);
+    avatarKeyToBlobUrl.set(clean, url);
+    blobUrlToAvatarKey.set(url, clean);
+    retainOfflineBlobUrl(url, owner);
+    return url;
+  } catch {
+    return null;
+  }
+}
+
+export function releaseOfflineAvatarBlobUrl(
+  avatarKey: string | null | undefined,
+  owner: OfflineBlobOwner,
+  options?: { deferMs?: number },
+): void {
+  const clean = (avatarKey || '').trim();
+  if (!clean) return;
+  const existing = avatarKeyToBlobUrl.get(clean);
+  if (!existing) return;
+  releaseOfflineBlobUrl(existing, owner, options);
+}
+
+export function releaseAllOfflineAvatarBlobUrls(): void {
+  const urls = Array.from(avatarKeyToBlobUrl.values());
+  avatarKeyToBlobUrl.clear();
+  for (const url of urls) {
+    const entry = entries.get(url);
+    if (entry) {
+      clearPendingRevoke(entry);
+      entries.delete(url);
+    }
+    blobUrlToAvatarKey.delete(url);
+    revokeNow(url);
+  }
+}
+
 export function isOfflineBlobUrlRetained(blobUrl: string | null | undefined): boolean {
   if (!isRevocableBlobUrl(blobUrl)) return false;
   const entry = entries.get(blobUrl);
@@ -102,4 +172,6 @@ export function resetOfflineBlobUrlRegistryForTests(): void {
     clearPendingRevoke(entry);
   }
   entries.clear();
+  avatarKeyToBlobUrl.clear();
+  blobUrlToAvatarKey.clear();
 }

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   ArrowLeft,
   Bookmark,
@@ -64,15 +64,21 @@ import { useProfileAvatarStore } from '../../../store/useProfileAvatarStore';
 import { fetchAlbumPhotos } from '../../../services/profileHubApi';
 import {
   type BatchOfflineProgress,
+  getOfflineAvatarUrlSync,
   getOfflineTimelineVideoIds,
-  getOfflineTimelineWatchMeta,
+  getOfflineWatchMetaSummarySync,
+  getOfflineWatchMetaSummaryVersion,
   getPendingPlaylistOfflineQueues,
   hydrateOfflineTimelineThumbnails,
+  hydrateOfflineWatchMetaSummaries,
   isTimelinePlaylistSaveableItem,
+  loadOfflineWatchMetaFull,
   removeTimelineItemOffline,
   retryFailedPlaylistOffline,
   saveTimelineItemOffline,
   saveTimelinePlaylistOffline,
+  scheduleOfflineWatchMetaBackfill,
+  subscribeOfflineWatchMetaSummaries,
   TIMELINE_PLAYLIST_OFFLINE_CHANGED_EVENT,
   timelineOfflineVideoId,
 } from '../../../services/timelinePlaylistOffline';
@@ -230,7 +236,9 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
     }
     let active = true;
     let revokeFn: (() => void) | null = null;
-    void hydrateOfflineTimelineThumbnails(Array.from(offlineVideoIds))
+    const idsList = Array.from(offlineVideoIds);
+    void hydrateOfflineWatchMetaSummaries(idsList, 'library-list').catch(() => undefined);
+    void hydrateOfflineTimelineThumbnails(idsList)
       .then(({ urls, revokeAll }) => {
         if (!active) {
           revokeAll();
@@ -246,12 +254,20 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
     };
   }, [offlineVideoIds]);
 
+  // Subscribe to sync summary updates so list avatars/creators update without per-row IDB reads.
+  useSyncExternalStore(
+    subscribeOfflineWatchMetaSummaries,
+    getOfflineWatchMetaSummaryVersion,
+    getOfflineWatchMetaSummaryVersion,
+  );
+
   // Multi-select mode state (playlists detail)
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(() => new Set());
   const [moveModalOpen, setMoveModalOpen] = useState(false);
   const [moveNewPlaylistName, setMoveNewPlaylistName] = useState('');
   const [autoAdvancePlaylist, setAutoAdvancePlaylist] = useState(true);
+  const [refreshingOfflineMeta, setRefreshingOfflineMeta] = useState(false);
 
   const syncFailedQueueCounts = () => {
     try {
@@ -425,26 +441,35 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
         }
         retainOfflineBlobUrl(reusableMiniBlobUrl, 'library-watch');
         offlinePlayUrlRef.current = reusableMiniBlobUrl;
-        const watchMeta = getOfflineTimelineWatchMeta(offlineId, item.sourceUrl);
-        setWatchSession({
-          post: {
-            ...post,
-            isOfflineLocal: true,
-            offlineVideoId: offlineId,
-            videoUrl: reusableMiniBlobUrl,
-            thumbnail: offlineThumbUrls[offlineId] || post.thumbnail,
-            creatorName: watchMeta?.creatorName || post.creatorName,
-            creatorAvatar: watchMeta?.creatorAvatarDataUrl || post.creatorAvatar,
-            masterHlsUrl: undefined,
-            qualities: [],
-          },
-          handoff: { currentTime: miniSession?.handoff?.currentTime ?? 0, isMuted: miniSession?.handoff?.isMuted ?? false, isPlaying: true },
-          authorUrl: item.creatorUrl || undefined,
-        });
+        void loadOfflineWatchMetaFull(offlineId, item.sourceUrl, 'library-watch')
+          .catch(() => null)
+          .then((hydratedMeta) => {
+            if (openWatchSeqRef.current !== seq) return;
+            const watchMeta = hydratedMeta?.meta ?? null;
+            setWatchSession({
+              post: {
+                ...post,
+                isOfflineLocal: true,
+                offlineVideoId: offlineId,
+                videoUrl: reusableMiniBlobUrl,
+                thumbnail: offlineThumbUrls[offlineId] || post.thumbnail,
+                creatorName: watchMeta?.creatorName || post.creatorName,
+                creatorAvatar: hydratedMeta?.creatorAvatarUrl || post.creatorAvatar,
+                masterHlsUrl: undefined,
+                qualities: [],
+              },
+              handoff: { currentTime: miniSession?.handoff?.currentTime ?? 0, isMuted: miniSession?.handoff?.isMuted ?? false, isPlaying: true },
+              authorUrl: watchMeta?.creatorUrl || watchMeta?.details?.author_url || item.creatorUrl || undefined,
+              initialOfflineWatchMeta: hydratedMeta,
+            });
+          });
         return;
       }
-      void getOfflineVideoBlobs(offlineId)
-        .then((blobs) => {
+      void Promise.all([
+        getOfflineVideoBlobs(offlineId),
+        loadOfflineWatchMetaFull(offlineId, item.sourceUrl, 'library-watch').catch(() => null),
+      ])
+        .then(([blobs, hydratedMeta]) => {
           if (openWatchSeqRef.current !== seq) return;
           if (blobs?.video) {
             const blobUrl = URL.createObjectURL(blobs.video);
@@ -455,7 +480,7 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
             retainOfflineBlobUrl(blobUrl, 'library-watch');
             revokeOfflinePlayUrl();
             offlinePlayUrlRef.current = blobUrl;
-            const watchMeta = getOfflineTimelineWatchMeta(offlineId, item.sourceUrl);
+            const watchMeta = hydratedMeta?.meta ?? null;
             const offlinePost = {
               ...post,
               isOfflineLocal: true,
@@ -463,14 +488,15 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
               videoUrl: blobUrl,
               thumbnail: offlineThumbUrls[offlineId] || post.thumbnail,
               creatorName: watchMeta?.creatorName || post.creatorName,
-              creatorAvatar: watchMeta?.creatorAvatarDataUrl || post.creatorAvatar,
+              creatorAvatar: hydratedMeta?.creatorAvatarUrl || post.creatorAvatar,
               masterHlsUrl: undefined,
               qualities: [],
             };
             setWatchSession({
               post: offlinePost,
               handoff: { currentTime: 0, isMuted: false, isPlaying: true },
-              authorUrl: item.creatorUrl || undefined,
+              authorUrl: watchMeta?.creatorUrl || watchMeta?.details?.author_url || item.creatorUrl || undefined,
+              initialOfflineWatchMeta: hydratedMeta,
             });
             return;
           }
@@ -1180,6 +1206,44 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
                       </span>
                     </button>
                   )}
+                  {typeof navigator !== 'undefined' &&
+                    navigator.onLine !== false &&
+                    selectedPlaylist.items.some((it) => {
+                      if (!isTimelinePlaylistSaveableItem(it)) return false;
+                      const oid = timelineOfflineVideoId(it);
+                      if (!offlineVideoIds.has(oid)) return false;
+                      const summary = getOfflineWatchMetaSummarySync(oid, it.sourceUrl);
+                      return !summary || (summary.metaStatus !== 'complete' && summary.metaStatus !== 'unsupported');
+                    }) && (
+                      <button
+                        type="button"
+                        data-playlist-refresh-offline-meta
+                        disabled={refreshingOfflineMeta}
+                        onClick={() => {
+                          if (refreshingOfflineMeta) return;
+                          setRefreshingOfflineMeta(true);
+                          void scheduleOfflineWatchMetaBackfill({
+                            force: true,
+                            playlistId: selectedPlaylist.id,
+                          })
+                            .then((count) => {
+                              if (!isMountedRef.current) return;
+                              addNotification({
+                                type: 'success',
+                                title: selectedPlaylist.name,
+                                message: t.offlineDetailsRefreshedToast.replace('{count}', String(count)),
+                              });
+                            })
+                            .finally(() => {
+                              if (isMountedRef.current) setRefreshingOfflineMeta(false);
+                            });
+                        }}
+                        className="h-9 inline-flex items-center justify-center gap-1.5 px-3.5 rounded-full bg-[var(--tl-surface-elevated)] border border-[var(--tl-border)] hover:border-[var(--tl-accent-border)] text-xs font-medium text-[var(--tl-text-secondary)] hover:text-[var(--tl-text-primary)] disabled:opacity-60 leading-tight transition-colors"
+                      >
+                        <RotateCcw className={`w-3.5 h-3.5${refreshingOfflineMeta ? ' animate-spin' : ''}`} />
+                        <span>{refreshingOfflineMeta ? t.offlineRefreshingDetails : t.offlineRefreshDetails}</span>
+                      </button>
+                    )}
                   {selectedPlaylist.items.length > 0 && (
                     <button
                       type="button"
@@ -1824,9 +1888,12 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
                               className="inline-flex items-center gap-1.5 min-w-0 text-xs text-[var(--tl-text-secondary)] hover:text-[var(--tl-accent-text)] transition-colors"
                             >
                               {(() => {
-                                const offlineAvatar = isOfflineSaved
-                                  ? getOfflineTimelineWatchMeta(timelineOfflineVideoId(item), item.sourceUrl)?.creatorAvatarDataUrl
-                                  : undefined;
+                                const offlineSummary = isOfflineSaved
+                                  ? getOfflineWatchMetaSummarySync(timelineOfflineVideoId(item), item.sourceUrl)
+                                  : null;
+                                const offlineAvatar = offlineSummary
+                                  ? getOfflineAvatarUrlSync(offlineSummary.creatorAvatarKey)
+                                  : null;
                                 return offlineAvatar ? (
                                   <img
                                     src={offlineAvatar}

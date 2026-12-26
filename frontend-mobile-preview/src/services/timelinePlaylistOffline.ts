@@ -9,14 +9,83 @@ import {
   saveVideoOffline,
 } from './videoOfflineDb';
 import { emitBackgroundNotification, getActivityLanguage } from './backgroundActivityStore';
-import { fetchWatchVideoDetails, type WatchVideoDetails } from './profileHubWatchApi';
+import {
+  fetchWatchCommentsPage,
+  fetchWatchVideoDetails,
+  type WatchComment,
+  type WatchVideoDetails,
+} from './profileHubWatchApi';
 import { fetchProfileHubComments, type SourceTimelineComment } from './profileHubComments';
+import { fetchResolvedAvatars } from './profileAvatarService';
+import {
+  canonicalizeAvatarKey,
+  canonicalizeWatchSourceUrl,
+  deleteOfflineWatchMeta,
+  downscaleAndEncodeAvatar,
+  getOfflineAvatarUrlSync,
+  getOfflineWatchMetaSummarySync,
+  getOfflineWatchMetaSummaryVersion,
+  type HydratedOfflineWatchMeta,
+  hydrateOfflineWatchMetaSummaries,
+  isMeaningfulCreatorName,
+  LEGACY_OFFLINE_WATCH_META_STORAGE_KEY,
+  listAllOfflineWatchMeta,
+  loadOfflineWatchMetaFull,
+  type OfflineCommentsStatus,
+  type OfflineDetailsStatus,
+  type OfflineMetaStatus,
+  type OfflineSavedComment,
+  type OfflineTimelineWatchMetaV2,
+  type OfflineWatchMetaSummary,
+  putOfflineAvatarBlob,
+  putOfflineWatchMeta,
+  readOfflineWatchMetaRecord,
+  subscribeOfflineWatchMetaSummaries,
+  teardownOfflineWatchMetaRuntime,
+} from './offlineWatchMetaDb';
 import type { OfflineVideoQuality, VideoItem } from '../types';
 
+export {
+  getOfflineAvatarUrlSync,
+  getOfflineWatchMetaSummarySync,
+  getOfflineWatchMetaSummaryVersion,
+  hydrateOfflineWatchMetaSummaries,
+  loadOfflineWatchMetaFull,
+  subscribeOfflineWatchMetaSummaries,
+  teardownOfflineWatchMetaRuntime,
+  type HydratedOfflineWatchMeta,
+  type OfflineCommentsStatus,
+  type OfflineDetailsStatus,
+  type OfflineMetaStatus,
+  type OfflineSavedComment,
+  type OfflineTimelineWatchMetaV2,
+  type OfflineWatchMetaSummary,
+};
+
 export const OFFLINE_TIMELINE_PLAYLISTS_KEY = 'imagex_offline_timeline_playlists_v1';
-export const OFFLINE_TIMELINE_WATCH_META_KEY = 'imagex_offline_timeline_watch_meta_v1';
+export const OFFLINE_TIMELINE_WATCH_META_KEY = LEGACY_OFFLINE_WATCH_META_STORAGE_KEY;
 export const PENDING_PLAYLIST_OFFLINE_QUEUE_KEY = 'imagex_pending_playlist_offline_queue_v1';
 export const TIMELINE_PLAYLIST_OFFLINE_CHANGED_EVENT = 'imagex:timeline-playlist-offline-changed';
+
+const WATCH_DETAILS_TIMEOUT_MS = 22_000;
+const WATCH_COMMENTS_TIMEOUT_MS = 22_000;
+const AVATAR_RESOLVE_TIMEOUT_MS = 12_000;
+const AVATAR_IMAGE_TIMEOUT_MS = 12_000;
+const MAX_ROOT_COMMENTS = 80;
+const MAX_REPLY_THREADS = 10;
+const MAX_REPLIES_PER_THREAD = 10;
+const MAX_TOTAL_REPLIES = 60;
+const MAX_AVATAR_BATCH_SIZE = 24;
+const MAX_BACKFILL_ATTEMPTS = 5;
+const BACKFILL_BACKOFF_MS = [15 * 60_000, 60 * 60_000, 6 * 60 * 60_000, 24 * 60 * 60_000];
+
+function isSafeModeLocked(): boolean {
+  try {
+    return Boolean((globalThis as { __imagexSafeModeLocked?: boolean }).__imagexSafeModeLocked);
+  } catch {
+    return false;
+  }
+}
 
 export type PendingPlaylistItemStatus = 'pending' | 'completed' | 'failed';
 
@@ -130,6 +199,7 @@ function emitOfflinePlaylistsChanged(): void {
 }
 
 export function listOfflineTimelinePlaylists(): OfflineTimelinePlaylistManifest[] {
+  if (isSafeModeLocked()) return [];
   try {
     const raw = localStorage.getItem(OFFLINE_TIMELINE_PLAYLISTS_KEY);
     if (!raw) return [];
@@ -213,84 +283,61 @@ function upsertManifestItem(
   writeOfflineTimelinePlaylists(manifests);
 }
 
-function readAllOfflineWatchMeta(): Record<string, OfflineTimelineWatchMeta> {
-  try {
-    const raw = localStorage.getItem(OFFLINE_TIMELINE_WATCH_META_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? (parsed as Record<string, OfflineTimelineWatchMeta>)
-      : {};
-  } catch {
-    return {};
-  }
-}
-
-function writeAllOfflineWatchMeta(map: Record<string, OfflineTimelineWatchMeta>): void {
-  try {
-    localStorage.setItem(OFFLINE_TIMELINE_WATCH_META_KEY, JSON.stringify(map));
-  } catch {
-    // Ignore quota/storage errors.
-  }
-}
-
 export function getOfflineTimelineWatchMeta(
   offlineVideoId?: string | null,
   sourceUrl?: string | null,
 ): OfflineTimelineWatchMeta | null {
-  const map = readAllOfflineWatchMeta();
-  if (offlineVideoId && map[offlineVideoId]) return map[offlineVideoId];
-  const cleanSrc = (sourceUrl || '').trim();
-  if (cleanSrc) {
-    for (const entry of Object.values(map)) {
-      if (entry && entry.sourceUrl === cleanSrc) return entry;
-    }
+  if (isSafeModeLocked()) return null;
+  const summary = getOfflineWatchMetaSummarySync(offlineVideoId, sourceUrl);
+  if (summary) {
+    return {
+      offlineVideoId: summary.offlineVideoId,
+      sourceUrl: summary.canonicalSourceUrl,
+      creatorName: summary.creatorName,
+      creatorUrl: summary.creatorUrl,
+      creatorAvatarDataUrl: getOfflineAvatarUrlSync(summary.creatorAvatarKey) || undefined,
+      details: null,
+      comments: undefined,
+      commentsReportedTotal: summary.commentsReportedTotal ?? null,
+      savedAt: Date.now(),
+    };
   }
   return null;
 }
 
 export function saveOfflineTimelineWatchMeta(meta: OfflineTimelineWatchMeta): void {
-  const map = readAllOfflineWatchMeta();
-  map[meta.offlineVideoId] = meta;
-  writeAllOfflineWatchMeta(map);
+  const now = Date.now();
+  void putOfflineWatchMeta({
+    schemaVersion: 2,
+    offlineVideoId: meta.offlineVideoId,
+    sourceUrl: meta.sourceUrl,
+    canonicalSourceUrl: canonicalizeWatchSourceUrl(meta.sourceUrl),
+    creatorName: isMeaningfulCreatorName(meta.creatorName) ? meta.creatorName!.trim() : undefined,
+    creatorUrl: meta.creatorUrl,
+    creatorAvatarKey: canonicalizeAvatarKey(meta.details?.author_avatar_url),
+    details: meta.details ?? null,
+    detailsStatus:
+      meta.details?.status === 'ready'
+        ? 'ready'
+        : meta.details?.status === 'unsupported'
+          ? 'unsupported'
+          : 'missing',
+    comments: Array.isArray(meta.comments)
+      ? meta.comments.map((c, idx) => mapLegacySourceComment(c, 'root', idx))
+      : [],
+    commentsStatus: Array.isArray(meta.comments) && meta.comments.length > 0 ? 'ready' : 'missing',
+    commentsReportedTotal: meta.commentsReportedTotal ?? null,
+    commentsComplete: false,
+    repliesTruncated: false,
+    metaStatus: meta.details?.status === 'ready' ? 'partial' : 'pending_backfill',
+    metaAttemptCount: 0,
+    savedAt: meta.savedAt || now,
+    metaUpdatedAt: now,
+  }).catch(() => undefined);
 }
 
 export function removeOfflineTimelineWatchMeta(offlineVideoId: string): void {
-  const map = readAllOfflineWatchMeta();
-  if (!(offlineVideoId in map)) return;
-  delete map[offlineVideoId];
-  writeAllOfflineWatchMeta(map);
-}
-
-async function fetchImageAsDataUrl(rawUrl?: string | null, referer?: string): Promise<string | undefined> {
-  const clean = (rawUrl || '').trim();
-  if (!clean) return undefined;
-  if (clean.startsWith('data:image/')) return clean;
-  const proxied = buildProxiedThumbnailUrl(clean, referer);
-  if (!proxied) return undefined;
-  const controller = new AbortController();
-  const timer = globalThis.setTimeout(() => controller.abort(), 10000);
-  try {
-    const res = await fetch(resolveApiUrl(proxied), {
-      cache: 'force-cache',
-      signal: controller.signal,
-    });
-    if (!res.ok) return undefined;
-    const blob = await res.blob();
-    if (!blob.size || blob.size > 256 * 1024 || !blob.type.startsWith('image/')) {
-      return undefined;
-    }
-    return await new Promise<string | undefined>((resolve) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : undefined);
-      reader.onerror = () => resolve(undefined);
-      reader.readAsDataURL(blob);
-    });
-  } catch {
-    return undefined;
-  } finally {
-    globalThis.clearTimeout(timer);
-  }
+  void deleteOfflineWatchMeta(offlineVideoId).catch(() => undefined);
 }
 
 const activeWatchMetaControllers = new Map<string, AbortController>();
@@ -309,6 +356,569 @@ function invalidateOfflineWatchMetaFetch(offlineVideoId: string): number {
     }
   }
   return nextEpoch;
+}
+
+export function abortAllOfflineWatchMetaFetches(): void {
+  for (const [id, controller] of Array.from(activeWatchMetaControllers.entries())) {
+    watchMetaEpochs.set(id, (watchMetaEpochs.get(id) ?? 0) + 1);
+    activeWatchMetaControllers.delete(id);
+    try {
+      controller.abort();
+    } catch {
+      // ignore abort errors
+    }
+  }
+}
+
+function createLinkedTimeoutSignal(
+  parentSignal: AbortSignal | undefined,
+  timeoutMs: number,
+): { signal: AbortSignal; cleanup: () => void } {
+  const controller = new AbortController();
+  const timer = globalThis.setTimeout(() => controller.abort(), timeoutMs);
+  const onParentAbort = () => controller.abort();
+  if (parentSignal) {
+    if (parentSignal.aborted) {
+      controller.abort();
+    } else {
+      parentSignal.addEventListener('abort', onParentAbort, { once: true });
+    }
+  }
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      globalThis.clearTimeout(timer);
+      parentSignal?.removeEventListener('abort', onParentAbort);
+    },
+  };
+}
+
+function isTransientMetadataError(err: unknown): boolean {
+  if (!err) return false;
+  if ((err as { name?: string })?.name === 'AbortError') return false;
+  if (err instanceof TypeError) return true;
+  const msg = err instanceof Error ? err.message : String(err);
+  return /\(HTTP (?:429|502|503|504)\)|\((?:429|502|503|504)\)|Failed to fetch|NetworkError|Load failed/i.test(
+    msg,
+  );
+}
+
+function mapLegacySourceComment(
+  comment: SourceTimelineComment,
+  parent = 'root',
+  idx = 0,
+): OfflineSavedComment {
+  const id = comment.id || `legacy:${parent}:${idx}`;
+  return {
+    id,
+    parent: comment.parent || parent,
+    author: comment.author || '',
+    handle: comment.handle || undefined,
+    author_url: comment.author_url ?? null,
+    avatarKey: canonicalizeAvatarKey(comment.avatar),
+    time: comment.time || '',
+    likes: comment.likes || '',
+    text: comment.text || '',
+    reactions: comment.reactions,
+    hidden: comment.hidden === true ? true : undefined,
+    reply_count: Array.isArray(comment.replies) ? comment.replies.length : null,
+    replies: Array.isArray(comment.replies)
+      ? comment.replies.map((r, rIdx) => mapLegacySourceComment(r, id, rIdx))
+      : [],
+  };
+}
+
+function mapWatchCommentToOffline(comment: WatchComment): OfflineSavedComment {
+  return {
+    id: comment.id,
+    parent: comment.parent || 'root',
+    author: comment.author || '',
+    handle: comment.handle || undefined,
+    author_url: comment.author_url ?? null,
+    avatarKey: canonicalizeAvatarKey(comment.avatar),
+    time: comment.time || '',
+    likes: comment.likes || '',
+    text: comment.text || '',
+    reactions: comment.reactions,
+    hidden: comment.hidden === true ? true : undefined,
+    reply_count: comment.reply_count ?? null,
+    replies: [],
+  };
+}
+
+async function fetchWatchDetailsResilient(
+  sourceUrl: string,
+  parentSignal: AbortSignal,
+): Promise<{ details: WatchVideoDetails | null; status: OfflineDetailsStatus }> {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    if (parentSignal.aborted) return { details: null, status: 'failed' };
+    const { signal, cleanup } = createLinkedTimeoutSignal(parentSignal, WATCH_DETAILS_TIMEOUT_MS);
+    try {
+      const result = await fetchWatchVideoDetails(sourceUrl, signal);
+      if (result.status === 'ready') {
+        return { details: result, status: 'ready' };
+      }
+      return { details: result, status: 'unsupported' };
+    } catch (err) {
+      if (parentSignal.aborted) return { details: null, status: 'failed' };
+      if (attempt === 0 && isTransientMetadataError(err)) {
+        await new Promise((r) => globalThis.setTimeout(r, 500));
+        continue;
+      }
+      return { details: null, status: 'failed' };
+    } finally {
+      cleanup();
+    }
+  }
+  return { details: null, status: 'failed' };
+}
+
+async function fetchOfflineCommentsSnapshot(
+  sourceUrl: string,
+  parentSignal: AbortSignal,
+): Promise<{
+  comments: OfflineSavedComment[];
+  status: OfflineCommentsStatus;
+  reportedTotal: number | null;
+  complete: boolean;
+  repliesTruncated: boolean;
+}> {
+  const emptyFailed = {
+    comments: [] as OfflineSavedComment[],
+    status: 'failed' as OfflineCommentsStatus,
+    reportedTotal: null as number | null,
+    complete: false,
+    repliesTruncated: false,
+  };
+  if (parentSignal.aborted) return emptyFailed;
+
+  // Step 1: Modern paginated comments API (/api/profile-hub/comments-page) — up to 2 root pages + bounded replies
+  let usedPaginated = false;
+  try {
+    const rootById = new Map<string, OfflineSavedComment>();
+    const rootReplyEligible = new Map<string, boolean>();
+    let cursor: string | undefined;
+    let reportedTotal: number | null = null;
+    let complete = false;
+    let pageStatus: 'ready' | 'unsupported' | 'disabled' = 'ready';
+
+    for (let pageIdx = 0; pageIdx < 2; pageIdx += 1) {
+      if (parentSignal.aborted) return emptyFailed;
+      const { signal, cleanup } = createLinkedTimeoutSignal(parentSignal, WATCH_COMMENTS_TIMEOUT_MS);
+      try {
+        const page = await fetchWatchCommentsPage(sourceUrl, signal, cursor);
+        pageStatus = page.status;
+        if (page.status === 'disabled') {
+          return {
+            comments: [],
+            status: 'disabled',
+            reportedTotal: 0,
+            complete: true,
+            repliesTruncated: false,
+          };
+        }
+        if (page.status === 'unsupported') {
+          break;
+        }
+        usedPaginated = true;
+        if (page.reported_total != null) reportedTotal = page.reported_total;
+        for (const entry of page.entries) {
+          if (rootById.size >= MAX_ROOT_COMMENTS) break;
+          if (!rootById.has(entry.id)) {
+            rootById.set(entry.id, mapWatchCommentToOffline(entry));
+            rootReplyEligible.set(
+              entry.id,
+              Boolean((entry.reply_count && entry.reply_count > 0) || entry.reply_context_available),
+            );
+          }
+        }
+        complete = Boolean(page.complete || !page.next_cursor);
+        if (complete || !page.next_cursor || rootById.size >= MAX_ROOT_COMMENTS) {
+          if (page.next_cursor && !page.complete) complete = false;
+          break;
+        }
+        cursor = page.next_cursor;
+      } finally {
+        cleanup();
+      }
+    }
+
+    if (usedPaginated && pageStatus === 'ready') {
+      const roots = Array.from(rootById.values());
+      let fetchedReplyThreads = 0;
+      let totalRepliesFetched = 0;
+      let repliesTruncated = false;
+
+      for (const root of roots) {
+        if (!rootReplyEligible.get(root.id)) continue;
+        if (parentSignal.aborted) break;
+        if (fetchedReplyThreads >= MAX_REPLY_THREADS || totalRepliesFetched >= MAX_TOTAL_REPLIES) {
+          repliesTruncated = true;
+          continue;
+        }
+        fetchedReplyThreads += 1;
+        const { signal, cleanup } = createLinkedTimeoutSignal(parentSignal, 12_000);
+        try {
+          const replyPage = await fetchWatchCommentsPage(sourceUrl, signal, undefined, root.id);
+          if (replyPage.status === 'ready' && replyPage.entries.length > 0) {
+            const budgetLeft = Math.max(0, MAX_TOTAL_REPLIES - totalRepliesFetched);
+            const cap = Math.min(MAX_REPLIES_PER_THREAD, budgetLeft);
+            const slice = replyPage.entries.slice(0, cap).map(mapWatchCommentToOffline);
+            root.replies = slice;
+            totalRepliesFetched += slice.length;
+            if (
+              replyPage.entries.length > cap ||
+              !replyPage.complete ||
+              (root.reply_count != null && slice.length < root.reply_count)
+            ) {
+              repliesTruncated = true;
+            }
+          }
+        } catch {
+          repliesTruncated = true;
+        } finally {
+          cleanup();
+        }
+      }
+
+      return {
+        comments: roots,
+        status: roots.length > 0 ? 'ready' : 'empty',
+        reportedTotal: reportedTotal ?? (complete ? roots.length : null),
+        complete,
+        repliesTruncated,
+      };
+    }
+  } catch {
+    if (parentSignal.aborted) return emptyFailed;
+  }
+
+  // Step 2: Fallback to legacy /api/profile-hub/comments (includes nested replies natively)
+  const { signal, cleanup } = createLinkedTimeoutSignal(parentSignal, WATCH_COMMENTS_TIMEOUT_MS);
+  try {
+    const legacy = await fetchProfileHubComments(sourceUrl, signal);
+    if (legacy.status === 'disabled') {
+      return { comments: [], status: 'disabled', reportedTotal: 0, complete: true, repliesTruncated: false };
+    }
+    if (legacy.status === 'unsupported') {
+      return { comments: [], status: 'unsupported', reportedTotal: null, complete: true, repliesTruncated: false };
+    }
+    const mapped = legacy.comments
+      .slice(0, MAX_ROOT_COMMENTS)
+      .map((c, idx) => mapLegacySourceComment(c, 'root', idx));
+    return {
+      comments: mapped,
+      status: mapped.length > 0 ? 'ready' : 'empty',
+      reportedTotal: legacy.reported_total ?? (legacy.complete ? mapped.length : null),
+      complete: Boolean(legacy.complete && legacy.comments.length <= MAX_ROOT_COMMENTS),
+      repliesTruncated: false,
+    };
+  } catch {
+    return emptyFailed;
+  } finally {
+    cleanup();
+  }
+}
+
+async function fetchAndStoreOfflineAvatar(
+  rawAvatarUrl: string | null | undefined,
+  referer: string | undefined,
+  parentSignal: AbortSignal,
+): Promise<string | null> {
+  const avatarKey = canonicalizeAvatarKey(rawAvatarUrl);
+  if (!avatarKey || parentSignal.aborted) return null;
+  const proxied = buildProxiedThumbnailUrl(avatarKey, referer);
+  if (!proxied) return null;
+  const { signal, cleanup } = createLinkedTimeoutSignal(parentSignal, AVATAR_IMAGE_TIMEOUT_MS);
+  try {
+    const res = await fetch(resolveApiUrl(proxied), {
+      cache: 'force-cache',
+      signal,
+    });
+    if (!res.ok) return null;
+    const blob = await res.blob();
+    if (!blob.size || (blob.type && !blob.type.startsWith('image/'))) return null;
+    const encoded = await downscaleAndEncodeAvatar(blob, avatarKey);
+    if (!encoded || parentSignal.aborted) return null;
+    await putOfflineAvatarBlob(encoded);
+    return avatarKey;
+  } catch {
+    return null;
+  } finally {
+    cleanup();
+  }
+}
+
+async function resolveMissingProfileAvatarUrls(
+  profileUrls: string[],
+  parentSignal: AbortSignal,
+): Promise<Record<string, string>> {
+  const unique = Array.from(
+    new Set(profileUrls.map((u) => (u || '').trim()).filter((u) => u.startsWith('http'))),
+  );
+  if (unique.length === 0 || parentSignal.aborted) return {};
+  const out: Record<string, string> = {};
+  for (let i = 0; i < unique.length; i += MAX_AVATAR_BATCH_SIZE) {
+    if (parentSignal.aborted) break;
+    const chunk = unique.slice(i, i + MAX_AVATAR_BATCH_SIZE);
+    const { signal, cleanup } = createLinkedTimeoutSignal(parentSignal, AVATAR_RESOLVE_TIMEOUT_MS);
+    try {
+      const resolved = await fetchResolvedAvatars(chunk, { signal });
+      for (const [reqUrl, entry] of Object.entries(resolved)) {
+        if (entry?.status === 'found' && entry.avatar_url) {
+          out[reqUrl] = entry.avatar_url;
+          if (entry.url) out[entry.url] = entry.avatar_url;
+        }
+      }
+    } catch {
+      // Best-effort avatar resolution.
+    } finally {
+      cleanup();
+    }
+  }
+  return out;
+}
+
+function pickPreferredString(...candidates: Array<string | null | undefined>): string | undefined {
+  for (const val of candidates) {
+    if (typeof val === 'string') {
+      const trimmed = val.trim();
+      if (trimmed) return trimmed;
+    }
+  }
+  return undefined;
+}
+
+function pickPreferredCreatorName(...candidates: Array<string | null | undefined>): string | undefined {
+  for (const val of candidates) {
+    if (isMeaningfulCreatorName(val)) return val!.trim();
+  }
+  return undefined;
+}
+
+function computeNextRetryAt(attemptCount: number, now: number): number {
+  const idx = Math.min(Math.max(0, attemptCount - 1), BACKFILL_BACKOFF_MS.length - 1);
+  return now + BACKFILL_BACKOFF_MS[idx];
+}
+
+export async function captureAndPersistOfflineWatchMeta(
+  item: Pick<
+    LibraryMediaItem,
+    | 'key'
+    | 'id'
+    | 'kind'
+    | 'title'
+    | 'sourceUrl'
+    | 'thumbnailUrl'
+    | 'creatorName'
+    | 'creatorHandle'
+    | 'creatorAvatar'
+    | 'creatorUrl'
+    | 'platform'
+    | 'duration'
+    | 'resolution'
+  >,
+  offlineVideoId: string,
+  options?: {
+    playlist?: Pick<LibraryPlaylist, 'id' | 'name' | 'description' | 'coverUrl'>;
+    signal?: AbortSignal;
+  },
+): Promise<OfflineTimelineWatchMetaV2 | null> {
+  if (isSafeModeLocked()) return null;
+  const metaEpoch = invalidateOfflineWatchMetaFetch(offlineVideoId);
+  const metaController = new AbortController();
+  activeWatchMetaControllers.set(offlineVideoId, metaController);
+  const onParentAbort = () => metaController.abort();
+  if (options?.signal) {
+    if (options.signal.aborted) {
+      metaController.abort();
+    } else {
+      options.signal.addEventListener('abort', onParentAbort, { once: true });
+    }
+  }
+
+  const isStale = () =>
+    metaController.signal.aborted ||
+    watchMetaEpochs.get(offlineVideoId) !== metaEpoch ||
+    isSafeModeLocked();
+
+  try {
+    const existing = await readOfflineWatchMetaRecord(offlineVideoId, item.sourceUrl);
+    if (isStale()) return null;
+
+    const sourceUrl = pickPreferredString(item.sourceUrl, existing?.sourceUrl);
+    const canonicalSourceUrl = canonicalizeWatchSourceUrl(sourceUrl);
+    const now = Date.now();
+
+    // 1. Sequential step 1: /api/profile-hub/video-details (warms backend watch_html_cache.py)
+    let details: WatchVideoDetails | null = existing?.details ?? null;
+    let detailsStatus: OfflineDetailsStatus = existing?.detailsStatus ?? 'missing';
+    if (sourceUrl && sourceUrl.startsWith('http')) {
+      const detailsRes = await fetchWatchDetailsResilient(sourceUrl, metaController.signal);
+      if (isStale()) return null;
+      if (detailsRes.status === 'ready' && detailsRes.details) {
+        details = detailsRes.details;
+        detailsStatus = 'ready';
+      } else if (detailsStatus !== 'ready') {
+        detailsStatus = detailsRes.status;
+        if (detailsRes.details) details = detailsRes.details;
+      }
+    }
+
+    // 2. Sequential step 2: /api/profile-hub/comments-page (+ replies) with fallback to /api/profile-hub/comments
+    let comments: OfflineSavedComment[] = existing?.comments ?? [];
+    let commentsStatus: OfflineCommentsStatus = existing?.commentsStatus ?? 'missing';
+    let commentsReportedTotal: number | null = existing?.commentsReportedTotal ?? null;
+    let commentsComplete = existing?.commentsComplete ?? false;
+    let repliesTruncated = existing?.repliesTruncated ?? false;
+
+    if (sourceUrl && sourceUrl.startsWith('http')) {
+      const commentsRes = await fetchOfflineCommentsSnapshot(sourceUrl, metaController.signal);
+      if (isStale()) return null;
+      if (commentsRes.status !== 'failed') {
+        comments = commentsRes.comments;
+        commentsStatus = commentsRes.status;
+        commentsReportedTotal = commentsRes.reportedTotal;
+        commentsComplete = commentsRes.complete;
+        repliesTruncated = commentsRes.repliesTruncated;
+      } else if (commentsStatus === 'missing') {
+        commentsStatus = 'failed';
+      }
+    }
+
+    // 3. Non-destructive field-by-field merge for creator identity
+    const creatorName = pickPreferredCreatorName(
+      details?.status === 'ready' ? details.author_name : undefined,
+      item.creatorName,
+      existing?.creatorName,
+    );
+    const creatorUrl = pickPreferredString(
+      details?.status === 'ready' ? details.author_url : undefined,
+      item.creatorUrl,
+      existing?.creatorUrl,
+    );
+
+    // 4. Universal avatar resolution (creator + WatchArtistsRow artists) via /api/profile-hub/avatars/resolve
+    const directCreatorAvatarUrl = pickPreferredString(
+      details?.status === 'ready' ? details.author_avatar_url : undefined,
+      item.creatorAvatar && !item.creatorAvatar.startsWith('blob:') ? item.creatorAvatar : undefined,
+    );
+    const artists = Array.isArray(details?.artists) ? details!.artists : [];
+    const missingProfileUrls: string[] = [];
+    if (!directCreatorAvatarUrl && creatorUrl) {
+      missingProfileUrls.push(creatorUrl);
+    }
+    for (const artist of artists) {
+      if (!artist.avatar_url && artist.url) {
+        missingProfileUrls.push(artist.url);
+      }
+    }
+
+    const resolvedProfileAvatars =
+      missingProfileUrls.length > 0 && !isStale()
+        ? await resolveMissingProfileAvatarUrls(missingProfileUrls, metaController.signal)
+        : {};
+    if (isStale()) return null;
+
+    const finalCreatorAvatarUrl = pickPreferredString(
+      directCreatorAvatarUrl,
+      creatorUrl ? resolvedProfileAvatars[creatorUrl] : undefined,
+    );
+
+    let creatorAvatarKey: string | null = existing?.creatorAvatarKey ?? null;
+    if (finalCreatorAvatarUrl) {
+      const storedKey = await fetchAndStoreOfflineAvatar(
+        finalCreatorAvatarUrl,
+        creatorUrl || sourceUrl,
+        metaController.signal,
+      );
+      if (isStale()) return null;
+      if (storedKey) creatorAvatarKey = storedKey;
+    }
+
+    const artistAvatarKeys: Record<string, string> = { ...(existing?.artistAvatarKeys || {}) };
+    for (const artist of artists.slice(0, 12)) {
+      if (isStale()) return null;
+      const artistAvatarUrl = pickPreferredString(artist.avatar_url, resolvedProfileAvatars[artist.url]);
+      if (!artistAvatarUrl) continue;
+      const storedKey = await fetchAndStoreOfflineAvatar(
+        artistAvatarUrl,
+        artist.url || sourceUrl,
+        metaController.signal,
+      );
+      if (storedKey) artistAvatarKeys[artist.url] = storedKey;
+    }
+    if (isStale()) return null;
+
+    const attemptCount = (existing?.metaAttemptCount ?? 0) + 1;
+    const detailsDone = detailsStatus === 'ready' || detailsStatus === 'unsupported';
+    const commentsDone =
+      commentsStatus === 'ready' ||
+      commentsStatus === 'empty' ||
+      commentsStatus === 'disabled' ||
+      commentsStatus === 'unsupported';
+    const metaStatus: OfflineMetaStatus =
+      detailsStatus === 'unsupported' && commentsStatus === 'unsupported'
+        ? 'unsupported'
+        : detailsDone && commentsDone
+          ? 'complete'
+          : detailsDone || commentsDone || Boolean(creatorName || creatorAvatarKey)
+            ? 'partial'
+            : 'pending_backfill';
+
+    const nextRecord: OfflineTimelineWatchMetaV2 = {
+      schemaVersion: 2,
+      offlineVideoId,
+      sourceUrl,
+      canonicalSourceUrl,
+      creatorName,
+      creatorUrl,
+      creatorAvatarKey,
+      artistAvatarKeys: Object.keys(artistAvatarKeys).length > 0 ? artistAvatarKeys : undefined,
+      details,
+      detailsStatus,
+      comments,
+      commentsStatus,
+      commentsReportedTotal,
+      commentsComplete,
+      repliesTruncated,
+      metaStatus,
+      metaAttemptCount: attemptCount,
+      metaLastAttemptAt: now,
+      metaNextRetryAt:
+        metaStatus === 'complete' || metaStatus === 'unsupported' || attemptCount >= MAX_BACKFILL_ATTEMPTS
+          ? undefined
+          : computeNextRetryAt(attemptCount, now),
+      savedAt: existing?.savedAt ?? now,
+      metaUpdatedAt: now,
+    };
+
+    if (isStale()) return null;
+    await putOfflineWatchMeta(nextRecord);
+
+    // Re-check epoch before enriching playlist manifest (INV-007 / AUD-05)
+    if (!isStale() && options?.playlist && (item.kind === 'video' || item.kind === 'gif')) {
+      upsertManifestItem(
+        options.playlist,
+        {
+          ...(item as LibraryMediaItem),
+          creatorName: creatorName || item.creatorName,
+          creatorUrl: creatorUrl || item.creatorUrl,
+          creatorAvatar: finalCreatorAvatarUrl || item.creatorAvatar,
+        },
+        offlineVideoId,
+      );
+    }
+    return nextRecord;
+  } catch {
+    // Never fail a saved offline video due to optional metadata/comments/quota errors.
+    return null;
+  } finally {
+    options?.signal?.removeEventListener('abort', onParentAbort);
+    if (activeWatchMetaControllers.get(offlineVideoId) === metaController) {
+      activeWatchMetaControllers.delete(offlineVideoId);
+    }
+  }
 }
 
 function filterManifestsRemovingOfflineId(
@@ -672,67 +1282,17 @@ export async function saveTimelineItemOffline(
     signal?.removeEventListener('abort', onAbort);
   }
 
-  // Best-effort offline cache of creator avatar, watch details, and comments (never fails the saved video)
-  const metaEpoch = invalidateOfflineWatchMetaFetch(offlineVideoId);
-  const metaController = new AbortController();
-  activeWatchMetaControllers.set(offlineVideoId, metaController);
-  void (async () => {
-    const metaTimer = globalThis.setTimeout(() => metaController.abort(), 10000);
-    let details: WatchVideoDetails | null = null;
-    let comments: SourceTimelineComment[] | undefined;
-    let commentsReportedTotal: number | null = null;
-    try {
-      const sourceUrl = (item.sourceUrl || '').trim();
-      if (sourceUrl && sourceUrl.startsWith('http')) {
-        const [detailsRes, commentsRes] = await Promise.allSettled([
-          fetchWatchVideoDetails(sourceUrl, metaController.signal),
-          fetchProfileHubComments(sourceUrl, metaController.signal),
-        ]);
-        if (detailsRes.status === 'fulfilled') {
-          details = detailsRes.value;
-        }
-        if (commentsRes.status === 'fulfilled' && commentsRes.value.status === 'ready') {
-          comments = commentsRes.value.comments.slice(0, 60);
-          commentsReportedTotal = commentsRes.value.reported_total;
-        }
-      }
-      if (metaController.signal.aborted || watchMetaEpochs.get(offlineVideoId) !== metaEpoch) {
-        return;
-      }
-      const avatarUrl = details?.author_avatar_url || item.creatorAvatar;
-      const creatorAvatarDataUrl = await fetchImageAsDataUrl(
-        avatarUrl,
-        details?.author_url || item.creatorUrl || item.sourceUrl,
-      );
-      if (metaController.signal.aborted || watchMetaEpochs.get(offlineVideoId) !== metaEpoch) {
-        return;
-      }
-      saveOfflineTimelineWatchMeta({
-        offlineVideoId,
-        sourceUrl: item.sourceUrl || undefined,
-        creatorName: details?.author_name || item.creatorName || undefined,
-        creatorUrl: details?.author_url || item.creatorUrl || undefined,
-        creatorAvatarDataUrl,
-        details,
-        comments,
-        commentsReportedTotal,
-        savedAt: Date.now(),
-      });
-    } catch {
-      // Keep the saved offline video even if optional metadata/comments fail.
-    } finally {
-      globalThis.clearTimeout(metaTimer);
-      if (activeWatchMetaControllers.get(offlineVideoId) === metaController) {
-        activeWatchMetaControllers.delete(offlineVideoId);
-      }
-    }
-  })();
-
   if (playlist) {
     upsertManifestItem(playlist, item, offlineVideoId);
-    if (!activePlaylistRuns.has(playlist.id)) {
-      markPendingQueueItemCompleted(playlist.id, offlineVideoId);
-    }
+  }
+
+  // Awaited sequential metadata/avatar/comments capture AFTER video bytes finish (AUD-02/AUD-05)
+  if (!signal?.aborted) {
+    await captureAndPersistOfflineWatchMeta(item, offlineVideoId, { playlist, signal }).catch(() => null);
+  }
+
+  if (playlist && !activePlaylistRuns.has(playlist.id)) {
+    markPendingQueueItemCompleted(playlist.id, offlineVideoId);
   }
   return offlineVideoId;
 }
@@ -908,6 +1468,15 @@ async function runPlaylistOfflineQueue(
 
     if (existingIds.has(offlineId)) {
       upsertManifestItem(playlist, item, offlineId);
+      const existingMeta = await readOfflineWatchMetaRecord(offlineId, item.sourceUrl).catch(() => null);
+      const needsMetaBackfill =
+        !existingMeta ||
+        (existingMeta.metaStatus !== 'complete' &&
+          existingMeta.metaStatus !== 'unsupported' &&
+          (!existingMeta.metaNextRetryAt || existingMeta.metaNextRetryAt <= Date.now()));
+      if (needsMetaBackfill && !signal?.aborted && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+        await captureAndPersistOfflineWatchMeta(item, offlineId, { playlist, signal }).catch(() => null);
+      }
       qItem.status = 'completed';
       qItem.error = undefined;
       qItem.updatedAt = Date.now();
@@ -1202,6 +1771,88 @@ export function resumePendingPlaylistOfflineQueues(): Promise<number> {
   return sweep;
 }
 
+let activeBackfillPromise: Promise<number> | null = null;
+
+function domainKeyFromUrl(url?: string): string {
+  if (!url) return 'default';
+  try {
+    return new URL(url).hostname.toLowerCase().replace(/^(?:www|m)\./, '') || 'default';
+  } catch {
+    return 'default';
+  }
+}
+
+export function scheduleOfflineWatchMetaBackfill(options?: {
+  force?: boolean;
+  playlistId?: string;
+}): Promise<number> {
+  if (activeBackfillPromise) return activeBackfillPromise;
+  const run = (async (): Promise<number> => {
+    if (isSafeModeLocked()) return 0;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return 0;
+    const manifests = listOfflineTimelinePlaylists().filter(
+      (pl) => !options?.playlistId || pl.id === options.playlistId,
+    );
+    if (manifests.length === 0) return 0;
+
+    const existingMetas = await listAllOfflineWatchMeta().catch(() => []);
+    const metaById = new Map(existingMetas.map((m) => [m.offlineVideoId, m]));
+    const now = Date.now();
+    const seenIds = new Set<string>();
+    const targets: Array<{ playlist: OfflineTimelinePlaylistManifest; item: OfflineTimelinePlaylistItem }> = [];
+
+    for (const pl of manifests) {
+      for (const it of pl.items) {
+        if (!it.offlineVideoId || seenIds.has(it.offlineVideoId)) continue;
+        seenIds.add(it.offlineVideoId);
+        const existing = metaById.get(it.offlineVideoId);
+        if (!existing) {
+          targets.push({ playlist: pl, item: it });
+          continue;
+        }
+        if (existing.metaStatus === 'complete' || existing.metaStatus === 'unsupported') continue;
+        if (!options?.force) {
+          if (existing.metaAttemptCount >= MAX_BACKFILL_ATTEMPTS) continue;
+          if (existing.metaNextRetryAt && existing.metaNextRetryAt > now) continue;
+        }
+        targets.push({ playlist: pl, item: it });
+      }
+    }
+
+    if (targets.length === 0) return 0;
+
+    let updated = 0;
+    const lastDomainHit = new Map<string, number>();
+    for (const target of targets) {
+      if (isSafeModeLocked()) break;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) break;
+      const domain = domainKeyFromUrl(target.item.sourceUrl);
+      const prevHit = lastDomainHit.get(domain);
+      if (prevHit) {
+        const jitter = 800 + Math.floor(Math.random() * 700);
+        const waitMs = Math.max(0, prevHit + jitter - Date.now());
+        if (waitMs > 0) {
+          await new Promise((r) => globalThis.setTimeout(r, waitMs));
+        }
+      }
+      if (isSafeModeLocked() || (typeof navigator !== 'undefined' && navigator.onLine === false)) break;
+      lastDomainHit.set(domain, Date.now());
+      const res = await captureAndPersistOfflineWatchMeta(target.item, target.item.offlineVideoId, {
+        playlist: target.playlist,
+      }).catch(() => null);
+      if (res) updated += 1;
+    }
+    return updated;
+  })();
+
+  activeBackfillPromise = run.finally(() => {
+    if (activeBackfillPromise === run) {
+      activeBackfillPromise = null;
+    }
+  });
+  return activeBackfillPromise;
+}
+
 export function initTimelinePlaylistAutoResume(): () => void {
   if (typeof window === 'undefined') {
     return () => undefined;
@@ -1210,13 +1861,18 @@ export function initTimelinePlaylistAutoResume(): () => void {
     return timelinePlaylistAutoResumeCleanup;
   }
 
+  const triggerAll = () => {
+    void resumePendingPlaylistOfflineQueues();
+    void scheduleOfflineWatchMetaBackfill();
+  };
+
   const onVisibilityChange = () => {
     if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
-      void resumePendingPlaylistOfflineQueues();
+      triggerAll();
     }
   };
   const onResumeTrigger = () => {
-    void resumePendingPlaylistOfflineQueues();
+    triggerAll();
   };
 
   if (typeof document !== 'undefined') {
@@ -1243,7 +1899,7 @@ export function initTimelinePlaylistAutoResume(): () => void {
     (typeof document === 'undefined' || document.visibilityState !== 'hidden') &&
     (typeof navigator === 'undefined' || navigator.onLine !== false)
   ) {
-    void resumePendingPlaylistOfflineQueues();
+    triggerAll();
   }
 
   return cleanup;

@@ -121,6 +121,7 @@ assert.ok(bar.includes('stalledSince'), 'PlayerBar must show non-blocking stall 
 
 const transport = read('frontend-mobile-preview/src/components/music/player/MusicTransport.tsx');
 assert.ok(transport.includes('showRemaining') && transport.includes('-${formatMusicClock(remaining)}'), 'Scrubber right time must toggle total/remaining');
+assert.match(transport, /hoverSec !== null && safeDur > 0[\s\S]*?absolute -top-6 z-20/, 'Scrubber hover time tooltip must stack above transport buttons');
 
 const nowPlaying = read('frontend-mobile-preview/src/components/music/player/MusicNowPlaying.tsx');
 assert.ok(nowPlaying.includes('cycleSpokenSpeed') && nowPlaying.includes('scale(0.94)'), 'NowPlaying must support spoken speed slot and cover scale 1.0<->0.94');
