@@ -265,6 +265,13 @@ async def on_app_startup():
         install_session_log_handler(get_app_base_dir() / "data")
     except Exception:
         pass
+    try:
+        from src.core.runtime_paths import migrate_legacy_profile_hub_data
+        migration_result = migrate_legacy_profile_hub_data()
+        if migration_result.get("migrated") or migration_result.get("errors"):
+            logger.info("[Startup] Legacy Profile Hub migration: %s", migration_result)
+    except Exception:
+        logger.exception("[Startup] Legacy Profile Hub migration failed")
     _install_windows_proactor_disconnect_guard(asyncio.get_running_loop())
     browser_runtime.prepare()
     # Load existing albums, jobs and start thumbnail healing at server startup

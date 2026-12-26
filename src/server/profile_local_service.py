@@ -5,7 +5,9 @@ from pathlib import Path
 import tempfile
 from threading import RLock
 
-PROFILES_FILE = Path('data/local_profile_examples.json')
+from src.core.runtime_paths import get_app_base_dir
+
+PROFILES_FILE = get_app_base_dir() / "data" / "local_profile_examples.json"
 _lock = RLock()
 
 def _entry_is_nsfw(safety, entry):

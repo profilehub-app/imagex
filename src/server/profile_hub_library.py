@@ -21,12 +21,15 @@ import uuid
 
 from fastapi import APIRouter, HTTPException
 
+from src.core.runtime_paths import get_app_base_dir
+
 from . import profile_video_favorites_service as legacy_video_favorites
 
-WATCH_HISTORY_FILE = Path("data/profile_hub_watch_history.json")
-LIKED_MEDIA_FILE = Path("data/profile_hub_liked_videos.json")
-FAVORITE_MEDIA_FILE = Path("data/profile_hub_favorite_media.json")
-PLAYLISTS_FILE = Path("data/profile_hub_playlists.json")
+_DATA_DIR = get_app_base_dir() / "data"
+WATCH_HISTORY_FILE = _DATA_DIR / "profile_hub_watch_history.json"
+LIKED_MEDIA_FILE = _DATA_DIR / "profile_hub_liked_videos.json"
+FAVORITE_MEDIA_FILE = _DATA_DIR / "profile_hub_favorite_media.json"
+PLAYLISTS_FILE = _DATA_DIR / "profile_hub_playlists.json"
 
 MAX_WATCH_HISTORY = 500
 ALLOWED_FAVORITE_MEDIA_KINDS = ("video", "album", "playlist", "gif")

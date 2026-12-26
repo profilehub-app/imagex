@@ -6,7 +6,9 @@ import tempfile
 from threading import RLock
 from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode
 
-DIRECTORIES_FILE = Path("data/saved_profile_directories.json")
+from src.core.runtime_paths import get_app_base_dir
+
+DIRECTORIES_FILE = get_app_base_dir() / "data" / "saved_profile_directories.json"
 _lock = RLock()
 
 

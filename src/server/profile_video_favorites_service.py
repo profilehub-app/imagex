@@ -8,7 +8,9 @@ import unicodedata
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-FAVORITES_FILE = Path("data/favorite_profile_videos.json")
+from src.core.runtime_paths import get_app_base_dir
+
+FAVORITES_FILE = get_app_base_dir() / "data" / "favorite_profile_videos.json"
 
 
 def _clean_str(val: Optional[str]) -> str:
