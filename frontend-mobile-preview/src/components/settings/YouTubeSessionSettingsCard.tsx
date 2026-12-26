@@ -37,7 +37,7 @@ export const YouTubeSessionSettingsCard: React.FC = () => {
   const isSafeModeBlocked = useContentSafetyStore(selectIsMusicLockedBySafeMode);
 
   const lang = settings.language === 'en-US' ? 'en-US' : 'pt-BR';
-  const t = translations[lang];
+  const t = translations[lang].settings;
   const noAnim = Boolean(settings.disableAllAnimations);
 
   const [status, setStatus] = useState<YouTubeSessionStatus | null>(null);

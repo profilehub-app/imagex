@@ -87,4 +87,22 @@ for (const key of requiredRemotePlaylistKeys) {
   );
 }
 
-console.log(`PASS: test_music_ui_i18n_unit.cjs (${expectedFiles.length} isolated components, ${ptKeys.length} bilingual keys + ${requiredRemotePlaylistKeys.length} remote playlist keys verified)`);
+// 4. Verify YouTubeSessionSettingsCard reads translations[lang].settings and every referenced ytSession* key exists in both languages
+const ytCardPath = path.join(rootDir, 'frontend-mobile-preview', 'src', 'components', 'settings', 'YouTubeSessionSettingsCard.tsx');
+const ytCardSrc = fs.readFileSync(ytCardPath, 'utf8');
+assert(
+  /const\s+t\s*=\s*translations\[lang\]\.settings\b/.test(ytCardSrc),
+  'YouTubeSessionSettingsCard.tsx must read translations[lang].settings (not top-level translations[lang])',
+);
+const usedYtKeys = [...new Set([...ytCardSrc.matchAll(/\bt\.(ytSession[A-Za-z0-9_]+)\b/g)].map((m) => m[1]))];
+assert(usedYtKeys.length >= 25, `Expected >= 25 ytSession* keys in YouTubeSessionSettingsCard.tsx, found ${usedYtKeys.length}`);
+for (const key of usedYtKeys) {
+  const matches = trSrc.match(new RegExp(`^\\s*${key}:\\s*"`, 'gm')) || [];
+  assert.strictEqual(
+    matches.length,
+    2,
+    `translations.ts must define '${key}' in both pt-BR and en-US settings (found ${matches.length})`,
+  );
+}
+
+console.log(`PASS: test_music_ui_i18n_unit.cjs (${expectedFiles.length} isolated components, ${ptKeys.length} bilingual keys + ${requiredRemotePlaylistKeys.length} remote playlist keys + ${usedYtKeys.length} ytSession keys verified)`);
