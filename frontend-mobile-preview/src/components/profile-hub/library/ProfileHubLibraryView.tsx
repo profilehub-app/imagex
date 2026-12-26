@@ -64,16 +64,28 @@ import {
   getPendingPlaylistOfflineQueues,
   hydrateOfflineTimelineThumbnails,
   isTimelinePlaylistSaveableItem,
+  removeTimelineItemOffline,
   retryFailedPlaylistOffline,
+  saveTimelineItemOffline,
   saveTimelinePlaylistOffline,
   TIMELINE_PLAYLIST_OFFLINE_CHANGED_EVENT,
   timelineOfflineVideoId,
 } from '../../../services/timelinePlaylistOffline';
-import { VIDEO_OFFLINE_CHANGED_EVENT, getOfflineVideoBlobs } from '../../../services/videoOfflineDb';
+import {
+  OfflineVideoPausedError,
+  VIDEO_OFFLINE_CHANGED_EVENT,
+  getOfflineVideoBlobs,
+} from '../../../services/videoOfflineDb';
 import { OfflineVideoQualityDialog } from '../../common/OfflineVideoQualityDialog';
+import { MusicActionMenu, MusicActionMenuItem } from '../../music/hub/parts/MusicActionMenu';
+import '../../music/music-hub.css';
 import type { OfflineVideoQuality } from '../../../types';
 
 export type ProfileHubLibraryMode = 'history' | 'playlists' | 'favorites' | 'liked';
+
+type OfflineQualityPromptState =
+  | { mode: 'batch'; playlist: LibraryPlaylist; subsetItems?: LibraryMediaItem[] }
+  | { mode: 'single'; playlist: LibraryPlaylist; item: LibraryMediaItem };
 
 const LIBRARY_VIEW_BY_MODE: Record<ProfileHubLibraryMode, CreatorWatchReturnTarget['viewId']> = {
   history: 'timeline-history',
@@ -174,11 +186,35 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
   const [offlineThumbUrls, setOfflineThumbUrls] = useState<Record<string, string>>({});
   const [offlineBatchProgress, setOfflineBatchProgress] = useState<BatchOfflineProgress | null>(null);
   const [failedQueueCounts, setFailedQueueCounts] = useState<Record<string, number>>({});
-  const [offlineQualityPrompt, setOfflineQualityPrompt] = useState<{
-    playlist: LibraryPlaylist;
-    subsetItems?: LibraryMediaItem[];
-  } | null>(null);
+  const [offlineQualityPrompt, setOfflineQualityPrompt] = useState<OfflineQualityPromptState | null>(null);
+  const [savingOfflineProgress, setSavingOfflineProgress] = useState<Record<string, number>>({});
+  const [removingOfflineIds, setRemovingOfflineIds] = useState<Set<string>>(() => new Set());
+  const [isBrowserOnline, setIsBrowserOnline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine !== false : true,
+  );
   const offlineAbortRef = useRef<AbortController | null>(null);
+  const savingOfflineIdsRef = useRef<Set<string>>(new Set());
+  const removingOfflineIdsRef = useRef<Set<string>>(new Set());
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleOnline = () => setIsBrowserOnline(true);
+    const handleOffline = () => setIsBrowserOnline(false);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
 
   // Hydrate locally cached thumbnail blob URLs so offline playlist covers/cards render without Wi-Fi
   useEffect(() => {
@@ -249,6 +285,7 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
     setSelectionMode(false);
     setSelectedKeys(new Set());
     setMoveModalOpen(false);
+    setOfflineQualityPrompt(null);
   }, [selectedPlaylistId, mode]);
 
   // Inline playback (Watch View + Album Lightbox)
@@ -285,6 +322,7 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
     setEditingPlaylistId(null);
     setConfirmDeletePlaylistId(null);
     setSearchQuery('');
+    setOfflineQualityPrompt(null);
   }, [safeModeEnabled]);
 
   useEffect(() => {
@@ -293,6 +331,7 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
     setConfirmClearHistory(false);
     setConfirmDeletePlaylistId(null);
     setEditingPlaylistId(null);
+    setOfflineQualityPrompt(null);
     if (mode !== 'playlists') {
       setSelectedPlaylistId(null);
     }
@@ -640,6 +679,105 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
     }, 2500);
   };
 
+  const handleSaveSingleItemOffline = async (
+    playlist: LibraryPlaylist,
+    item: LibraryMediaItem,
+    quality?: OfflineVideoQuality,
+  ) => {
+    if (!isTimelinePlaylistSaveableItem(item)) return;
+    const offlineId = timelineOfflineVideoId(item);
+    if (
+      savingOfflineIdsRef.current.has(offlineId) ||
+      offlineVideoIds.has(offlineId) ||
+      (offlineBatchProgress && !offlineBatchProgress.done && offlineBatchProgress.currentItemKey === item.key)
+    ) {
+      return;
+    }
+    savingOfflineIdsRef.current.add(offlineId);
+    setSavingOfflineProgress((prev) => ({ ...prev, [offlineId]: 0 }));
+    try {
+      await saveTimelineItemOffline(
+        item,
+        playlist,
+        (pct) => {
+          if (isMountedRef.current) {
+            setSavingOfflineProgress((prev) => ({ ...prev, [offlineId]: pct }));
+          }
+        },
+        quality ? { quality } : undefined,
+      );
+    } catch (err) {
+      // Completion, error, and live retry notifications are emitted by videoOfflineDb.ts.
+      if (err instanceof OfflineVideoPausedError) {
+        // User paused the download cleanly.
+      }
+    } finally {
+      savingOfflineIdsRef.current.delete(offlineId);
+      if (isMountedRef.current) {
+        setSavingOfflineProgress((prev) => {
+          if (!(offlineId in prev)) return prev;
+          const next = { ...prev };
+          delete next[offlineId];
+          return next;
+        });
+        try {
+          const refreshed = await getOfflineTimelineVideoIds();
+          if (isMountedRef.current) setOfflineVideoIds(refreshed);
+        } catch {
+          // ignore
+        }
+        if (isMountedRef.current) syncFailedQueueCounts();
+      }
+    }
+  };
+
+  const handleRemoveSingleItemOffline = async (item: LibraryMediaItem) => {
+    if (!isTimelinePlaylistSaveableItem(item)) return;
+    const offlineId = timelineOfflineVideoId(item);
+    if (removingOfflineIdsRef.current.has(offlineId)) return;
+    removingOfflineIdsRef.current.add(offlineId);
+    setRemovingOfflineIds((prev) => {
+      const next = new Set(prev);
+      next.add(offlineId);
+      return next;
+    });
+    try {
+      await removeTimelineItemOffline(item);
+      if (isMountedRef.current) {
+        setOfflineVideoIds((prev) => {
+          if (!prev.has(offlineId)) return prev;
+          const next = new Set(prev);
+          next.delete(offlineId);
+          return next;
+        });
+        syncFailedQueueCounts();
+        addNotification({
+          type: 'info',
+          title: item.title || t.unknownTitle,
+          message: t.offlineRemovedToast,
+        });
+      }
+    } catch {
+      if (isMountedRef.current) {
+        addNotification({
+          type: 'error',
+          title: item.title || t.unknownTitle,
+          message: t.offlineRemoveFailedToast,
+        });
+      }
+    } finally {
+      removingOfflineIdsRef.current.delete(offlineId);
+      if (isMountedRef.current) {
+        setRemovingOfflineIds((prev) => {
+          if (!prev.has(offlineId)) return prev;
+          const next = new Set(prev);
+          next.delete(offlineId);
+          return next;
+        });
+      }
+    }
+  };
+
   const handleRetryFailedOffline = async (playlist: LibraryPlaylist) => {
     if (offlineBatchProgress && !offlineBatchProgress.done) return;
     const controller = new AbortController();
@@ -929,7 +1067,7 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
                       type="button"
                       data-playlist-save-offline
                       disabled={Boolean(offlineBatchProgress && !offlineBatchProgress.done)}
-                      onClick={() => setOfflineQualityPrompt({ playlist: selectedPlaylist })}
+                      onClick={() => setOfflineQualityPrompt({ mode: 'batch', playlist: selectedPlaylist })}
                       className="h-9 inline-flex items-center justify-center gap-1.5 px-3.5 rounded-full bg-[var(--tl-surface-elevated)] border border-[var(--tl-border)] hover:border-[var(--tl-border-strong)] text-xs font-medium text-[var(--tl-text-secondary)] hover:text-[var(--tl-text-primary)] disabled:opacity-60 leading-tight transition-colors"
                     >
                       {offlineBatchProgress && !offlineBatchProgress.done ? (
@@ -1473,11 +1611,25 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
                         : { icon: <Film className="w-3 h-3" />, label: t.filterVideos };
 
                 const isSelected = selectionMode && selectedKeys.has(item.key);
-                const isOfflineSaved =
-                  isTimelinePlaylistSaveableItem(item) &&
-                  offlineVideoIds.has(timelineOfflineVideoId(item));
+                const saveableOffline = isTimelinePlaylistSaveableItem(item);
+                const offlineId = saveableOffline ? timelineOfflineVideoId(item) : null;
+                const isOfflineSaved = Boolean(offlineId && offlineVideoIds.has(offlineId));
+                const singleSavePct = offlineId ? savingOfflineProgress[offlineId] : undefined;
+                const batchSavingThisItem = Boolean(
+                  offlineBatchProgress &&
+                    !offlineBatchProgress.done &&
+                    offlineBatchProgress.currentItemKey === item.key,
+                );
+                const isSavingThisItem = typeof singleSavePct === 'number' || batchSavingThisItem;
+                const activeSavePct =
+                  typeof singleSavePct === 'number'
+                    ? singleSavePct
+                    : batchSavingThisItem
+                      ? offlineBatchProgress?.currentPercent ?? 0
+                      : 0;
+                const isRemovingThisItem = Boolean(offlineId && removingOfflineIds.has(offlineId));
                 const effectiveThumb =
-                  (isOfflineSaved ? offlineThumbUrls[timelineOfflineVideoId(item)] : undefined) ||
+                  (isOfflineSaved && offlineId ? offlineThumbUrls[offlineId] : undefined) ||
                   item.thumbnailUrl;
 
                 return (
@@ -1634,106 +1786,221 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
                         </div>
                       </div>
 
-                      <div className="flex items-center justify-between gap-2 pt-2 border-t border-[var(--tl-border)]">
-                        <div className="flex items-center gap-2 min-w-0">
-                          {mode === 'history' && item.watchCount && item.watchCount > 1 && (
-                            <span className="text-[10px] font-mono text-[var(--tl-accent-text)] bg-[var(--tl-accent-soft)] px-2 py-0.5 rounded-full border border-[var(--tl-accent-border)]">
-                              {t.watchedCountLabel.replace('{count}', String(item.watchCount))}
-                            </span>
+                      {mode === 'playlists' && selectedPlaylist ? (
+                        <div className="flex items-center justify-between gap-2 pt-2 border-t border-[var(--tl-border)] min-w-0">
+                          {saveableOffline && offlineId ? (
+                            isSavingThisItem ? (
+                              <button
+                                type="button"
+                                disabled
+                                aria-busy="true"
+                                className="h-8 px-2.5 rounded-lg border border-[var(--tl-border)] bg-[var(--tl-surface-elevated)] text-[11px] font-semibold text-[var(--tl-text-secondary)] inline-flex items-center justify-center gap-1.5 leading-tight min-w-0 max-w-full opacity-80"
+                              >
+                                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                                <span className="truncate">
+                                  {t.savingOfflineProgress.replace(
+                                    '{progress}',
+                                    String(Math.max(0, Math.min(100, Math.round(activeSavePct)))),
+                                  )}
+                                </span>
+                              </button>
+                            ) : isOfflineSaved ? (
+                              <button
+                                type="button"
+                                data-playlist-item-remove-offline={item.key}
+                                disabled={isRemovingThisItem}
+                                onClick={() => void handleRemoveSingleItemOffline(item)}
+                                title={t.removeOfflineCopy}
+                                aria-label={t.removeOfflineCopy}
+                                className="h-8 px-2.5 rounded-lg border text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 leading-tight min-w-0 max-w-full transition-colors disabled:opacity-60 bg-amber-500/10 border-amber-500/25 text-amber-300 hover:bg-amber-500/20 [.theme-clean-light_&]:bg-amber-500/15 [.theme-clean-light_&]:border-amber-600/35 [.theme-clean-light_&]:!text-amber-800 [.theme-clean-light_&]:hover:bg-amber-500/25"
+                              >
+                                {isRemovingThisItem ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                                ) : (
+                                  <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                                )}
+                                <span className="truncate">{t.removeOfflineCopy}</span>
+                              </button>
+                            ) : isBrowserOnline ? (
+                              <button
+                                type="button"
+                                data-playlist-item-save-offline={item.key}
+                                onClick={() =>
+                                  setOfflineQualityPrompt({
+                                    mode: 'single',
+                                    playlist: selectedPlaylist,
+                                    item,
+                                  })
+                                }
+                                title={t.saveOffline}
+                                aria-label={t.saveOffline}
+                                className="h-8 px-2.5 rounded-lg border border-[var(--tl-border)] bg-[var(--tl-surface-elevated)] hover:border-[var(--tl-border-strong)] text-[11px] font-semibold text-[var(--tl-text-secondary)] hover:text-[var(--tl-text-primary)] inline-flex items-center justify-center gap-1.5 leading-tight min-w-0 max-w-full transition-colors"
+                              >
+                                <Download className="w-3.5 h-3.5 shrink-0" />
+                                <span className="truncate">{t.saveOffline}</span>
+                              </button>
+                            ) : (
+                              <span />
+                            )
+                          ) : (
+                            <span />
                           )}
-                          {item.sourceUrl && (
-                            <a
-                              href={item.sourceUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              title={t.openOriginalSource}
-                              aria-label={t.openOriginalSource}
-                              className="p-1.5 rounded-lg text-[var(--tl-text-muted)] hover:text-[var(--tl-accent-text)] hover:bg-[var(--tl-surface-hover)] transition-colors"
+
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {item.kind === 'video' && (
+                              <TimelineSaveVideoButton
+                                videoUrl={item.sourceUrl || item.videoUrl}
+                                videoId={item.id || item.key}
+                                title={item.title || ''}
+                                profileUrl={item.creatorUrl}
+                                profileName={creatorDisplay || 'Creator'}
+                                thumbnailUrl={item.thumbnailUrl}
+                                streamUrl={item.masterHlsUrl || item.qualities?.[0]?.streamUrl || item.videoUrl}
+                                variant="library"
+                                className="h-8 w-8 !p-0 border border-transparent shrink-0"
+                              />
+                            )}
+                            <MusicActionMenu
+                              label={t.moreActions}
+                              closeLabel={t.closeMenu}
+                              dragHandleLabel={t.dragToClose}
+                              className="w-8 h-8 text-[var(--tl-text-secondary)] hover:text-[var(--tl-text-primary)]"
                             >
-                              <ExternalLink className="w-3.5 h-3.5" />
-                            </a>
-                          )}
+                              {(close) => (
+                                <>
+                                  {item.sourceUrl && (
+                                    <a
+                                      href={item.sourceUrl}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      onClick={close}
+                                      className="music-tier1 min-h-10 inline-flex items-center gap-2 rounded-lg px-3 text-left text-sm leading-tight text-[var(--tl-text-primary)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))]"
+                                    >
+                                      <ExternalLink className="w-4 h-4 shrink-0 text-[var(--tl-text-secondary)]" />
+                                      <span>{t.openOriginalSource}</span>
+                                    </a>
+                                  )}
+                                  {item.kind !== 'playlist' && (
+                                    <MusicActionMenuItem
+                                      data-library-add-to-playlist
+                                      onClick={() => {
+                                        close();
+                                        openPlaylistModal(item);
+                                      }}
+                                      className="text-[var(--tl-text-primary)]"
+                                    >
+                                      <ListPlus className="w-4 h-4 shrink-0 text-[var(--tl-text-secondary)]" />
+                                      <span>{t.addToPlaylist}</span>
+                                    </MusicActionMenuItem>
+                                  )}
+                                  {(item.sourceUrl || item.kind !== 'playlist') && (
+                                    <div className="h-px bg-[var(--tl-border)] my-1" />
+                                  )}
+                                  <MusicActionMenuItem
+                                    data-library-remove-item
+                                    onClick={() => {
+                                      close();
+                                      void setPlaylistItem(selectedPlaylist.id, item, false);
+                                    }}
+                                    className="text-rose-400 [.theme-clean-light_&]:text-rose-700"
+                                  >
+                                    <Trash2 className="w-4 h-4 shrink-0" />
+                                    <span>{t.removeFromPlaylist}</span>
+                                  </MusicActionMenuItem>
+                                </>
+                              )}
+                            </MusicActionMenu>
+                          </div>
                         </div>
+                      ) : (
+                        <div className="flex items-center justify-between gap-2 pt-2 border-t border-[var(--tl-border)]">
+                          <div className="flex items-center gap-2 min-w-0">
+                            {mode === 'history' && item.watchCount && item.watchCount > 1 && (
+                              <span className="text-[10px] font-mono text-[var(--tl-accent-text)] bg-[var(--tl-accent-soft)] px-2 py-0.5 rounded-full border border-[var(--tl-accent-border)]">
+                                {t.watchedCountLabel.replace('{count}', String(item.watchCount))}
+                              </span>
+                            )}
+                            {item.sourceUrl && (
+                              <a
+                                href={item.sourceUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                title={t.openOriginalSource}
+                                aria-label={t.openOriginalSource}
+                                className="p-1.5 rounded-lg text-[var(--tl-text-muted)] hover:text-[var(--tl-accent-text)] hover:bg-[var(--tl-surface-hover)] transition-colors"
+                              >
+                                <ExternalLink className="w-3.5 h-3.5" />
+                              </a>
+                            )}
+                          </div>
 
-                        <div className="flex items-center gap-1 shrink-0">
-                          {item.kind === 'video' && (
-                            <TimelineSaveVideoButton
-                              videoUrl={item.sourceUrl || item.videoUrl}
-                              videoId={item.id || item.key}
-                              title={item.title || ''}
-                              profileUrl={item.creatorUrl}
-                              profileName={creatorDisplay || 'Creator'}
-                              thumbnailUrl={item.thumbnailUrl}
-                              streamUrl={item.masterHlsUrl || item.qualities?.[0]?.streamUrl || item.videoUrl}
-                              variant="library"
-                            />
-                          )}
-                          {item.kind !== 'playlist' && (
-                            <button
-                              type="button"
-                              data-library-add-to-playlist
-                              onClick={() => openPlaylistModal(item)}
-                              title={t.addToPlaylist}
-                              aria-label={t.addToPlaylist}
-                              className="p-1.5 rounded-lg text-[var(--tl-text-muted)] hover:text-[var(--tl-accent-text)] hover:bg-[var(--tl-accent-soft)] transition-colors"
-                            >
-                              <ListPlus className="w-4 h-4" />
-                            </button>
-                          )}
+                          <div className="flex items-center gap-1 shrink-0">
+                            {item.kind === 'video' && (
+                              <TimelineSaveVideoButton
+                                videoUrl={item.sourceUrl || item.videoUrl}
+                                videoId={item.id || item.key}
+                                title={item.title || ''}
+                                profileUrl={item.creatorUrl}
+                                profileName={creatorDisplay || 'Creator'}
+                                thumbnailUrl={item.thumbnailUrl}
+                                streamUrl={item.masterHlsUrl || item.qualities?.[0]?.streamUrl || item.videoUrl}
+                                variant="library"
+                              />
+                            )}
+                            {item.kind !== 'playlist' && (
+                              <button
+                                type="button"
+                                data-library-add-to-playlist
+                                onClick={() => openPlaylistModal(item)}
+                                title={t.addToPlaylist}
+                                aria-label={t.addToPlaylist}
+                                className="p-1.5 rounded-lg text-[var(--tl-text-muted)] hover:text-[var(--tl-accent-text)] hover:bg-[var(--tl-accent-soft)] transition-colors"
+                              >
+                                <ListPlus className="w-4 h-4" />
+                              </button>
+                            )}
 
-                          {mode === 'history' && (
-                            <button
-                              type="button"
-                              data-library-remove-item
-                              onClick={() => void removeHistoryItem(item.key)}
-                              title={t.removeFromHistory}
-                              aria-label={t.removeFromHistory}
-                              className="p-1.5 rounded-lg text-[var(--tl-text-muted)] hover:text-rose-400 hover:bg-rose-500/10 transition-colors"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
-                          )}
+                            {mode === 'history' && (
+                              <button
+                                type="button"
+                                data-library-remove-item
+                                onClick={() => void removeHistoryItem(item.key)}
+                                title={t.removeFromHistory}
+                                aria-label={t.removeFromHistory}
+                                className="p-1.5 rounded-lg text-[var(--tl-text-muted)] hover:text-rose-400 hover:bg-rose-500/10 transition-colors"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            )}
 
-                          {mode === 'liked' && (
-                            <button
-                              type="button"
-                              data-library-remove-item
-                              onClick={() => void setLikedItem(item, false)}
-                              title={t.unlike}
-                              aria-label={t.unlike}
-                              className="p-1.5 rounded-lg text-rose-400 hover:text-rose-300 hover:bg-rose-500/10 transition-colors"
-                            >
-                              <Heart className="w-4 h-4 fill-rose-500" />
-                            </button>
-                          )}
+                            {mode === 'liked' && (
+                              <button
+                                type="button"
+                                data-library-remove-item
+                                onClick={() => void setLikedItem(item, false)}
+                                title={t.unlike}
+                                aria-label={t.unlike}
+                                className="p-1.5 rounded-lg text-rose-400 hover:text-rose-300 hover:bg-rose-500/10 transition-colors"
+                              >
+                                <Heart className="w-4 h-4 fill-rose-500" />
+                              </button>
+                            )}
 
-                          {mode === 'favorites' && (
-                            <button
-                              type="button"
-                              data-library-remove-item
-                              onClick={() => void setFavoriteItem(item, false)}
-                              title={t.unfavorite}
-                              aria-label={t.unfavorite}
-                              className="p-1.5 rounded-lg text-[var(--tl-accent-text)] hover:text-rose-400 hover:bg-rose-500/10 transition-colors"
-                            >
-                              <Bookmark className="w-4 h-4 fill-current" />
-                            </button>
-                          )}
-
-                          {mode === 'playlists' && selectedPlaylist && (
-                            <button
-                              type="button"
-                              data-library-remove-item
-                              onClick={() => void setPlaylistItem(selectedPlaylist.id, item, false)}
-                              title={t.removeFromPlaylist}
-                              aria-label={t.removeFromPlaylist}
-                              className="p-1.5 rounded-lg text-[var(--tl-text-muted)] hover:text-rose-400 hover:bg-rose-500/10 transition-colors"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
-                          )}
+                            {mode === 'favorites' && (
+                              <button
+                                type="button"
+                                data-library-remove-item
+                                onClick={() => void setFavoriteItem(item, false)}
+                                title={t.unfavorite}
+                                aria-label={t.unfavorite}
+                                className="p-1.5 rounded-lg text-[var(--tl-accent-text)] hover:text-rose-400 hover:bg-rose-500/10 transition-colors"
+                              >
+                                <Bookmark className="w-4 h-4 fill-current" />
+                              </button>
+                            )}
+                          </div>
                         </div>
-                      </div>
+                      )}
                     </div>
                   </article>
                 );
@@ -1777,7 +2044,7 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
               disabled={selectedKeys.size === 0 || Boolean(offlineBatchProgress && !offlineBatchProgress.done)}
               onClick={() => {
                 const subset = selectedPlaylist.items.filter((it) => selectedKeys.has(it.key));
-                setOfflineQualityPrompt({ playlist: selectedPlaylist, subsetItems: subset });
+                setOfflineQualityPrompt({ mode: 'batch', playlist: selectedPlaylist, subsetItems: subset });
               }}
               className="h-9 px-3 rounded-full bg-[var(--tl-surface-elevated)] border border-[var(--tl-border)] hover:border-emerald-500/40 text-xs font-medium text-[var(--tl-text-primary)] hover:text-emerald-300 inline-flex items-center gap-1.5 disabled:opacity-40 leading-tight whitespace-nowrap transition-colors"
             >
@@ -1893,10 +2160,16 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
 
       <OfflineVideoQualityDialog
         open={Boolean(offlineQualityPrompt)}
-        title={offlineQualityPrompt?.playlist.name}
+        title={
+          offlineQualityPrompt?.mode === 'single'
+            ? (offlineQualityPrompt.item.title || t.unknownTitle)
+            : offlineQualityPrompt?.playlist.name
+        }
         itemCount={
           offlineQualityPrompt
-            ? (offlineQualityPrompt.subsetItems ?? offlineQualityPrompt.playlist.items).filter(isTimelinePlaylistSaveableItem).length
+            ? offlineQualityPrompt.mode === 'single'
+              ? 1
+              : (offlineQualityPrompt.subsetItems ?? offlineQualityPrompt.playlist.items).filter(isTimelinePlaylistSaveableItem).length
             : undefined
         }
         defaultQuality={defaultOfflineQuality}
@@ -1909,7 +2182,11 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
           if (saveAsDefault) {
             updateSettings({ offlineVideoQuality: quality });
           }
-          void handleSaveOfflineBatch(target.playlist, target.subsetItems, quality);
+          if (target.mode === 'single') {
+            void handleSaveSingleItemOffline(target.playlist, target.item, quality);
+          } else {
+            void handleSaveOfflineBatch(target.playlist, target.subsetItems, quality);
+          }
         }}
       />
 

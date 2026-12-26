@@ -7,7 +7,7 @@
  *   and a broken install is rejected rather than replacing the active Service Worker.
  */
 
-const APP_SHELL_CACHE = 'imagex-app-shell-v51';
+const APP_SHELL_CACHE = 'imagex-app-shell-v52';
 const AUXILIARY_PRECACHE = ['/manifest.webmanifest', '/icon-192.png'];
 const SHELL_CACHE_PROGRESS_TYPE = 'IMAGEX_SHELL_CACHE_PROGRESS';
 

@@ -293,16 +293,30 @@ async function fetchImageAsDataUrl(rawUrl?: string | null, referer?: string): Pr
   }
 }
 
-export async function removeTimelineItemOffline(
-  itemOrOfflineId: string | Pick<LibraryMediaItem, 'key' | 'id' | 'sourceUrl'>,
+const activeWatchMetaControllers = new Map<string, AbortController>();
+const watchMetaEpochs = new Map<string, number>();
+
+function invalidateOfflineWatchMetaFetch(offlineVideoId: string): number {
+  const nextEpoch = (watchMetaEpochs.get(offlineVideoId) ?? 0) + 1;
+  watchMetaEpochs.set(offlineVideoId, nextEpoch);
+  const existing = activeWatchMetaControllers.get(offlineVideoId);
+  if (existing) {
+    activeWatchMetaControllers.delete(offlineVideoId);
+    try {
+      existing.abort();
+    } catch {
+      // ignore abort errors
+    }
+  }
+  return nextEpoch;
+}
+
+function filterManifestsRemovingOfflineId(
+  manifests: OfflineTimelinePlaylistManifest[],
+  offlineVideoId: string,
   playlistId?: string,
-): Promise<void> {
-  const offlineVideoId =
-    typeof itemOrOfflineId === 'string' ? itemOrOfflineId : timelineOfflineVideoId(itemOrOfflineId);
-  await removeOfflineVideo(offlineVideoId).catch(() => undefined);
-  removeOfflineTimelineWatchMeta(offlineVideoId);
-  const manifests = listOfflineTimelinePlaylists();
-  const next = manifests
+): OfflineTimelinePlaylistManifest[] {
+  return manifests
     .map((pl) => {
       if (playlistId && pl.id !== playlistId) return pl;
       const items = pl.items.filter((it) => it.offlineVideoId !== offlineVideoId);
@@ -310,7 +324,36 @@ export async function removeTimelineItemOffline(
       return { ...pl, items, updatedAt: Date.now() };
     })
     .filter((pl) => pl.items.length > 0);
-  writeOfflineTimelinePlaylists(next);
+}
+
+export async function removeTimelineItemOffline(
+  itemOrOfflineId: string | Pick<LibraryMediaItem, 'key' | 'id' | 'sourceUrl'>,
+  playlistId?: string,
+): Promise<void> {
+  const offlineVideoId =
+    typeof itemOrOfflineId === 'string' ? itemOrOfflineId : timelineOfflineVideoId(itemOrOfflineId);
+  const initialNext = filterManifestsRemovingOfflineId(
+    listOfflineTimelinePlaylists(),
+    offlineVideoId,
+    playlistId,
+  );
+  const stillReferencedElsewhere = Boolean(
+    playlistId && initialNext.some((pl) => pl.items.some((it) => it.offlineVideoId === offlineVideoId)),
+  );
+  if (!stillReferencedElsewhere) {
+    invalidateOfflineWatchMetaFetch(offlineVideoId);
+    cancelOfflineVideoSave(offlineVideoId);
+    await removeOfflineVideo(offlineVideoId).catch(() => undefined);
+    removeOfflineTimelineWatchMeta(offlineVideoId);
+  }
+  cleanPendingQueueForOfflineId(offlineVideoId, playlistId);
+  // Re-read manifests after await so concurrent saves/removals are never overwritten by a stale snapshot.
+  const latestNext = filterManifestsRemovingOfflineId(
+    listOfflineTimelinePlaylists(),
+    offlineVideoId,
+    playlistId,
+  );
+  writeOfflineTimelinePlaylists(latestNext);
 }
 
 function sanitizeQueueMediaItem(item: LibraryMediaItem): LibraryMediaItem {
@@ -396,6 +439,47 @@ function removePendingPlaylistQueue(playlistId: string): void {
   if (!(playlistId in map)) return;
   delete map[playlistId];
   writePendingPlaylistQueueMap(map);
+}
+
+function cleanPendingQueueForOfflineId(offlineVideoId: string, playlistId?: string): void {
+  const map = readPendingPlaylistQueueMap();
+  const now = Date.now();
+  let changed = false;
+  for (const [key, entry] of Object.entries(map)) {
+    if (playlistId && entry.playlistId !== playlistId) continue;
+    const filtered = entry.items.filter((it) => it.offlineVideoId !== offlineVideoId);
+    if (filtered.length === entry.items.length) continue;
+    changed = true;
+    if (filtered.length === 0) {
+      delete map[key];
+    } else {
+      map[key] = { ...entry, items: filtered, updatedAt: now };
+    }
+  }
+  if (changed) {
+    writePendingPlaylistQueueMap(map);
+  }
+}
+
+function markPendingQueueItemCompleted(playlistId: string, offlineVideoId: string): void {
+  const entry = readPendingPlaylistQueueMap()[playlistId];
+  if (!entry) return;
+  const hasIncompleteMatch = entry.items.some(
+    (it) => it.offlineVideoId === offlineVideoId && it.status !== 'completed',
+  );
+  if (!hasIncompleteMatch) return;
+  const now = Date.now();
+  const nextItems: PendingPlaylistOfflineQueueItem[] = entry.items.map((it) =>
+    it.offlineVideoId === offlineVideoId
+      ? { ...it, status: 'completed', error: undefined, updatedAt: now }
+      : it,
+  );
+  const hasRemaining = nextItems.some((it) => it.status === 'pending' || it.status === 'failed');
+  if (!hasRemaining) {
+    removePendingPlaylistQueue(playlistId);
+  } else {
+    upsertPendingPlaylistQueue({ ...entry, items: nextItems, updatedAt: now });
+  }
 }
 
 export function getPendingPlaylistOfflineQueues(): PendingPlaylistOfflineQueueEntry[] {
@@ -589,8 +673,10 @@ export async function saveTimelineItemOffline(
   }
 
   // Best-effort offline cache of creator avatar, watch details, and comments (never fails the saved video)
+  const metaEpoch = invalidateOfflineWatchMetaFetch(offlineVideoId);
+  const metaController = new AbortController();
+  activeWatchMetaControllers.set(offlineVideoId, metaController);
   void (async () => {
-    const metaController = new AbortController();
     const metaTimer = globalThis.setTimeout(() => metaController.abort(), 10000);
     let details: WatchVideoDetails | null = null;
     let comments: SourceTimelineComment[] | undefined;
@@ -610,11 +696,17 @@ export async function saveTimelineItemOffline(
           commentsReportedTotal = commentsRes.value.reported_total;
         }
       }
+      if (metaController.signal.aborted || watchMetaEpochs.get(offlineVideoId) !== metaEpoch) {
+        return;
+      }
       const avatarUrl = details?.author_avatar_url || item.creatorAvatar;
       const creatorAvatarDataUrl = await fetchImageAsDataUrl(
         avatarUrl,
         details?.author_url || item.creatorUrl || item.sourceUrl,
       );
+      if (metaController.signal.aborted || watchMetaEpochs.get(offlineVideoId) !== metaEpoch) {
+        return;
+      }
       saveOfflineTimelineWatchMeta({
         offlineVideoId,
         sourceUrl: item.sourceUrl || undefined,
@@ -630,11 +722,17 @@ export async function saveTimelineItemOffline(
       // Keep the saved offline video even if optional metadata/comments fail.
     } finally {
       globalThis.clearTimeout(metaTimer);
+      if (activeWatchMetaControllers.get(offlineVideoId) === metaController) {
+        activeWatchMetaControllers.delete(offlineVideoId);
+      }
     }
   })();
 
   if (playlist) {
     upsertManifestItem(playlist, item, offlineVideoId);
+    if (!activePlaylistRuns.has(playlist.id)) {
+      markPendingQueueItemCompleted(playlist.id, offlineVideoId);
+    }
   }
   return offlineVideoId;
 }
