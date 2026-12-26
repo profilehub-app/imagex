@@ -9,7 +9,9 @@ from threading import RLock
 from urllib.parse import urlsplit, urlunsplit
 from functools import wraps
 
-FAVORITES_FILE = Path("data/favorite_profiles.json")
+from src.core.runtime_paths import get_app_base_dir
+
+FAVORITES_FILE = get_app_base_dir() / "data" / "favorite_profiles.json"
 _favorites_lock = RLock()
 
 

@@ -465,35 +465,45 @@ async def _fetch_declared_recent_target(source_url, html, source, client):
 
 
 async def _resolve_recent_videos_page(root_url, root_html, source, client):
-    """Follow only source-declared profile tabs to the verified recent-videos page."""
+    """Follow only source-declared profile tabs to the verified recent-videos page.
+
+    Returns `(url, html)` — callers that need to know whether latest-sort was
+    genuinely confirmed should inspect `_resolve_recent_videos_page_ex`.
+    """
+    target_url, target_html, _ = await _resolve_recent_videos_page_ex(root_url, root_html, source, client)
+    return target_url, target_html
+
+
+async def _resolve_recent_videos_page_ex(root_url, root_html, source, client):
+    """Return `(url, html, sort_verified)` distinguishing verified-latest tabs from root fallback."""
     resolved = await _fetch_declared_recent_target(root_url, root_html, source, client)
     if resolved is not None:
-        return resolved
+        return resolved[0], resolved[1], True
     if source == 'portal_tube':
         videos_tab = profile_media_link(root_url, root_html, 'videos')
         if videos_tab:
             videos_url, videos_html = await fetch_recent_html(videos_tab, source, client)
             resolved = await _fetch_declared_recent_target(videos_url, videos_html, source, client)
             if resolved is not None:
-                return resolved
+                return resolved[0], resolved[1], True
             public_tab = profile_media_link(videos_url, videos_html, 'public')
             if public_tab:
                 public_url, public_html = await fetch_recent_html(public_tab, source, client)
                 resolved = await _fetch_declared_recent_target(public_url, public_html, source, client)
                 if resolved is not None:
-                    return resolved
+                    return resolved[0], resolved[1], True
     elif source == 'portal_grid':
         uploads_tab = profile_media_link(root_url, root_html, 'uploaded-videos')
         if uploads_tab:
             uploads_url, uploads_html = await fetch_recent_html(uploads_tab, source, client)
             resolved = await _fetch_declared_recent_target(uploads_url, uploads_html, source, client)
             if resolved is not None:
-                return resolved
+                return resolved[0], resolved[1], True
 
     # If root already renders recent/activity videos, preserve it instead of switching to a sub-tab.
     root_parsed = parse_profile_page(root_url, root_html)
     if root_parsed.get('canonical_videos'):
-        return root_url, root_html
+        return root_url, root_html, False
 
     # Generic fallback for profiles without a declared "Most recent" link
     # (e.g. user-account profiles with /videos/ tab or playlist-only profiles).
@@ -515,9 +525,9 @@ async def _resolve_recent_videos_page(root_url, root_html, source, client):
             continue
         resolved = await _fetch_declared_recent_target(tab_final_url, tab_html, source, client)
         if resolved is not None:
-            return resolved
-        return tab_final_url, tab_html
-    return root_url, root_html
+            return resolved[0], resolved[1], True
+        return tab_final_url, tab_html, False
+    return root_url, root_html, False
 
 
 
@@ -727,6 +737,7 @@ async def _read_recent_video_portal(
     *,
     page: int = 1,
     sort: str | None = None,
+    skip_playlists: bool = False,
     on_profile=None,
 ) -> dict:
     """Fetch bounded recent videos, shorts, albums, playlists, and rich structured portal metadata."""
@@ -850,6 +861,8 @@ async def _read_recent_video_portal(
             portal_info.setdefault("hasShorts", True)
 
         json_loaded = False
+        sort_verified = False
+        shorts_sort_used = sort_mode
         if entity_kind in ("creator", "channel") and prof_cfg.get("videosJsonPathTemplate"):
             v_url = build_portal_entity_page_url(ajax_base, conn, sort=sort_mode, page=page_num, section="videos")
             try:
@@ -866,6 +879,7 @@ async def _read_recent_video_portal(
                             creator_avatar=avatar_url,
                         )
                         json_loaded = True
+                        sort_verified = sort_mode == "new"
                         nb_tot = v_data.get(prof_cfg.get("totalVideosKey", "nb_videos"))
                         nb_per = v_data.get(prof_cfg.get("perPageKey", "nb_per_page")) or len(videos) or 36
                         if isinstance(nb_tot, (int, float)) and nb_tot >= 0:
@@ -897,6 +911,7 @@ async def _read_recent_video_portal(
                             page_final_url = str(n_resp.url)
                             listing_base = newest_more_url.rstrip("/")
                             videos = parse_portal_video_cards(page_html, page_final_url, conn)
+                            sort_verified = True
                     except Exception:
                         pass
                 elif root_initials and (not videos or is_users_profile) and not final_parsed.path.rstrip("/").lower().endswith("/videos"):
@@ -1006,7 +1021,7 @@ async def _read_recent_video_portal(
         if page_num == 1 and entity_kind in ("creator", "channel"):
             if prof_cfg.get("shortsJsonPathTemplate") and portal_info.get("hasShorts", True):
                 try:
-                    sr = await client.get(build_portal_entity_page_url(ajax_base, conn, sort="best", page=1, section="shorts"))
+                    sr = await client.get(build_portal_entity_page_url(ajax_base, conn, sort=sort_mode, page=1, section="shorts"))
                     if sr.status_code == 200 and sr.text.lstrip().startswith("{"):
                         shorts = parse_portal_video_json_items(sr.json(), ajax_base, conn, creator_name=name, creator_url=entity_base, creator_avatar=avatar_url)
                 except Exception:
@@ -1022,7 +1037,7 @@ async def _read_recent_video_portal(
                 except Exception:
                     pass
             pp = str(prof_cfg.get("playlistsPath") or "").strip()
-            if pp:
+            if pp and not skip_playlists:
                 try:
                     pr = await client.get(ajax_base.rstrip("/") + pp)
                     if pr.status_code == 200:
@@ -1094,6 +1109,8 @@ async def _read_recent_video_portal(
         "stats": stats,
         "supportsSort": ["best", "latest"] if entity_kind in ("creator", "channel") else [],
         "activeSort": sort_mode if entity_kind in ("creator", "channel") else "default",
+        "sortVerified": bool(sort_verified),
+        "shortsSort": shorts_sort_used,
     }
     res_obj = {
         "success": True,
@@ -1115,6 +1132,8 @@ async def _read_recent_video_portal(
         "profile_data": profile_data,
         "supportsSort": profile_data["supportsSort"],
         "activeSort": profile_data["activeSort"],
+        "sortVerified": bool(sort_verified),
+        "shortsSort": shorts_sort_used,
         "canonical_videos": videos,
         "videos": {"status": "complete", "items": videos, "loaded_count": len(videos)},
         "canonical_shorts": shorts,
@@ -1125,7 +1144,12 @@ async def _read_recent_video_portal(
         "gifs": {"status": "complete", "items": shorts, "loaded_count": len(shorts)},
         "canonical_playlists": playlists,
         "playlists": {"status": "complete", "items": playlists, "loaded_count": len(playlists)},
-        "recent_capabilities": {"videos": "source_listing", "playlists": "source_listing", "albums": "source_listing"},
+        "recent_capabilities": {
+            "videos": "source_latest" if sort_verified else "source_listing",
+            "shorts": "source_latest" if (shorts_sort_used == "new" and json_loaded) else "source_listing",
+            "playlists": "source_listing",
+            "albums": "source_listing",
+        },
         "source_checked_at": datetime.now(timezone.utc).isoformat(),
         "discovery_errors": [],
         "partial_reason": None,
@@ -1143,6 +1167,7 @@ async def _read_recent_visual_profile(
     *,
     page: int = 1,
     sort: str | None = None,
+    skip_playlists: bool = False,
     on_profile=None,
 ) -> dict:
     """Fetch bounded recent galleries/threads/videos for configured connectors."""
@@ -1153,6 +1178,7 @@ async def _read_recent_visual_profile(
             expected_name=expected_name,
             page=page,
             sort=sort,
+            skip_playlists=skip_playlists,
             on_profile=on_profile,
         )
     source = conn.id
@@ -1369,27 +1395,29 @@ async def _read_recent_visual_profile(
     return res_obj
 
 
-async def read_recent_profile(url, expected_name=None, known_video_urls=(), known_media_urls=(), *, page: int = 1, sort: str | None = None, on_profile=None):
+async def read_recent_profile(url, expected_name=None, known_video_urls=(), known_media_urls=(), *, page: int = 1, sort: str | None = None, skip_playlists: bool = False, on_profile=None):
     safe = https_url(url.strip())
     conn = find_connector_for_url(safe)
     if conn is not None:
-        return await _read_recent_visual_profile(safe, conn, expected_name=expected_name, page=page, sort=sort, on_profile=on_profile)
+        return await _read_recent_visual_profile(safe, conn, expected_name=expected_name, page=page, sort=sort, skip_playlists=skip_playlists, on_profile=on_profile)
     source = recent_source(safe)
+    sort_verified = False
     async with httpx.AsyncClient(transport=PublicHTTPSHttpxTransport(), timeout=REQUEST_TIMEOUT,
                                 follow_redirects=False, headers=DEFAULT_TRANSPORT_HEADERS) as client:
         if source == 'youtube':
             target = normalize_youtube_channel_base_url(safe)+'/videos'
             target, html = await fetch_recent_html(target, source, client)
             root_url, root_html = target, html
+            sort_verified = True
         else:
             root_url, root_html = await fetch_recent_html(safe, source, client, expected_name=expected_name)
-            target, html = await _resolve_recent_videos_page(root_url, root_html, source, client)
+            target, html, sort_verified = await _resolve_recent_videos_page_ex(root_url, root_html, source, client)
         result = parse_profile_page(target, html)
         if source != 'youtube' and not _same_resource_url(target, root_url):
             _merge_root_identity(result, root_url, root_html)
         early_playlists_res = None
         early_yt_albums = None
-        if source in ('portal_grid', 'youtube'):
+        if source in ('portal_grid', 'youtube') and not skip_playlists:
             fallback_avatar_early = ''
             if isinstance(result.get('profile_data'), dict):
                 fallback_avatar_early = result['profile_data'].get('avatarUrl') or ''
@@ -1649,7 +1677,15 @@ async def read_recent_profile(url, expected_name=None, known_video_urls=(), know
         result['canonical_gifs'] = []
         result['gifs'] = {'status':'partial', 'items':[], 'loaded_count':0}
         result['albums'] = {'status':'partial', 'items':[], 'loaded_count':0}
-        result['recent_capabilities'] = {'videos':'source_latest', 'photos':'unverified', 'albums':'unverified', 'gifs':'unverified'}
+        result['recent_capabilities'] = {
+            'videos': 'source_latest' if sort_verified else 'source_listing',
+            'photos': 'unverified',
+            'albums': 'unverified',
+            'gifs': 'unverified',
+        }
+        result['sortVerified'] = bool(sort_verified)
+        if isinstance(result.get('profile_data'), dict):
+            result['profile_data']['sortVerified'] = bool(sort_verified)
         errors = []
         if source == 'portal_grid':
             await enrich_publication_dates(result, client, known_video_urls)
@@ -1710,7 +1746,9 @@ async def read_recent_profile(url, expected_name=None, known_video_urls=(), know
         fallback_avatar = result.get('cover_url') or ''
 
     playlists_res = {'items': [], 'raw_items': [], 'loaded_count': 0, 'complete': True, 'had_source': False}
-    if early_playlists_res is not None:
+    if skip_playlists:
+        pass
+    elif early_playlists_res is not None:
         playlists_res = early_playlists_res
     else:
         try:
@@ -1859,16 +1897,20 @@ async def hydrate_dates(request: HydrateDatesRequest):
         return {'dates': {}}
 
     cache = get_media_dates_cache()
-    cached = cache.get_cached_dates(safe_urls)
+    cached = await asyncio.to_thread(cache.get_cached_dates, safe_urls)
     out: dict[str, dict] = {}
     misses: list[str] = []
     for u in safe_urls:
         row = cached.get(u)
         if row is not None:
             if row.get('status') == 'ok' and row.get('published_at'):
+                c_prec = row.get('date_precision') or 'day'
+                c_pub = str(row['published_at'])
+                if c_prec == 'day' and 'T' in c_pub:
+                    c_pub = c_pub.split('T', 1)[0]
                 out[u] = {
-                    'publishedAt': row['published_at'],
-                    'precision': row.get('date_precision') or 'day',
+                    'publishedAt': c_pub,
+                    'precision': c_prec,
                     'source': row.get('date_source') or 'cache',
                 }
         else:
@@ -1890,19 +1932,22 @@ async def hydrate_dates(request: HydrateDatesRequest):
                     try:
                         resp = await client.get(u)
                     except Exception:
-                        cache.upsert_media_date(
+                        await asyncio.to_thread(
+                            cache.upsert_media_date,
                             url=u, provider=host, published_at=None,
                             date_precision='unknown', date_source='none', status='transient_err',
                         )
                         continue
                     if resp.status_code in (404, 410):
-                        cache.upsert_media_date(
+                        await asyncio.to_thread(
+                            cache.upsert_media_date,
                             url=u, provider=host, published_at=None,
                             date_precision='unknown', date_source='none', status='not_found',
                         )
                         continue
                     if resp.status_code in (403, 503):
-                        cache.upsert_media_date(
+                        await asyncio.to_thread(
+                            cache.upsert_media_date,
                             url=u, provider=host, published_at=None,
                             date_precision='unknown', date_source='none', status='challenge_err',
                         )
@@ -1912,17 +1957,22 @@ async def hydrate_dates(request: HydrateDatesRequest):
                     parsed = extract_generic_item_publication_date(resp.text[:1_500_000])
                     if parsed is not None:
                         prec = 'day' if parsed.get('precision') == 'day' else 'exact'
-                        cache.upsert_media_date(
-                            url=u, provider=host, published_at=parsed['value'],
+                        pub_val = str(parsed['value'])
+                        if prec == 'day' and 'T' in pub_val:
+                            pub_val = pub_val.split('T', 1)[0]
+                        await asyncio.to_thread(
+                            cache.upsert_media_date,
+                            url=u, provider=host, published_at=pub_val,
                             date_precision=prec, date_source='json_ld', status='ok',
                         )
                         out[u] = {
-                            'publishedAt': parsed['value'],
+                            'publishedAt': pub_val,
                             'precision': prec,
                             'source': 'json_ld',
                         }
                     else:
-                        cache.upsert_media_date(
+                        await asyncio.to_thread(
+                            cache.upsert_media_date,
                             url=u, provider=host, published_at=None,
                             date_precision='unknown', date_source='none', status='not_found',
                         )

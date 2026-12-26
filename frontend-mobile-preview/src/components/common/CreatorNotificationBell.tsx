@@ -13,11 +13,29 @@ interface CreatorNotificationBellProps {
   variant?: 'banner' | 'pill';
 }
 
+const LOCALE_SUBDOMAIN_RE = /^(?:www|m|mobile|pt|es|fr|de|it|ru|ja|ko|pl|nl|en)\./i;
+
 function normalizeUrl(raw: string): string {
   const cleaned = raw.trim();
   try {
     const parsed = new URL(cleaned);
-    return `${parsed.protocol}//${parsed.host.toLowerCase()}${parsed.pathname.replace(/\/+$/, '')}${parsed.search}`;
+    let host = parsed.host.toLowerCase().replace(LOCALE_SUBDOMAIN_RE, '');
+    if (host === 'twitter.com') host = 'x.com';
+    let path = parsed.pathname.replace(/\/+$/, '');
+    if (host === 'x.com' && path) {
+      const segs = path.split('/');
+      if (segs.length >= 2 && segs[1]) {
+        segs[1] = segs[1].replace(/^@+/, '').toLowerCase();
+        path = segs.join('/');
+      }
+    } else if ((host === 'youtube.com' || host === 'pinterest.com') && path) {
+      const segs = path.split('/');
+      if (segs.length >= 2 && segs[1].startsWith('@')) {
+        segs[1] = segs[1].toLowerCase();
+        path = segs.join('/');
+      }
+    }
+    return `${parsed.protocol.toLowerCase()}//${host}${path}${parsed.search}`;
   } catch {
     return cleaned.replace(/\/+$/, '');
   }

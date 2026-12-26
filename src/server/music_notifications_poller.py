@@ -504,15 +504,27 @@ async def poll_music_watches(
                 continue
 
             new_eps: list[dict[str, Any]] = []
+            prev_found = False
             for ep in episodes:
                 if str(ep["episode_id"]) == prev_id:
+                    prev_found = True
                     break
                 new_eps.append(ep)
 
             baselines[bkey] = latest_id
             baselines_dirty = True
 
-            fresh_eps = [ep for ep in new_eps if _is_podcast_episode_fresh(ep, now)]
+            if not prev_found:
+                # Avoid batch fail-open for undated episodes when prev_id fell out of the window:
+                # only accept episodes carrying a verified recent publication date.
+                fresh_eps = []
+                for ep in new_eps:
+                    raw_pub = ep.get("published_at") or ep.get("pubDate") or ep.get("pub_date")
+                    pub_dt = _parse_datetime_utc(str(raw_pub)) if raw_pub else None
+                    if pub_dt is not None and pub_dt >= now - timedelta(days=_PODCAST_FRESHNESS_DAYS):
+                        fresh_eps.append(ep)
+            else:
+                fresh_eps = [ep for ep in new_eps if _is_podcast_episode_fresh(ep, now)]
             if not fresh_eps:
                 continue
 

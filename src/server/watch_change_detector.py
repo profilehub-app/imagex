@@ -24,8 +24,18 @@ logger = logging.getLogger("imagex_notifications")
 
 _MAX_HEAD_ANCHORS = 5
 _MAX_PENDING_PER_SECTION = 40
-_MAX_NUMERIC_JUMP = 10_000_000_000_000  # Supports both sequential IDs and 64-bit X Snowflakes
+_SNOWFLAKE_THRESHOLD = 10**15
+_MAX_SNOWFLAKE_JUMP = 150_000_000_000_000_000  # ~365 days of 64-bit X/Twitter Snowflakes
+_MAX_SEQUENTIAL_JUMP = 10_000_000
+_APPROX_MAX_AGE = timedelta(days=14)
+_APPROX_GREY_ZONE_MIN = timedelta(days=2)
 _TRUSTED_DATE_PRECISIONS = frozenset({"exact", "day", "rss", "api"})
+
+
+def _max_numeric_jump(prev_max_nid: int) -> int:
+    if prev_max_nid > _SNOWFLAKE_THRESHOLD:
+        return _MAX_SNOWFLAKE_JUMP
+    return _MAX_SEQUENTIAL_JUMP
 
 
 def _ensure_utc(dt: datetime) -> datetime:
@@ -162,6 +172,13 @@ def evaluate_target_changes(
     if not grouped:
         return report
 
+    target_has_prior_history = (
+        any(v > 0 for v in counts_map.values())
+        or any(bool(s) for s in seen_ids_by_section.values())
+        or any(bool(v) for v in prev_anchors_map.values())
+        or any(v > 0 for v in prev_max_id_map.values())
+    )
+
     all_first = True
     for sec, sec_items in grouped.items():
         seen_set = set(seen_ids_by_section.get(sec) or set())
@@ -190,6 +207,31 @@ def evaluate_target_changes(
 
         if sec_first_scan:
             sec_report.items_to_mark_seen.extend(regular_items)
+            # If the target ALREADY completed its first scan in another section (and not force_first_scan),
+            # still alert items in this newly-appearing section that carry verified Layer 1 freshness proof.
+            if not force_first_scan and target_has_prior_history:
+                for it in regular_items:
+                    pub = getattr(it, "published_at", None)
+                    prec = str(getattr(it, "date_precision", "unknown") or "unknown").lower()
+                    if pub is None or prec == "approx_relative" or prec not in _TRUSTED_DATE_PRECISIONS:
+                        continue
+                    pub_utc = _ensure_utc(pub)
+                    if pub_utc > ref_now + timedelta(days=1):
+                        continue
+                    if prec == "day":
+                        if cutoff_enabled is not None and pub_utc.date() < cutoff_enabled.date():
+                            continue
+                        if pub_utc.date() < (ref_now - max_age_day).date():
+                            continue
+                    else:
+                        if cutoff_enabled is not None and pub_utc < cutoff_enabled:
+                            continue
+                        if pub_utc < (ref_now - max_age_exact):
+                            continue
+                    sec_report.confirmed_new.append(it)
+                    sec_report.reasons[str(it.item_id).strip()] = "layer1_temporal"
+                    report.fresh_items.append(it)
+                    all_first = False
             sec_report.new_head_anchors = [str(it.item_id).strip() for it in regular_items[:_MAX_HEAD_ANCHORS]]
             sec_report.new_max_numeric_id = _infer_monotonic_max_id(regular_items)
             sec_report.new_pending_map = {}
@@ -234,16 +276,23 @@ def evaluate_target_changes(
             if pub is None:
                 return False
             prec = str(getattr(it, "date_precision", "unknown") or "unknown").lower()
-            if prec == "approx_relative":
+            if prec == "approx_relative" or prec not in _TRUSTED_DATE_PRECISIONS:
                 return False
             pub_utc = _ensure_utc(pub)
-            max_age = max_age_day if prec == "day" else max_age_exact
+            # Reject nonsensical future dates (> 1 day ahead of reference clock)
+            if pub_utc > ref_now + timedelta(days=1):
+                return False
+            if prec == "day":
+                if cutoff_enabled is not None and pub_utc.date() < cutoff_enabled.date():
+                    return False
+                if pub_utc.date() < (ref_now - max_age_day).date():
+                    return False
+                return True
             if cutoff_enabled is not None and pub_utc < cutoff_enabled:
                 return False
-            if pub_utc < (ref_now - max_age):
+            if pub_utc < (ref_now - max_age_exact):
                 return False
-            # Accept explicit trusted precisions or unspecified precision when timestamp is real datetime
-            return prec in _TRUSTED_DATE_PRECISIONS or prec == "unknown"
+            return True
 
         def _has_layer2_proof(it: Any) -> bool:
             if prev_max_nid is None:
@@ -251,21 +300,37 @@ def evaluate_target_changes(
             nid = getattr(it, "numeric_id", None)
             if not isinstance(nid, int) or isinstance(nid, bool) or nid <= 0:
                 return False
-            return prev_max_nid < nid <= (prev_max_nid + _MAX_NUMERIC_JUMP)
+            return prev_max_nid < nid <= (prev_max_nid + _max_numeric_jump(prev_max_nid))
 
-        any_strong_proof = any(_has_layer1_proof(it) or _has_layer2_proof(it) for it in unseen_regular)
+        strong_proof_ids = {
+            str(it.item_id).strip()
+            for it in unseen_regular
+            if _has_layer1_proof(it) or _has_layer2_proof(it)
+        }
+        unseen_without_proof = [
+            it for it in unseen_regular if str(it.item_id).strip() not in strong_proof_ids
+        ]
 
         # Layer 4: Drift Guard (anti-redesign / URL format change / sudden sort switch)
-        if (
+        # Do NOT let a single item with strong proof disable drift_guard for unrelated unproved items.
+        drift_active = (
             seen_count >= 8
             and len(prev_anchors) >= 3
             and len(regular_items) >= 6
             and unseen_ratio > 0.60
             and len(surviving_anchors) == 0
-            and not any_strong_proof
-        ):
+            and len(unseen_without_proof) > 0
+        )
+        if drift_active:
             sec_report.drift_guard_triggered = True
             report.drift_guard_triggered = True
+            # Still confirm any items that genuinely carry Layer 1 or Layer 2 proof
+            strong_confirmed = [it for it in unseen_regular if str(it.item_id).strip() in strong_proof_ids]
+            for sit in strong_confirmed:
+                siid = str(sit.item_id).strip()
+                sec_report.confirmed_new.append(sit)
+                sec_report.reasons[siid] = "layer1_temporal" if _has_layer1_proof(sit) else "layer2_monotonic_id"
+                sec_report.items_to_mark_seen.append(sit)
             # Track drift signature in pending map; only re-anchor silently if seen twice consistently
             sig_key = f"__drift__:{'|'.join(str(it.item_id).strip() for it in regular_items[:3])}"
             if sig_key in prev_pending:
@@ -280,16 +345,25 @@ def evaluate_target_changes(
                 sec_report.new_pending_map = {}
             else:
                 logger.warning(
-                    "[NOTIF-WATCH] section=%s action=drift_guard ratio=%.2f items=%d (holding alerts)",
+                    "[NOTIF-WATCH] section=%s action=drift_guard ratio=%.2f items=%d (holding unproved alerts)",
                     sec,
                     unseen_ratio,
                     len(regular_items),
                 )
                 sec_report.new_head_anchors = list(prev_anchors)
                 sec_report.new_pending_map = {sig_key: now_iso}
-                # Only mark pinned items seen during drift hold
-            sec_report.new_max_numeric_id = prev_max_nid
+            # Advance high-water mark only if a confirmed strong-proof item pushed it higher
+            new_max_nid = prev_max_nid
+            for sit in strong_confirmed:
+                snid = getattr(sit, "numeric_id", None)
+                if isinstance(snid, int) and not isinstance(snid, bool) and snid > 0:
+                    if new_max_nid is None:
+                        new_max_nid = snid
+                    elif new_max_nid < snid <= (new_max_nid + _max_numeric_jump(new_max_nid)):
+                        new_max_nid = snid
+            sec_report.new_max_numeric_id = new_max_nid
             report.section_reports[sec] = sec_report
+            report.fresh_items.extend(sec_report.confirmed_new)
             report.updated_head_anchors[sec] = sec_report.new_head_anchors
             if sec_report.new_max_numeric_id is not None:
                 report.updated_max_numeric_id[sec] = sec_report.new_max_numeric_id
@@ -326,6 +400,8 @@ def evaluate_target_changes(
                 continue
 
             pub = getattr(it, "published_at", None)
+            prec = str(getattr(it, "date_precision", "unknown") or "unknown").lower()
+            nid = getattr(it, "numeric_id", None)
             layer1 = _has_layer1_proof(it)
             layer2 = _has_layer2_proof(it)
 
@@ -341,12 +417,47 @@ def evaluate_target_changes(
                 confirmed_seen_items.append(it)
                 continue
 
-            # If item has an explicit timestamp and FAILED Layer 1 (it is old/backfill), reject permanently!
-            if pub is not None and str(getattr(it, "date_precision", "")).lower() != "approx_relative":
+            # Reject items with numeric_id <= prev_max_nid before Layer 3 (stops forum bump false alerts)
+            if (
+                prev_max_nid is not None
+                and isinstance(nid, int)
+                and not isinstance(nid, bool)
+                and 0 < nid <= prev_max_nid
+            ):
+                sec_report.reasons[iid] = "stale_numeric_id"
                 confirmed_seen_items.append(it)
                 continue
 
-            # Layer 3: Structural Head-Diff Proof for undated items
+            # Close approx_relative loophole:
+            # - > 14d: permanently reject (stale_approx_relative) and mark seen
+            # - 2d..14d: depends on JSON-LD probe; do NOT mark seen if transient error or deferred by cap
+            # - <= 2d: only allow Layer 3 when order_mode == "verified_latest"
+            if prec == "approx_relative" and pub is not None:
+                approx_age = ref_now - _ensure_utc(pub)
+                if approx_age > _APPROX_MAX_AGE:
+                    sec_report.reasons[iid] = "stale_approx_relative"
+                    confirmed_seen_items.append(it)
+                    continue
+                if approx_age > _APPROX_GREY_ZONE_MIN:
+                    probe_status = str(getattr(it, "probe_status", "") or "").strip().lower()
+                    if probe_status in ("not_found", "blocked", "geo_blocked"):
+                        sec_report.reasons[iid] = "approx_relative_probe_negative"
+                        confirmed_seen_items.append(it)
+                    else:
+                        # Deferred by cap or transient error: leave unseen so next cycle can probe
+                        sec_report.reasons[iid] = "approx_relative_grey_zone_pending"
+                    continue
+                if order_mode != "verified_latest":
+                    sec_report.reasons[iid] = "approx_relative_unverified_order"
+                    confirmed_seen_items.append(it)
+                    continue
+
+            # If item has an explicit timestamp and FAILED Layer 1 (it is old/backfill/future), reject permanently!
+            if pub is not None and prec != "approx_relative":
+                confirmed_seen_items.append(it)
+                continue
+
+            # Layer 3: Structural Head-Diff Proof for undated items (or <=2d approx_relative on verified_latest)
             is_above_seen = idx < first_seen_idx
             if order_mode != "non_chronological" and is_above_seen and has_seen_continuity:
                 if order_mode == "verified_latest":
@@ -390,7 +501,7 @@ def evaluate_target_changes(
         if inferred_now is not None:
             if new_max_nid is None:
                 new_max_nid = inferred_now
-            elif inferred_now > new_max_nid and inferred_now <= (new_max_nid + _MAX_NUMERIC_JUMP):
+            elif inferred_now > new_max_nid and inferred_now <= (new_max_nid + _max_numeric_jump(new_max_nid)):
                 new_max_nid = inferred_now
 
         sec_report.items_to_mark_seen = confirmed_seen_items

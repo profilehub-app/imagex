@@ -57,9 +57,9 @@ def get_x_session_status() -> dict[str, Any]:
     """Return non-sensitive live X session status for UI honesty badges."""
     connected = False
     try:
-        from .server import _social_timeline_service  # type: ignore[attr-defined]
+        from .server import _social_timeline  # type: ignore[attr-defined]
 
-        connected = bool(getattr(_social_timeline_service, "context", None) is not None)
+        connected = bool(getattr(_social_timeline, "context", None) is not None)
     except Exception:
         connected = False
     has_profile = has_local_x_session_profile()
@@ -200,9 +200,9 @@ async def fetch_x_authenticated_profile(
     svc = social_service
     if svc is None:
         try:
-            from .server import _social_timeline_service  # type: ignore[attr-defined]
+            from .server import _social_timeline  # type: ignore[attr-defined]
 
-            svc = _social_timeline_service
+            svc = _social_timeline
         except Exception:
             svc = None
 

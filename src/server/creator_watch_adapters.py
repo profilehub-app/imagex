@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from collections import OrderedDict
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 import html
@@ -32,6 +33,12 @@ _DEFAULT_UA = (
 )
 _HTTP_TIMEOUT = httpx.Timeout(connect=6.0, read=10.0, write=6.0, pool=5.0)
 _MAX_BODY_BYTES = 2 * 1024 * 1024  # 2 MiB ceiling for feeds/pages
+MAX_PROBES_PER_CREATOR_PER_CYCLE = 3
+_YOUTUBE_CHANNEL_ID_CACHE_MAX = 512
+_YOUTUBE_CONSENT_COOKIES = (
+    "SOCS=CAISNQgDEitib3FfaWRlbnRpdHlmcm9udGVuZHVpc2VydmVyXzIwMjMwODI5LjA3X3AxGgJlbiACGgYIgJnPpwY; "
+    "CONSENT=YES+cb.20210328-17-p0.en+FX+667"
+)
 
 _ATOM_NS = "http://www.w3.org/2005/Atom"
 _YT_NS = "http://www.youtube.com/xml/schemas/2015"
@@ -78,10 +85,10 @@ _FORUM_DATE_DMY_RE = re.compile(r"^(\d{1,2})[-/](\d{1,2})[-/](\d{4})(?:[,\s]+(\d
 _FORUM_TODAY_YESTERDAY_RE = re.compile(r"^(today|yesterday|hoje|ontem)(?:[,\s]+(\d{1,2}):(\d{2})(?:\s*(am|pm))?)?$", re.IGNORECASE)
 _CHANNEL_ID_PATH_RE = re.compile(r"/channel/(UC[A-Za-z0-9_-]{20,})(?:/|$)")
 _CHANNEL_ID_META_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r'<meta[^>]+itemprop=["\']identifier["\'][^>]+content=["\'](UC[A-Za-z0-9_-]{20,})["\']', re.I),
-    re.compile(r'<meta[^>]+content=["\'](UC[A-Za-z0-9_-]{20,})["\'][^>]+itemprop=["\']identifier["\']', re.I),
     re.compile(r'<link[^>]+rel=["\']canonical["\'][^>]+href=["\']https?://[^"\']+/channel/(UC[A-Za-z0-9_-]{20,})["\']', re.I),
-    re.compile(r'"(?:channelId|externalId|browseId)"\s*:\s*"(UC[A-Za-z0-9_-]{20,})"'),
+    re.compile(r'<meta[^>]+itemprop=["\'](?:channelId|identifier)["\'][^>]+content=["\'](UC[A-Za-z0-9_-]{20,})["\']', re.I),
+    re.compile(r'<meta[^>]+content=["\'](UC[A-Za-z0-9_-]{20,})["\'][^>]+itemprop=["\'](?:channelId|identifier)["\']', re.I),
+    re.compile(r'"channelMetadataRenderer"\s*:\s*\{[^{}]{0,2000}?"externalId"\s*:\s*"(UC[A-Za-z0-9_-]{20,})"'),
 )
 _PIN_ID_RE = re.compile(r"/pin/(?:[^/]*?--)?(\d+)(?:/|$)", re.IGNORECASE)
 _IMG_SRC_RE = re.compile(r'<img[^>]+src=["\']([^"\']+)["\']', re.IGNORECASE)
@@ -115,6 +122,7 @@ class WatchedContentItem:
     author_name: str = ""
     media_count: int | None = None
     quality_badge: str = ""
+    probe_status: str = ""
 
     def effective_section(self) -> str:
         if self.section:
@@ -219,7 +227,7 @@ class _HostBackoffTracker:
 
 
 HOST_BACKOFF = _HostBackoffTracker()
-_YOUTUBE_CHANNEL_ID_CACHE: dict[str, str] = {}
+_YOUTUBE_CHANNEL_ID_CACHE: "OrderedDict[str, str]" = OrderedDict()
 
 
 def _normalize_url_key(url: str) -> str:
@@ -254,7 +262,7 @@ def _unit_to_timedelta(amount: int, unit: str) -> timedelta:
     return timedelta(0)
 
 
-def parse_published_at(raw: Any, *, now: datetime | None = None) -> datetime | None:
+def parse_published_at(raw: Any, *, now: datetime | None = None, date_order: str = "dmy") -> datetime | None:
     """Parse ISO-8601, RFC-2822, Unix epoch, or EN/PT relative timestamps into UTC datetime."""
     if raw is None:
         return None
@@ -329,7 +337,14 @@ def parse_published_at(raw: Any, *, now: datetime | None = None) -> datetime | N
     dmy_match = _FORUM_DATE_DMY_RE.match(lower)
     if dmy_match:
         p1, p2, year = int(dmy_match.group(1)), int(dmy_match.group(2)), int(dmy_match.group(3))
-        day, month = (p1, p2) if p1 > 12 or p2 <= 12 else (p2, p1)
+        if p1 > 12:
+            day, month = p1, p2
+        elif p2 > 12:
+            day, month = p2, p1
+        elif (date_order or "dmy").strip().lower() == "mdy":
+            month, day = p1, p2
+        else:
+            day, month = p1, p2
         hour = int(dmy_match.group(4) or 0)
         minute = int(dmy_match.group(5) or 0)
         ampm = (dmy_match.group(6) or "").lower()
@@ -832,22 +847,29 @@ async def resolve_youtube_channel_id(
     cache_key = _normalize_url_key(url)
     cached = _YOUTUBE_CHANNEL_ID_CACHE.get(cache_key)
     if cached:
+        _YOUTUBE_CHANNEL_ID_CACHE.move_to_end(cache_key)
         return cached
 
     response = await _conditional_get(
         url,
         client=client,
-        extra_headers={"Accept": "text/html,application/xhtml+xml"},
+        extra_headers={
+            "Accept": "text/html,application/xhtml+xml",
+            "Cookie": _YOUTUBE_CONSENT_COOKIES,
+        },
     )
     if response is None or response.status_code != 200:
         return ""
 
-    text = response.text[:600_000]
+    text = response.text[:_MAX_BODY_BYTES]
     for pattern in _CHANNEL_ID_META_PATTERNS:
         found = pattern.search(text)
         if found:
             channel_id = found.group(1)
             _YOUTUBE_CHANNEL_ID_CACHE[cache_key] = channel_id
+            _YOUTUBE_CHANNEL_ID_CACHE.move_to_end(cache_key)
+            while len(_YOUTUBE_CHANNEL_ID_CACHE) > _YOUTUBE_CHANNEL_ID_CACHE_MAX:
+                _YOUTUBE_CHANNEL_ID_CACHE.popitem(last=False)
             return channel_id
     return ""
 
@@ -1010,6 +1032,7 @@ async def fetch_x_profile(
         return CreatorFetchResult(items=[], etag=etag, last_modified=last_modified, adapter="x_public", tier="tier_c")
 
     # Engine 1: Local authenticated SocialTimeline session (zero paid API, exact Snowflake + UTC datetime)
+    session_auth_required = False
     if x_authenticated and client is None:
         try:
             from .x_watch_adapter import fetch_x_authenticated_profile
@@ -1028,11 +1051,12 @@ async def fetch_x_profile(
                     avatar_url=auth_avatar,
                 )
             if auth_req:
+                session_auth_required = True
                 logger.info("[NOTIF-WATCH] X session requires login for @%s", handle)
         except Exception as exc:
             logger.debug("X authenticated watcher skipped for @%s: %s", handle, exc)
 
-    # Engine 2: Public syndication / fxtwitter fallback (honestly badged Tier C Experimental)
+    # Engine 2: Public syndication fallback (honestly badged Tier C Experimental, unverified_top)
     syndication_url = f"https://syndication.twitter.com/srv/timeline-profile/screen-name/{handle}"
     response = await _conditional_get(
         syndication_url,
@@ -1063,76 +1087,31 @@ async def fetch_x_profile(
                     last_modified=new_lm,
                     not_modified=False,
                     adapter="x_public",
-                    section_orders={"posts": "verified_latest"},
+                    section_orders={"posts": "unverified_top"},
                     tier="tier_c",
                     http_status=200,
                 )
 
-    # Lightweight fxtwitter fallback (degrades cleanly when unauthenticated)
-    fx_url = f"https://api.fxtwitter.com/{handle}"
-    fx_resp = await _conditional_get(
-        fx_url,
-        client=client,
-        extra_headers={"Accept": "application/json"},
+    return CreatorFetchResult(
+        items=[],
+        etag=etag,
+        last_modified=last_modified,
+        adapter="x_public",
+        tier="tier_c",
+        http_status=0,
+        auth_required=session_auth_required,
     )
-    if fx_resp is not None and fx_resp.status_code == 200:
-        try:
-            payload = fx_resp.json()
-        except Exception:
-            payload = None
-        if isinstance(payload, dict):
-            tweets_raw = payload.get("tweets") or payload.get("timeline")
-            if isinstance(tweets_raw, list):
-                items = []
-                for tw in tweets_raw:
-                    if not isinstance(tw, dict):
-                        continue
-                    tid = str(tw.get("id") or tw.get("id_str") or "").strip()
-                    if not tid:
-                        continue
-                    title = str(tw.get("text") or tw.get("full_text") or "").strip()[:180]
-                    pub = parse_published_at(tw.get("created_at") or tw.get("created_timestamp"), now=now)
-                    t_url = str(tw.get("url") or f"https://x.com/{handle}/status/{tid}").strip()
-                    thumb = ""
-                    media = tw.get("media")
-                    if isinstance(media, dict):
-                        for key in ("photos", "videos", "all"):
-                            lst = media.get(key)
-                            if isinstance(lst, list) and lst and isinstance(lst[0], dict):
-                                thumb = str(lst[0].get("thumbnail_url") or lst[0].get("url") or "").strip()
-                                if thumb:
-                                    break
-                    items.append(
-                        WatchedContentItem(
-                            item_id=tid,
-                            title=title,
-                            url=t_url,
-                            published_at=pub,
-                            thumbnail_url=thumb,
-                            kind="post",
-                            section="posts",
-                            date_precision="exact" if pub is not None else "unknown",
-                            numeric_id=int(tid) if tid.isdigit() else None,
-                        )
-                    )
-                if items:
-                    return CreatorFetchResult(
-                        items=items,
-                        etag=etag,
-                        last_modified=last_modified,
-                        adapter="x_public",
-                        section_orders={"posts": "verified_latest"},
-                        tier="tier_c",
-                        http_status=200,
-                    )
-
-    return CreatorFetchResult(items=[], etag=etag, last_modified=last_modified, adapter="x_public", tier="tier_c", http_status=0)
 
 
 # ── 3. Pinterest RSS + Optional Session Adapter ──────────────────────────────
 
 
-def parse_pinterest_rss_xml(xml_payload: str | bytes, *, now: datetime | None = None) -> list[WatchedContentItem]:
+def parse_pinterest_rss_xml(
+    xml_payload: str | bytes,
+    *,
+    now: datetime | None = None,
+    expected_username: str = "",
+) -> list[WatchedContentItem]:
     raw_bytes = xml_payload.encode("utf-8", errors="ignore") if isinstance(xml_payload, str) else xml_payload
     if not raw_bytes or len(raw_bytes) > _MAX_BODY_BYTES or _UNSAFE_XML_RE.search(raw_bytes):
         return []
@@ -1142,6 +1121,12 @@ def parse_pinterest_rss_xml(xml_payload: str | bytes, *, now: datetime | None = 
         return []
 
     channel = root.find("channel")
+    if expected_username and channel is not None:
+        ch_link = (channel.findtext("link") or "").strip()
+        if ch_link:
+            ch_parsed = _parse_pinterest_target(ch_link)
+            if ch_parsed is not None and ch_parsed[0].lower() != expected_username.strip().lower():
+                return []
     nodes = channel.findall("item") if channel is not None else root.findall(".//item")
     items: list[WatchedContentItem] = []
 
@@ -1183,6 +1168,9 @@ def parse_pinterest_rss_xml(xml_payload: str | bytes, *, now: datetime | None = 
                 numeric_id=int(item_id) if item_id.isdigit() else None,
             )
         )
+    # Sort newest first when pubDate exists (preserve relative order for undated items)
+    min_dt = datetime.min.replace(tzinfo=timezone.utc)
+    items.sort(key=lambda x: (x.published_at is not None, x.published_at or min_dt), reverse=True)
     return items
 
 
@@ -1226,7 +1214,7 @@ async def fetch_pinterest_profile(
                 http_status=304,
             )
         if response.status_code == 200:
-            items = parse_pinterest_rss_xml(response.content, now=now)
+            items = parse_pinterest_rss_xml(response.content, now=now, expected_username=username)
             if items:
                 return CreatorFetchResult(
                     items=items,
@@ -1247,8 +1235,13 @@ async def fetch_pinterest_profile(
             from .pinterest_service import async_extract_profile, get_pinterest_session_manager
 
             session_mgr = get_pinterest_session_manager(get_app_base_dir() / "data")
-            status = session_mgr.get_status() if hasattr(session_mgr, "get_status") else {}
-            if isinstance(status, dict) and status.get("connected"):
+            is_auth = False
+            if hasattr(session_mgr, "has_authenticated_session"):
+                is_auth = bool(session_mgr.has_authenticated_session())
+            if not is_auth and hasattr(session_mgr, "get_session_status"):
+                st = session_mgr.get_session_status()
+                is_auth = bool(isinstance(st, dict) and st.get("authenticated"))
+            if is_auth:
                 payload = await async_extract_profile(
                     url,
                     max_pins=20,
@@ -1307,18 +1300,26 @@ def extract_watched_items_from_manifest(
 
     sections: list[tuple[str, Any]] = [
         ("video", manifest.get("canonical_videos")),
+        ("short", manifest.get("canonical_shorts")),
         ("album", manifest.get("canonical_albums")),
         ("playlist", manifest.get("canonical_playlists")),
         ("gif", manifest.get("canonical_gifs")),
         ("post", manifest.get("items")),
         ("post", manifest.get("posts")),
     ]
-    for bag_key, kind in (("videos", "video"), ("albums", "album"), ("playlists", "playlist"), ("gifs", "gif")):
+    for bag_key, kind in (
+        ("videos", "video"),
+        ("shorts", "short"),
+        ("albums", "album"),
+        ("playlists", "playlist"),
+        ("gifs", "gif"),
+    ):
         bag = manifest.get(bag_key)
         if isinstance(bag, dict):
             sections.append((kind, bag.get("items")))
 
     seen_ids: set[str] = set()
+    seen_urls: set[str] = set()
     items: list[WatchedContentItem] = []
 
     for kind, section in sections:
@@ -1326,6 +1327,7 @@ def extract_watched_items_from_manifest(
             continue
         sec_name = {
             "video": "videos",
+            "short": "shorts",
             "album": "albums",
             "playlist": "playlists",
             "gif": "gifs",
@@ -1352,10 +1354,13 @@ def extract_watched_items_from_manifest(
                 raw_url = str(entry.get("originalUrl") or entry.get("url") or entry.get("watchUrl") or "").strip()
                 if raw_url and base_url and raw_url.startswith("/"):
                     raw_url = urljoin(base_url, raw_url)
+                norm_entry_url = _normalize_url_key(raw_url) if raw_url else ""
                 ident = str(entry.get("id") or raw_url or "").strip()
-                if not ident or ident in seen_ids:
+                if not ident or ident in seen_ids or (norm_entry_url and norm_entry_url in seen_urls):
                     continue
                 seen_ids.add(ident)
+                if norm_entry_url:
+                    seen_urls.add(norm_entry_url)
                 title = str(entry.get("title") or entry.get("name") or "").strip()
                 thumb = str(
                     entry.get("thumbnailUrl")
@@ -1382,7 +1387,14 @@ def extract_watched_items_from_manifest(
                     pub = parse_published_at(raw_d, now=now)
                     if pub is not None:
                         if date_prec == "unknown":
-                            if date_key in ("timeAgo", "relativeDate") or (isinstance(raw_d, str) and re.search(r"\b(ago|há|atrás)\b", raw_d, re.I)):
+                            if date_key in ("timeAgo", "relativeDate") or (
+                                isinstance(raw_d, str)
+                                and re.search(
+                                    r"\b(ago|há|ha|atrás|atras|yesterday|ontem|just now|moments ago|agora mesmo|agora)\b",
+                                    raw_d,
+                                    re.I,
+                                )
+                            ):
                                 date_prec = "approx_relative"
                             elif isinstance(raw_d, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw_d.strip()):
                                 date_prec = "day"
@@ -1577,6 +1589,41 @@ async def fetch_generic_portal_head(
             new_etag = json_resp.headers.get("ETag") or json_resp.headers.get("etag") or etag
             new_lm = json_resp.headers.get("Last-Modified") or json_resp.headers.get("last-modified") or last_modified
             if json_resp.status_code == 304:
+                shorts_items: list[WatchedContentItem] = []
+                shorts_orders: dict[str, str] = {}
+                if (conn.profile or {}).get("shortsJsonPathTemplate"):
+                    shorts_url = build_portal_entity_page_url(
+                        entity_base, conn, sort="new", page=1, section="shorts"
+                    )
+                    shorts_resp = await _conditional_get(
+                        shorts_url,
+                        client=client,
+                        extra_headers={"Accept": "application/json"},
+                    )
+                    if shorts_resp is not None and shorts_resp.status_code == 200:
+                        try:
+                            shorts_payload = shorts_resp.json()
+                        except Exception:
+                            shorts_payload = None
+                        if isinstance(shorts_payload, dict):
+                            shorts_items = _watched_items_from_portal_json(
+                                shorts_payload, entity_base, conn, kind="short", section="shorts", now=now
+                            )
+                            shorts_orders["shorts"] = "verified_latest"
+                if shorts_items:
+                    shorts_items = _hydrate_items_from_cache(shorts_items, now=now)
+                    return CreatorFetchResult(
+                        items=shorts_items,
+                        etag=new_etag,
+                        last_modified=new_lm,
+                        not_modified=False,
+                        adapter="generic_portal",
+                        is_chronological=True,
+                        section_orders={"videos": "verified_latest", **shorts_orders},
+                        resolved_feed_url=json_url,
+                        tier="tier_a",
+                        http_status=200,
+                    )
                 return CreatorFetchResult(
                     items=[],
                     etag=new_etag,
@@ -1643,10 +1690,13 @@ async def fetch_generic_portal_head(
             return CreatorFetchResult(items=[], adapter="generic_portal", tier="tier_b", http_status=0)
         try:
             sig = inspect.signature(read_recent_profile)
+            call_kwargs: dict[str, Any] = {}
             if "page" in sig.parameters and "sort" in sig.parameters:
-                manifest = await read_recent_profile(profile_url, page=1, sort="latest")
-            else:
-                manifest = await read_recent_profile(profile_url)
+                call_kwargs["page"] = 1
+                call_kwargs["sort"] = "latest"
+            if "skip_playlists" in sig.parameters:
+                call_kwargs["skip_playlists"] = True
+            manifest = await read_recent_profile(profile_url, **call_kwargs)
         except TypeError:
             manifest = await read_recent_profile(profile_url)
         except httpx.HTTPStatusError as exc:
@@ -1672,20 +1722,48 @@ async def fetch_generic_portal_head(
     items = extract_watched_items_from_manifest(manifest, base_url=profile_url, now=now)
     items = _hydrate_items_from_cache(items, now=now)
 
-    # Verify real publication dates for top 3 undated candidates (bounded to 2 watch-page checks)
-    if any(it.published_at is None and it.url.startswith("https://") for it in items[:3]):
+    # Verify real publication dates for top undated OR grey-zone (2d-14d approx_relative) candidates
+    ref_dt = _ensure_utc(now) if now is not None else datetime.now(timezone.utc)
+    def _needs_date_probe(it: WatchedContentItem) -> bool:
+        if not it.url.startswith("https://"):
+            return False
+        if it.published_at is None:
+            return True
+        if it.date_precision == "approx_relative":
+            age = ref_dt - _ensure_utc(it.published_at)
+            return timedelta(days=2) < age <= timedelta(days=14)
+        return False
+
+    if any(_needs_date_probe(it) for it in items[:MAX_PROBES_PER_CREATOR_PER_CYCLE + 2]):
         try:
-            verified_head = await verify_unknown_candidate_dates(items[:3], client=client, now=now, max_checks=2)
+            head_slice = items[:MAX_PROBES_PER_CREATOR_PER_CYCLE + 2]
+            verified_head = await verify_unknown_candidate_dates(
+                head_slice, client=client, now=now, max_checks=MAX_PROBES_PER_CREATOR_PER_CYCLE
+            )
             if verified_head:
-                items = list(verified_head) + items[3:]
+                items = list(verified_head) + items[len(head_slice):]
         except Exception as exc:
-            logger.debug("Top-3 date verification skipped for %s: %s", profile_url, exc)
+            logger.debug("Top candidate date verification skipped for %s: %s", profile_url, exc)
 
     pd = manifest.get("profile_data") or {}
-    active_sort = str(pd.get("activeSort") or "").strip().lower()
+    active_sort = str(pd.get("activeSort") or manifest.get("activeSort") or "").strip().lower()
     caps = manifest.get("recent_capabilities") or {}
-    is_chronological = active_sort in ("new", "newest", "latest", "recent")
-    video_order = "verified_latest" if (is_chronological or caps.get("videos") == "source_latest") else "unverified_top"
+    sort_verified_raw = pd.get("sortVerified") if "sortVerified" in pd else manifest.get("sortVerified")
+    if sort_verified_raw is not None:
+        is_chronological = bool(sort_verified_raw) and active_sort in ("new", "newest", "latest", "recent", "")
+        video_order = "verified_latest" if (bool(sort_verified_raw) or caps.get("videos") == "source_latest") else "unverified_top"
+    else:
+        is_chronological = active_sort in ("new", "newest", "latest", "recent")
+        video_order = "verified_latest" if (is_chronological or caps.get("videos") == "source_latest") else "unverified_top"
+
+    shorts_sort = str(manifest.get("shortsSort") or pd.get("shortsSort") or "").strip().lower()
+    if shorts_sort and shorts_sort not in ("new", "newest", "latest", "recent"):
+        shorts_order = "unverified_top"
+    elif caps.get("shorts") == "source_latest":
+        shorts_order = "verified_latest"
+    else:
+        shorts_order = video_order if (not shorts_sort and sort_verified_raw is not False) else "unverified_top"
+
     album_order = "verified_latest" if caps.get("albums") == "source_latest" else "unverified_top"
     avatar = str(pd.get("avatarUrl") or manifest.get("cover_url") or "").strip()
 
@@ -1695,7 +1773,7 @@ async def fetch_generic_portal_head(
         is_chronological=video_order == "verified_latest",
         section_orders={
             "videos": video_order,
-            "shorts": video_order,
+            "shorts": shorts_order,
             "albums": album_order,
             "gifs": "unverified_top",
             "playlists": "unverified_top",
@@ -1747,7 +1825,38 @@ async def fetch_catalog_entity_head(
     if response.status_code != 200:
         return CreatorFetchResult(items=[], etag=etag, last_modified=last_modified, adapter="catalog_entity", tier="tier_b", http_status=response.status_code)
 
-    raw_items, _ = parse_catalog_html_items(response.text[:_MAX_BODY_BYTES], conn, base_url=str(response.url or url), current_page=1)
+    final_url = str(response.url or url)
+    final_path_low = (urlsplit(final_url).path or "").lower()
+    req_path_low = (urlsplit(url).path or "").lower()
+    if any(tok in final_path_low for tok in ("/search/", "/popular/")) and not any(
+        tok in req_path_low for tok in ("/search/", "/popular/")
+    ):
+        logger.warning("[NOTIF-WATCH] catalog_entity redirected %s -> %s (rejecting)", url, final_url)
+        return CreatorFetchResult(
+            items=[],
+            etag=etag,
+            last_modified=last_modified,
+            adapter="catalog_entity",
+            tier="tier_b",
+            http_status=0,
+            error_detail="redirected_to_listing",
+        )
+
+    _INVALID_CATALOG_NUM_IDS = frozenset({360, 480, 720, 1080, 1440, 2160, 4320})
+
+    def _extract_catalog_numeric_id(item_url_str: str) -> int | None:
+        path_str = urlsplit(item_url_str).path
+        for m in re.finditer(r"(\d{4,12})(?:[-/]|$)", path_str):
+            raw_num = m.group(1)
+            val = int(raw_num)
+            if val in _INVALID_CATALOG_NUM_IDS:
+                continue
+            if len(raw_num) == 4 and 1990 <= val <= 2099:
+                continue
+            return val
+        return None
+
+    raw_items, _ = parse_catalog_html_items(response.text[:_MAX_BODY_BYTES], conn, base_url=final_url, current_page=1)
     items: list[WatchedContentItem] = []
     for row in raw_items:
         item_url = str(row.get("albumUrl") or row.get("originalUrl") or "").strip()
@@ -1755,8 +1864,7 @@ async def fetch_catalog_entity_head(
             continue
         item_id = str(row.get("id") or item_url).strip()
         is_gif = row.get("type") == "gif" or row.get("mediaType") == "gif"
-        num_match = re.search(r"(\d{4,12})(?:[-/]|$)", urlsplit(item_url).path)
-        num_id = int(num_match.group(1)) if num_match else None
+        num_id = _extract_catalog_numeric_id(item_url)
         raw_cnt = row.get("photoCount")
         pub = parse_published_at(row.get("publishedAt"), now=now)
         date_prec = str(row.get("publicationDatePrecision") or ("exact" if pub is not None else "unknown"))
@@ -1803,16 +1911,28 @@ async def verify_unknown_candidate_dates(
     *,
     client: httpx.AsyncClient | None = None,
     now: datetime | None = None,
-    max_checks: int = 5,
+    max_checks: int = MAX_PROBES_PER_CREATOR_PER_CYCLE,
 ) -> list[WatchedContentItem]:
     """Verify real uploadDate/datePublished from watch pages, backed by persistent media_dates cache."""
     from .profile_hub_publication_dates import extract_portal_tube_publication_date
+
+    ref_dt = _ensure_utc(now) if now is not None else datetime.now(timezone.utc)
+
+    def _is_grey_zone_approx(it: WatchedContentItem) -> bool:
+        if it.published_at is None or it.date_precision != "approx_relative":
+            return False
+        age = ref_dt - _ensure_utc(it.published_at)
+        return timedelta(days=2) < age <= timedelta(days=14)
 
     cache = None
     cached_map: dict[str, dict[str, Any]] = {}
     try:
         cache = get_media_dates_cache()
-        probe_urls = [it.url for it in candidates if it.published_at is None and it.url.startswith("https://")]
+        probe_urls = [
+            it.url
+            for it in candidates
+            if it.url.startswith("https://") and (it.published_at is None or _is_grey_zone_approx(it))
+        ]
         if probe_urls:
             cached_map = cache.get_cached_dates(probe_urls, now=now)
     except Exception:
@@ -1821,57 +1941,54 @@ async def verify_unknown_candidate_dates(
     out: list[WatchedContentItem] = []
     checked = 0
     for item in candidates:
-        if item.published_at is not None or not item.url.startswith("https://"):
+        is_grey = _is_grey_zone_approx(item)
+        if (item.published_at is not None and not is_grey) or not item.url.startswith("https://"):
             out.append(item)
             continue
 
         cached_row = cached_map.get(item.url)
         if cached_row is not None:
-            if cached_row.get("status") == "ok" and cached_row.get("published_at"):
+            c_status = str(cached_row.get("status") or "")
+            if c_status == "ok" and cached_row.get("published_at"):
                 verified_dt = parse_published_at(cached_row["published_at"], now=now)
                 if verified_dt is not None:
                     out.append(
-                        WatchedContentItem(
-                            item_id=item.item_id,
-                            title=item.title,
-                            url=item.url,
+                        replace(
+                            item,
                             published_at=verified_dt,
-                            thumbnail_url=item.thumbnail_url,
-                            kind=item.kind,
-                            section=item.section,
                             date_precision=str(cached_row.get("date_precision") or "day"),
-                            numeric_id=item.numeric_id,
-                            is_pinned=item.is_pinned,
-                            author_name=item.author_name,
-                            media_count=item.media_count,
-                            quality_badge=item.quality_badge,
+                            probe_status="ok",
                         )
                     )
                     continue
-            # Cached negative result -> skip re-fetching
-            out.append(item)
+            # Cached negative result -> skip re-fetching, expose status for grey-zone handling
+            out.append(replace(item, probe_status=c_status or "not_found"))
             continue
 
         if checked >= max_checks:
-            out.append(item)
+            out.append(replace(item, probe_status="deferred") if is_grey else item)
             continue
 
         checked += 1
         resp = await _conditional_get(item.url, client=client, extra_headers={"Accept": "text/html,application/xhtml+xml"})
         provider_host = (urlsplit(item.url).hostname or "unknown").lower()
-        if resp is not None and resp.status_code == 200:
+        if resp is None:
+            out.append(replace(item, probe_status="transient_err") if is_grey else item)
+            continue
+        if resp.status_code == 200:
             parsed_info = extract_portal_tube_publication_date(resp.text[:_MAX_BODY_BYTES], now=now)
             if isinstance(parsed_info, dict):
                 raw_val = parsed_info.get("value") or parsed_info.get("raw")
                 verified_dt = parse_published_at(raw_val, now=now)
                 if verified_dt is not None:
                     prec = "day" if parsed_info.get("precision") == "day" else "exact"
+                    stored_pub = verified_dt.strftime("%Y-%m-%d") if prec == "day" else verified_dt.isoformat()
                     if cache is not None:
                         try:
                             cache.upsert_media_date(
                                 url=item.url,
                                 provider=provider_host,
-                                published_at=verified_dt.isoformat(),
+                                published_at=stored_pub,
                                 date_precision=prec,
                                 date_source="json_ld",
                                 status="ok",
@@ -1880,20 +1997,11 @@ async def verify_unknown_candidate_dates(
                         except Exception:
                             pass
                     out.append(
-                        WatchedContentItem(
-                            item_id=item.item_id,
-                            title=item.title,
-                            url=item.url,
+                        replace(
+                            item,
                             published_at=verified_dt,
-                            thumbnail_url=item.thumbnail_url,
-                            kind=item.kind,
-                            section=item.section,
                             date_precision=prec,
-                            numeric_id=item.numeric_id,
-                            is_pinned=item.is_pinned,
-                            author_name=item.author_name,
-                            media_count=item.media_count,
-                            quality_badge=item.quality_badge,
+                            probe_status="ok",
                         )
                     )
                     continue
@@ -1910,7 +2018,9 @@ async def verify_unknown_candidate_dates(
                     )
                 except Exception:
                     pass
-        elif resp is not None and resp.status_code in (404, 410) and cache is not None:
+            out.append(replace(item, probe_status="not_found") if is_grey else item)
+            continue
+        elif resp.status_code in (404, 410) and cache is not None:
             try:
                 cache.upsert_media_date(
                     url=item.url,
@@ -1923,7 +2033,9 @@ async def verify_unknown_candidate_dates(
                 )
             except Exception:
                 pass
-        elif resp is not None and resp.status_code in (403, 503) and cache is not None:
+            out.append(replace(item, probe_status="not_found") if is_grey else item)
+            continue
+        elif resp.status_code in (403, 503) and cache is not None:
             try:
                 cache.upsert_media_date(
                     url=item.url,
@@ -1936,7 +2048,9 @@ async def verify_unknown_candidate_dates(
                 )
             except Exception:
                 pass
-        out.append(item)
+            out.append(replace(item, probe_status="challenge_err") if is_grey else item)
+            continue
+        out.append(replace(item, probe_status="transient_err") if is_grey else item)
     return out
 
 
@@ -1979,13 +2093,16 @@ def parse_imgur_json(
                 entry.get("updated_at") or entry.get("created_at") or entry.get("datetime"),
                 now=now,
             )
+            thumb_url = ""
+            if m_url.startswith("https://i.imgur.com/") and not re.search(r"\.(?:mp4|webm|gifv)(?:\?|$)", m_url, re.I):
+                thumb_url = m_url
             items.append(
                 WatchedContentItem(
                     item_id=item_id,
                     title=title,
                     url=m_url,
                     published_at=pub,
-                    thumbnail_url=m_url if m_url.startswith("https://i.imgur.com/") else "",
+                    thumbnail_url=thumb_url,
                     kind="album",
                     section="albums",
                     date_precision="exact" if pub is not None else "unknown",
@@ -2015,8 +2132,21 @@ def parse_imgur_json(
         link = str(entry.get("link") or f"https://imgur.com/gallery/{eid}").strip()
         pub = parse_published_at(entry.get("datetime") or entry.get("created_at"), now=now)
         cover = str(entry.get("cover") or "").strip()
-        thumb = f"https://i.imgur.com/{cover}m.jpg" if cover else (link if "i.imgur.com" in link else "")
+        if cover:
+            thumb = f"https://i.imgur.com/{cover}m.jpg"
+        elif "i.imgur.com" in link and not re.search(r"\.(?:mp4|webm|gifv)(?:\?|$)", link, re.I):
+            thumb = link
+        else:
+            thumb = ""
         kind = "album" if entry.get("is_album") else ("gif" if entry.get("animated") else "post")
+        if entry.get("favorite") is True:
+            sec = "favorites"
+        elif kind == "album":
+            sec = "albums"
+        elif kind == "gif":
+            sec = "gifs"
+        else:
+            sec = "submissions" if target_kind == "user" else "posts"
         img_cnt = entry.get("images_count")
         items.append(
             WatchedContentItem(
@@ -2026,7 +2156,7 @@ def parse_imgur_json(
                 published_at=pub,
                 thumbnail_url=thumb,
                 kind=kind,
-                section="albums" if kind == "album" else ("gifs" if kind == "gif" else "posts"),
+                section=sec,
                 date_precision="exact" if pub is not None else "unknown",
                 media_count=int(img_cnt) if isinstance(img_cnt, int) and img_cnt > 0 else None,
             )
@@ -2102,7 +2232,13 @@ async def fetch_imgur_recent(
         last_modified=new_lm,
         not_modified=False,
         adapter="imgur_public",
-        section_orders={"albums": "verified_latest", "gifs": "verified_latest", "posts": "verified_latest"},
+        section_orders={
+            "albums": "verified_latest",
+            "gifs": "verified_latest",
+            "posts": "verified_latest",
+            "submissions": "verified_latest",
+            "favorites": "unverified_top",
+        },
         resolved_feed_url=api_url,
         tier="tier_b",
         http_status=200,
@@ -2135,16 +2271,23 @@ def parse_forum_rss_xml(
         link = (node.findtext("link") or "").strip()
         guid = (node.findtext("guid") or "").strip()
         item_id = guid or link
-        if not item_id or item_id in seen:
+        if not item_id:
             continue
-        seen.add(item_id)
         title = html.unescape((node.findtext("title") or "").strip())[:180]
         pub = parse_published_at(node.findtext("pubDate"), now=now)
         tm = _FORUM_NUMERIC_THREAD_ID_RE.search(link or item_id)
         num_id = int(next(g for g in tm.groups() if g)) if tm else None
+        # Unify RSS <-> HTML thread IDs so switching between RSS and HTML never duplicates alerts
+        if kind == "forum_thread" and num_id is not None:
+            unified_id = f"thread-{num_id}"
+        else:
+            unified_id = item_id
+        if unified_id in seen:
+            continue
+        seen.add(unified_id)
         items.append(
             WatchedContentItem(
-                item_id=item_id,
+                item_id=unified_id,
                 title=title,
                 url=link or guid,
                 published_at=pub,
@@ -2177,12 +2320,24 @@ def _extract_forum_first_post_image(node: Any, page_url: str) -> str:
     return ""
 
 
+def _build_forum_page_url(clean_url: str, page_num: int, *, is_xf: bool) -> str:
+    if page_num <= 1:
+        return clean_url
+    parsed = urlsplit(clean_url)
+    if "showthread.php" in parsed.path.lower():
+        clean_q = re.sub(r"(?:^|&)page=\d+", "", parsed.query or "").strip("&")
+        sep = "&" if clean_q else ""
+        return f"{parsed.scheme}://{parsed.netloc}{parsed.path}?{clean_q}{sep}page={page_num}"
+    suffix = f"/page-{page_num}" if is_xf else f"/page{page_num}"
+    return clean_url.rstrip("/") + suffix
+
+
 def _extract_forum_last_page_num_and_url(html_text: str, base_url: str) -> tuple[int, str, bool]:
     """Discover (last_page_num, last_page_url, is_xenforo_style) of a vBulletin or XenForo thread."""
     clean_base = normalize_forum_thread_url(base_url)
     best_page = 1
     best_url = clean_base
-    is_xenforo_style = False
+    is_xenforo_style = bool(re.search(r"/threads/[^/?#]+\.\d+", clean_base, re.I))
 
     for m in re.finditer(r'href=["\']([^"\']+?/page(-?)(\d+)(?:/|\?[^"\']*)?)["\']', html_text, re.IGNORECASE):
         href, hyphen, num_str = m.group(1), m.group(2), m.group(3)
@@ -2196,14 +2351,24 @@ def _extract_forum_last_page_num_and_url(html_text: str, base_url: str) -> tuple
             if hyphen == "-":
                 is_xenforo_style = True
 
+    if "showthread.php" in clean_base.lower():
+        for m in re.finditer(r'href=["\']([^"\']*?showthread\.php\?[^"\']*?[?&]page=(\d+)[^"\']*)["\']', html_text, re.IGNORECASE):
+            href, num_str = m.group(1), m.group(2)
+            try:
+                page_num = int(num_str)
+            except ValueError:
+                continue
+            if page_num > best_page:
+                best_page = page_num
+                best_url = urljoin(clean_base, html.unescape(href))
+
     of_match = re.search(r"Page\s+\d+\s+of\s+(\d+)", html_text, re.IGNORECASE)
     if of_match:
         try:
             total = int(of_match.group(1))
             if total > best_page:
                 best_page = total
-                suffix = f"/page-{total}" if is_xenforo_style else f"/page{total}"
-                best_url = clean_base.rstrip("/") + suffix
+                best_url = _build_forum_page_url(clean_base, total, is_xf=is_xenforo_style)
         except ValueError:
             pass
 
@@ -2263,12 +2428,15 @@ def parse_forum_thread_posts_html(
             )
         )
 
-    # 2. vBulletin (Viper / classic boards): li.postbitlegacy, div.postbitlegacy, div[id^='post_']
+    # 2. vBulletin (Viper / classic boards): match ONLY real post containers (^post_\d+$),
+    # excluding post_message_*, post_thanks_*, post_controls_*, etc.
     if not items:
         vb_posts = parser.css("li.postbitlegacy, div.postbitlegacy, div[id^='post_'], li[id^='post_']")
         for node in vb_posts:
             post_id = str(node.attributes.get("id") or "").strip()
-            if not post_id or post_id in seen:
+            if not re.fullmatch(r"post_\d+", post_id, re.IGNORECASE):
+                continue
+            if post_id in seen:
                 continue
             seen.add(post_id)
             num_m = _FORUM_NUMERIC_POST_ID_RE.search(post_id)
@@ -2418,16 +2586,16 @@ async def fetch_forum_thread(
     clean_url = normalize_forum_thread_url(url)
     is_xf = bool(re.search(r"/threads/[^/?#]+\.\d+", clean_url, re.I))
     known_page = max(1, int(last_known_page or 1))
-    start_url = clean_url
-    if known_page > 1:
-        suffix = f"/page-{known_page}" if is_xf else f"/page{known_page}"
-        start_url = clean_url.rstrip("/") + suffix
+    start_url = _build_forum_page_url(clean_url, known_page, is_xf=is_xf)
 
     response = await _conditional_get(
         start_url,
         client=client,
-        etag=etag if known_page > 1 else "",
-        last_modified=last_modified if known_page > 1 else "",
+        # Avoid 304 hiding a newly turned page (N -> N+1) when pagination is possible:
+        # only send conditional headers on the latest check when we already saw page > 1 and
+        # still allow discovering page turn via a fresh GET on page 1.
+        etag="",
+        last_modified="",
         extra_headers={"Accept": "text/html,application/xhtml+xml"},
         pace_low_seconds=2.0,
     )
@@ -2455,33 +2623,23 @@ async def fetch_forum_thread(
     discovered_page, last_page_url, _ = _extract_forum_last_page_num_and_url(page_html, clean_url)
     effective_page = max(known_page, discovered_page)
     if last_page_url and discovered_page > known_page and last_page_url != target_url:
+        # NEVER send page N's ETag/Last-Modified to page N+1!
         last_resp = await _conditional_get(
             last_page_url,
             client=client,
-            etag=etag,
-            last_modified=last_modified,
+            etag="",
+            last_modified="",
             extra_headers={"Accept": "text/html,application/xhtml+xml"},
             pace_low_seconds=2.0,
         )
         if last_resp is None:
             return CreatorFetchResult(items=[], etag=etag, last_modified=last_modified, adapter="forum_thread", last_known_page=known_page, tier="tier_b", http_status=0)
-        new_etag = last_resp.headers.get("ETag") or last_resp.headers.get("etag") or etag
-        new_lm = last_resp.headers.get("Last-Modified") or last_resp.headers.get("last-modified") or last_modified
-        if last_resp.status_code == 304:
-            return CreatorFetchResult(
-                items=[],
-                etag=new_etag,
-                last_modified=new_lm,
-                not_modified=True,
-                adapter="forum_thread",
-                last_known_page=effective_page,
-                tier="tier_b",
-                http_status=304,
-            )
+        new_etag = last_resp.headers.get("ETag") or last_resp.headers.get("etag") or ""
+        new_lm = last_resp.headers.get("Last-Modified") or last_resp.headers.get("last-modified") or ""
         if last_resp.status_code == 200:
             page_html = last_resp.text[:_MAX_BODY_BYTES]
             target_url = last_page_url
-    elif known_page == 1 and ((etag and new_etag and new_etag == etag) or (last_modified and new_lm and new_lm == last_modified)):
+    elif discovered_page == known_page and ((etag and new_etag and new_etag == etag) or (last_modified and new_lm and new_lm == last_modified)):
         return CreatorFetchResult(
             items=[],
             etag=new_etag or etag,
@@ -2612,13 +2770,17 @@ async def fetch_forum_member(
     client: httpx.AsyncClient | None = None,
     now: datetime | None = None,
 ) -> CreatorFetchResult:
-    """Watch a public forum member/uploader for newly started threads (detects login walls honestly)."""
+    """Watch a public forum member/uploader (vBulletin & XenForo /members/) for newly started threads."""
     parts = urlsplit((url or "").strip())
     path_and_q = parts.path + (f"?{parts.query}" if parts.query else "")
     uid = _extract_forum_member_uid(path_and_q)
     if not uid or not parts.scheme or not parts.netloc:
         return CreatorFetchResult(items=[], etag=etag, last_modified=last_modified, adapter="forum_member", tier="tier_b")
-    search_url = f"{parts.scheme}://{parts.netloc}/search.php?do=finduser&userid={uid}&contenttype=vBForum_Thread"
+    is_xf_member = "/members/" in parts.path.lower()
+    if is_xf_member:
+        search_url = f"{parts.scheme}://{parts.netloc}/search/member?user_id={uid}&content=thread"
+    else:
+        search_url = f"{parts.scheme}://{parts.netloc}/search.php?do=finduser&userid={uid}&contenttype=vBForum_Thread"
     resp = await _conditional_get(
         search_url,
         client=client,

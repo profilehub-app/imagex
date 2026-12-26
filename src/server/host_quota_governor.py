@@ -232,26 +232,60 @@ class HostQuotaGovernor:
         if client_rem is None and user_rem is None:
             return None
 
+        ref = now or datetime.now(timezone.utc)
+        if ref.tzinfo is None:
+            ref = ref.replace(tzinfo=timezone.utc)
+        user_reset_iso: str | None = None
+        if user_reset and user_reset > 1_000_000_000:
+            user_reset_iso = datetime.fromtimestamp(user_reset, tz=timezone.utc).isoformat()
+
+        # Keep daily ClientRemaining/ClientLimit strictly separated from hourly UserRemaining/UserReset.
+        # Do NOT let an hourly UserReset masquerade as the daily Client quota reset.
+        daily_reset_iso: str | None = None
+        if client_rem is not None:
+            next_utc_midnight = (ref + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+            daily_reset_iso = next_utc_midnight.isoformat()
+
         effective_rem = client_rem if client_rem is not None else user_rem
         effective_lim = client_lim if (client_lim and client_lim > 0) else 12500
-        reset_iso: str | None = None
-        if user_reset and user_reset > 1_000_000_000:
-            reset_iso = datetime.fromtimestamp(user_reset, tz=timezone.utc).isoformat()
+        effective_reset_iso = daily_reset_iso if client_rem is not None else user_reset_iso
 
         snap = {
             "remaining": effective_rem,
             "limit_total": effective_lim,
-            "reset_at": reset_iso,
+            "reset_at": effective_reset_iso,
+            "client_remaining": client_rem,
+            "client_limit": effective_lim if client_rem is not None else None,
+            "client_reset_at": daily_reset_iso,
+            "user_remaining": user_rem,
+            "user_reset_at": user_reset_iso,
         }
         with self._lock:
-            self._mem_imgur_quota = dict(snap)
+            merged = dict(self._mem_imgur_quota)
+            if client_rem is not None:
+                merged["client_remaining"] = client_rem
+                merged["client_limit"] = effective_lim
+                merged["client_reset_at"] = daily_reset_iso
+                merged["remaining"] = client_rem
+                merged["limit_total"] = effective_lim
+                merged["reset_at"] = daily_reset_iso
+            if user_rem is not None:
+                merged["user_remaining"] = user_rem
+                if client_rem is None and "client_remaining" not in merged:
+                    merged["remaining"] = user_rem
+            if user_reset_iso is not None:
+                merged["user_reset_at"] = user_reset_iso
+                if client_rem is None and "client_remaining" not in merged:
+                    merged["reset_at"] = user_reset_iso
+            self._mem_imgur_quota = merged
+            snap = dict(merged)
         if self._store is not None:
             try:
                 self._store.upsert_host_quota(
                     "api.imgur.com",
-                    remaining=effective_rem,
-                    limit_total=effective_lim,
-                    reset_at=reset_iso,
+                    remaining=snap.get("remaining"),
+                    limit_total=snap.get("limit_total"),
+                    reset_at=snap.get("reset_at"),
                 )
             except Exception:
                 pass
@@ -263,22 +297,39 @@ class HostQuotaGovernor:
         if blocked:
             return False, f"backoff:{rem_sec}s"
 
-        row = self._get_row("api.imgur.com")
-        if row is None or row.get("remaining") is None:
-            with self._lock:
-                row = dict(self._mem_imgur_quota) if self._mem_imgur_quota else None
-        if not row or row.get("remaining") is None:
-            return True, "ok"
-
-        remaining = int(row["remaining"])
-        limit_total = max(1, int(row.get("limit_total") or 12500))
-        ratio = remaining / limit_total
-
-        # Reset window expired? Allow probing again.
-        reset_dt = _parse_iso_utc(row.get("reset_at"))
         ref = now or datetime.now(timezone.utc)
         if ref.tzinfo is None:
             ref = ref.replace(tzinfo=timezone.utc)
+
+        with self._lock:
+            mem = dict(self._mem_imgur_quota) if self._mem_imgur_quota else {}
+
+        # Enforce hourly user window separately when present (never bypasses daily Client quota!)
+        user_rem = mem.get("user_remaining")
+        user_reset_dt = _parse_iso_utc(mem.get("user_reset_at"))
+        if user_rem is not None and int(user_rem) <= 0:
+            if user_reset_dt is None or user_reset_dt > ref:
+                return False, f"imgur_user_hourly_exhausted({user_rem})"
+
+        row = self._get_row("api.imgur.com")
+        if mem.get("client_remaining") is not None:
+            remaining = int(mem["client_remaining"])
+            limit_total = max(1, int(mem.get("client_limit") or 12500))
+            reset_dt = _parse_iso_utc(mem.get("client_reset_at"))
+        elif row is not None and row.get("remaining") is not None:
+            remaining = int(row["remaining"])
+            limit_total = max(1, int(row.get("limit_total") or 12500))
+            reset_dt = _parse_iso_utc(row.get("reset_at"))
+        elif mem.get("remaining") is not None:
+            remaining = int(mem["remaining"])
+            limit_total = max(1, int(mem.get("limit_total") or 12500))
+            reset_dt = _parse_iso_utc(mem.get("reset_at"))
+        else:
+            return True, "ok"
+
+        ratio = remaining / limit_total
+
+        # Reset window expired? Allow probing again.
         if reset_dt is not None and reset_dt <= ref:
             return True, "reset_elapsed"
 

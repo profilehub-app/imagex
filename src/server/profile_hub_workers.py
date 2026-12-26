@@ -133,11 +133,68 @@ def image_url(
     return None
 
 
-def extract_portal_grid_videos_lexbor(source_url: str, html: str | LexborHTMLParser):
+class _ScopedVideoResult(tuple):
+    """Tuple subclass (canonical, raw) carrying strict_watch_scope metadata without breaking unpacking."""
+
+    container_not_found: bool
+
+    def __new__(cls, pair, *, container_not_found: bool = False):
+        inst = super().__new__(cls, pair)
+        inst.container_not_found = bool(container_not_found)
+        return inst
+
+
+def _uploader_match_state(source_url: str, uploader_url: str) -> str:
+    """Return 3-state uploader match: 'match', 'mismatch', or 'missing'."""
+    if not uploader_url:
+        return "missing"
+    src_segs = [s.lower() for s in urlsplit(source_url).path.split("/") if s]
+    up_segs = [s.lower() for s in urlsplit(uploader_url).path.split("/") if s]
+    if not src_segs or not up_segs:
+        return "missing"
+    # Compare meaningful trailing slug segments (skip generic listing suffixes)
+    skip = {"videos", "newest", "best", "uploaded-videos", "shorts", "photos", "profile", "model", "users", "user", "pornstar", "pornstars", "channels", "channel", "creator", "creators", "amateur"}
+    src_id = next((s for s in reversed(src_segs) if s not in skip and not s.isdigit()), src_segs[-1])
+    up_id = next((s for s in reversed(up_segs) if s not in skip and not s.isdigit()), up_segs[-1])
+    if src_id and up_id and (src_id == up_id or src_id.rstrip("/") == up_id.rstrip("/")):
+        return "match"
+    return "mismatch"
+
+
+def extract_portal_grid_videos_lexbor(
+    source_url: str,
+    html: str | LexborHTMLParser,
+    *,
+    strict_watch_scope: bool = False,
+):
     """Extract canonical and raw video card lists from a single PortalGrid listing page."""
     tree = html if isinstance(html, LexborHTMLParser) else LexborHTMLParser(html)
     canonical, raw = [], []
-    for node in tree.css("div.mb"):
+    if strict_watch_scope:
+        scope_root = tree.css_first(
+            "#vidresults, .mozaique, .thumb-list, .profile-videos, #profile-videos, main"
+        )
+        if scope_root is None:
+            return _ScopedVideoResult(([], []), container_not_found=True)
+        # Exclude related/recommended/ad/carousel/sidebar subtrees
+        candidate_nodes = []
+        for node in scope_root.css("div.mb"):
+            anc = node.parent
+            skip_node = False
+            depth = 0
+            while anc is not None and depth < 6:
+                anc_id = (anc.attributes.get("id") or "").lower()
+                anc_cls = (anc.attributes.get("class") or "").lower()
+                if any(tok in anc_id or tok in anc_cls for tok in ("related", "recommend", "carousel", "sidebar", "advert", "sponsor", "promo", "upsell")):
+                    skip_node = True
+                    break
+                anc = anc.parent
+                depth += 1
+            if not skip_node:
+                candidate_nodes.append(node)
+    else:
+        candidate_nodes = tree.css("div.mb")
+    for node in candidate_nodes:
         node_classes = set((node.attributes.get("class") or "").lower().split())
         if node_classes & {"mbplaylist", "mbphoto", "mbphoto2"}:
             continue
@@ -177,7 +234,7 @@ def extract_portal_grid_videos_lexbor(source_url: str, html: str | LexborHTMLPar
         v_res = hd_sp.text(separator="", strip=True) if hd_sp is not None else ""
         v_views = vie_sp.text(separator="", strip=True) if vie_sp is not None else ""
 
-        canonical.append({
+        card_obj = {
             "id": f"v-{v_id}" if v_id else "",
             "title": v_title,
             "subtitle": v_views if v_views else v_res,
@@ -188,7 +245,14 @@ def extract_portal_grid_videos_lexbor(source_url: str, html: str | LexborHTMLPar
             "type": "video",
             "originalUrl": v_url,
             "streamUrl": f"/api/proxy-video-stream?url={v_url}",
-        })
+        }
+        if strict_watch_scope:
+            up_link = node.css_first(".mbprof a, .profile-link a, a[href*='/profile/'], a[href*='/pornstar/'], a[href*='/channel/']")
+            up_url = http_url(source_url, up_link.attributes.get("href", "") or "") if up_link is not None else ""
+            if up_url:
+                card_obj["uploaderUrl"] = up_url
+            card_obj["uploaderMatch"] = _uploader_match_state(source_url, up_url or "")
+        canonical.append(card_obj)
         raw.append({
             "key": v_url,
             "source_url": v_url,
@@ -197,6 +261,8 @@ def extract_portal_grid_videos_lexbor(source_url: str, html: str | LexborHTMLPar
             "duration": v_dur,
             "resolution": v_res,
         })
+    if strict_watch_scope:
+        return _ScopedVideoResult((canonical, raw), container_not_found=False)
     return canonical, raw
 
 
@@ -1285,18 +1351,47 @@ def extract_portal_tube_max_video_page(html: str | LexborHTMLParser) -> int:
     return max_p
 
 
-def extract_portal_tube_videos_lexbor(source_url: str, html: str | LexborHTMLParser):
+def extract_portal_tube_videos_lexbor(
+    source_url: str,
+    html: str | LexborHTMLParser,
+    *,
+    strict_watch_scope: bool = False,
+):
     """Extract canonical and raw video card lists from a PortalTube listing or profile page."""
     tree = html if isinstance(html, LexborHTMLParser) else LexborHTMLParser(html)
     _decompose_portal_tube_sitewide(tree)
     canonical, raw = [], []
     seen = set()
 
-    nodes = tree.css("li.videoBox, li.pcVideoListItem")
+    if strict_watch_scope:
+        scope_root = tree.css_first(
+            "#profileVideos, #videosTab, .profileVideos, #showAllChanelVideos, "
+            "ul.videos.search-video-thumbs, ul#mostRecentVideosSection, ul#videoListSearchResult, "
+            ".videoListWrapper, #profileContent"
+        )
+        if scope_root is None:
+            return _ScopedVideoResult(([], []), container_not_found=True)
+        nodes = []
+        for n in scope_root.css("li.videoBox, li.pcVideoListItem"):
+            anc = n.parent
+            skip_node = False
+            depth = 0
+            while anc is not None and depth < 6:
+                anc_id = (anc.attributes.get("id") or "").lower()
+                anc_cls = (anc.attributes.get("class") or "").lower()
+                if any(tok in anc_id or tok in anc_cls for tok in ("related", "recommend", "carousel", "sidebar", "advert", "sponsor", "promo", "upsell")):
+                    skip_node = True
+                    break
+                anc = anc.parent
+                depth += 1
+            if not skip_node:
+                nodes.append(n)
+    else:
+        nodes = tree.css("li.videoBox, li.pcVideoListItem")
     if not nodes:
         empty = tree.css_first(".noResults, .noResult, .noVideo, .noVideos")
         if empty is not None:
-            return [], []
+            return _ScopedVideoResult(([], []), container_not_found=False) if strict_watch_scope else ([], [])
 
     for node in nodes:
         link = node.css_first('a[href*="/view_video.php"]')
@@ -1359,11 +1454,14 @@ def extract_portal_tube_videos_lexbor(source_url: str, html: str | LexborHTMLPar
 
         uploader_el = node.css_first(".videoUploaderBlock a, .usernameWrap a, a.usernameWrap")
         uploader = uploader_el.text(separator=" ", strip=True) if uploader_el else ""
+        uploader_url = ""
+        if strict_watch_scope and uploader_el is not None:
+            uploader_url = http_url(source_url, uploader_el.attributes.get("href") or "") or ""
 
         sub_parts = [p for p in (dur, res or "HD", views, time_ago) if p]
         subtitle = " • ".join(sub_parts[:3]) if sub_parts else ""
 
-        canonical.append({
+        card_obj = {
             "id": f"v-{v_id}",
             "title": title.strip(),
             "subtitle": subtitle,
@@ -1377,7 +1475,12 @@ def extract_portal_tube_videos_lexbor(source_url: str, html: str | LexborHTMLPar
             "type": "video",
             "originalUrl": v_url,
             "streamUrl": f"/api/proxy-video-stream?url={v_url}",
-        })
+        }
+        if strict_watch_scope:
+            if uploader_url:
+                card_obj["uploaderUrl"] = uploader_url
+            card_obj["uploaderMatch"] = _uploader_match_state(source_url, uploader_url)
+        canonical.append(card_obj)
         raw.append({
             "kind": "video",
             "media_key": v_url,
@@ -1391,6 +1494,8 @@ def extract_portal_tube_videos_lexbor(source_url: str, html: str | LexborHTMLPar
             "uploader": uploader,
             "evidence": "portal_tube video card",
         })
+    if strict_watch_scope:
+        return _ScopedVideoResult((canonical, raw), container_not_found=False)
     return canonical, raw
 
 
@@ -2113,7 +2218,12 @@ def detect_structural_profile_platform(html: str, tree: LexborHTMLParser | None 
     return None
 
 
-def extract_portal_state_videos_lexbor(source_url: str, html: str | LexborHTMLParser | dict) -> tuple[list, list]:
+def extract_portal_state_videos_lexbor(
+    source_url: str,
+    html: str | LexborHTMLParser | dict,
+    *,
+    strict_watch_scope: bool = False,
+) -> tuple[list, list]:
     """Extract canonical and raw video items from PortalState profile or subpages."""
     if isinstance(html, dict):
         initials = html
@@ -2130,6 +2240,7 @@ def extract_portal_state_videos_lexbor(source_url: str, html: str | LexborHTMLPa
 
     # 1. From window.initials
     v_props = []
+    _SKIP_STATE_KEYS = ("related", "recommend", "advert", "sponsor", "promo", "upsell", "carousel", "sidebar", "suggested")
 
     def _collect_video_thumb_props(obj: Any, depth: int = 0) -> None:
         if depth > 7:
@@ -2146,12 +2257,16 @@ def extract_portal_state_videos_lexbor(source_url: str, html: str | LexborHTMLPa
             for key, val in obj.items():
                 if key in ("videoListProps", "videoThumbProps"):
                     continue
+                if strict_watch_scope and any(tok in str(key).lower() for tok in _SKIP_STATE_KEYS):
+                    continue
                 if isinstance(val, dict):
                     _collect_video_thumb_props(val, depth + 1)
                 elif depth == 0 and isinstance(val, list) and ("video" in str(key).lower() or "thumb" in str(key).lower()):
                     v_props.extend(val)
 
     _collect_video_thumb_props(initials)
+
+    found_state_container = bool(v_props)
 
     for vp in v_props:
         if not isinstance(vp, dict):
@@ -2204,6 +2319,17 @@ def extract_portal_state_videos_lexbor(source_url: str, html: str | LexborHTMLPa
         if preview_clip:
             card["previewVideoUrl"] = preview_clip
             card["previewClip"] = preview_clip
+        if strict_watch_scope:
+            up_url = str(
+                vp.get("landingURL")
+                or vp.get("authorUrl")
+                or vp.get("ownerUrl")
+                or (vp.get("author", {}).get("url") if isinstance(vp.get("author"), dict) else "")
+                or ""
+            ).strip()
+            if up_url:
+                card["uploaderUrl"] = up_url
+            card["uploaderMatch"] = _uploader_match_state(source_url, up_url)
         canonical.append(card)
         raw.append({
             "key": p_url,
@@ -2219,7 +2345,32 @@ def extract_portal_state_videos_lexbor(source_url: str, html: str | LexborHTMLPa
         })
 
     # 2. Fallback to DOM elements
-    for c in tree.css(".video-thumb, [data-video-id]"):
+    if strict_watch_scope:
+        dom_scope = tree.css_first(
+            ".video-list, .thumb-list, .profile-videos, #profile-videos, [data-role='profile-videos'], main"
+        )
+        if not found_state_container and dom_scope is None:
+            return _ScopedVideoResult(([], []), container_not_found=True)
+        dom_nodes = []
+        if dom_scope is not None:
+            for n in dom_scope.css(".video-thumb, [data-video-id]"):
+                anc = n.parent
+                skip_node = False
+                depth = 0
+                while anc is not None and depth < 6:
+                    anc_id = (anc.attributes.get("id") or "").lower()
+                    anc_cls = (anc.attributes.get("class") or "").lower()
+                    if any(tok in anc_id or tok in anc_cls for tok in ("related", "recommend", "carousel", "sidebar", "advert", "sponsor", "promo", "upsell")):
+                        skip_node = True
+                        break
+                    anc = anc.parent
+                    depth += 1
+                if not skip_node:
+                    dom_nodes.append(n)
+    else:
+        dom_nodes = tree.css(".video-thumb, [data-video-id]")
+
+    for c in dom_nodes:
         a = c.css_first("a.video-thumb__image-container, a[href*='/videos/']")
         if not a:
             continue
@@ -2275,6 +2426,12 @@ def extract_portal_state_videos_lexbor(source_url: str, html: str | LexborHTMLPa
         if preview_clip:
             card["previewVideoUrl"] = preview_clip
             card["previewClip"] = preview_clip
+        if strict_watch_scope:
+            up_link = c.css_first(".video-thumb-uploader a, a[href*='/users/'], a[href*='/creators/'], a[href*='/pornstars/'], a[href*='/channels/']")
+            up_url = http_url(source_url, up_link.attributes.get("href") or "") if up_link is not None else ""
+            if up_url:
+                card["uploaderUrl"] = up_url
+            card["uploaderMatch"] = _uploader_match_state(source_url, up_url or "")
         canonical.append(card)
         raw.append({
             "key": v_url,
@@ -2288,6 +2445,8 @@ def extract_portal_state_videos_lexbor(source_url: str, html: str | LexborHTMLPa
             "metadataStatus": "fetched" if date_str else "pending",
         })
 
+    if strict_watch_scope:
+        return _ScopedVideoResult((canonical, raw), container_not_found=False)
     return canonical, raw
 
 

@@ -188,11 +188,28 @@ def _default_state() -> dict[str, Any]:
     }
 
 
+_LOCALE_SUBDOMAIN_RE = re.compile(r"^(?:www|m|mobile|pt|es|fr|de|it|ru|ja|ko|pl|nl|en)\.", re.IGNORECASE)
+
+
 def _normalize_url(url: str) -> str:
     value = (url or "").strip()
     parts = urlsplit(value)
     if parts.scheme in ("http", "https") and parts.netloc:
-        return f"{parts.scheme}://{parts.netloc.lower()}{parts.path.rstrip('/')}" + (
+        host = _LOCALE_SUBDOMAIN_RE.sub("", parts.netloc.lower())
+        if host == "twitter.com":
+            host = "x.com"
+        path = parts.path.rstrip("/")
+        if host == "x.com" and path:
+            segs = path.split("/")
+            if len(segs) >= 2 and segs[1]:
+                segs[1] = segs[1].lstrip("@").lower()
+                path = "/".join(segs)
+        elif host in ("youtube.com", "pinterest.com") and path:
+            segs = path.split("/")
+            if len(segs) >= 2 and segs[1].startswith("@"):
+                segs[1] = segs[1].lower()
+                path = "/".join(segs)
+        return f"{parts.scheme.lower()}://{host}{path}" + (
             f"?{parts.query}" if parts.query else ""
         )
     return value.rstrip("/")
@@ -338,6 +355,7 @@ class NotificationsService:
             cadence = int(self._config.get("watchCadenceSeconds", _DEFAULT_WATCH_CADENCE_SECONDS))
             active_subs = len(self._state.get("subscriptions") or [])
             ntfy_configured = bool(self._config.get("ntfyEnabled") and self._config.get("ntfyTopic"))
+        locked = self._is_safe_mode_locked()
         return {
             "creatorWatchEnabled": creator_enabled,
             "musicReleasesEnabled": music_releases,
@@ -345,7 +363,7 @@ class NotificationsService:
             "watchCadenceSeconds": cadence,
             "activeSubscriptions": active_subs,
             "ntfyConfigured": ntfy_configured,
-            "targets": self.store.get_health_summary(),
+            "targets": self.store.get_health_summary(exclude_nsfw=locked),
         }
 
     @staticmethod
@@ -596,10 +614,24 @@ class NotificationsService:
                 if normalized not in current:
                     current.append(normalized)
             else:
-                current = [u for u in current if u != normalized]
+                current = [u for u in current if _normalize_url(u) != normalized]
             self._config["mutedCreators"] = current
             self._save_config()
             result = self.get_config(safe_mode_enabled=safe_mode_enabled)
+        # Keep watch_targets.paused synchronized with mutedCreators
+        for tk_cand in (f"creator:{normalized}", normalized):
+            try:
+                existing = self.store.get_target(tk_cand)
+                if existing is not None:
+                    self.store.upsert_target(tk_cand, paused=bool(muted))
+            except Exception:
+                pass
+        try:
+            for row in self.store.list_targets(kind="creator"):
+                if _normalize_url(str(row.get("url_or_id") or "")) == normalized:
+                    self.store.upsert_target(str(row["target_key"]), paused=bool(muted))
+        except Exception:
+            pass
         self.trigger_scheduler_wakeup("creator_muted_toggled")
         return result
 
@@ -1172,7 +1204,20 @@ class NotificationsService:
             ntfy_topic = str(self._config.get("ntfyTopic") or "")
             ntfy_token = str(self._config.get("ntfyToken") or "")
 
-        payload = build_external_push_payload(item, discreet=discreet, language=language)
+        # Compute unread visible badgeCount for OS app badge when not discreet
+        effective_item = dict(item)
+        if not discreet and "badgeCount" not in effective_item:
+            with self._lock:
+                unread = sum(
+                    1
+                    for f_it in (self._state.get("feed") or [])
+                    if not f_it.get("isRead")
+                    and not (locked and f_it.get("isNsfw"))
+                    and not (music_locked and f_it.get("category") == "music")
+                )
+            effective_item["badgeCount"] = unread
+
+        payload = build_external_push_payload(effective_item, discreet=discreet, language=language)
         web_sent = 0
         web_pruned = 0
         ntfy_sent = False
@@ -1181,9 +1226,14 @@ class NotificationsService:
         if channel in ("all", "web_push") and subscriptions:
             vapid = self.get_vapid_keys()
             expired_endpoints: list[str] = []
-            for sub in subscriptions:
-                result = await send_web_push(sub, payload, vapid, client=client)
-                if result.ok:
+            results = await asyncio.gather(
+                *(send_web_push(sub, payload, vapid, client=client) for sub in subscriptions),
+                return_exceptions=True,
+            )
+            for sub, result in zip(subscriptions, results):
+                if isinstance(result, BaseException):
+                    errors.append(str(result))
+                elif result.ok:
                     web_sent += 1
                 elif result.expired:
                     expired_endpoints.append(str(sub.get("endpoint") or ""))

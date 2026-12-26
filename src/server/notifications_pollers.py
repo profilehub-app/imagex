@@ -28,7 +28,7 @@ from .creator_watch_adapters import (
 )
 from .host_quota_governor import get_host_quota_governor
 from .integrated_sources_service import _BUILTIN_PLATFORMS
-from .notifications_service import NotificationsService, format_digest_message
+from .notifications_service import NotificationsService, _normalize_url as _svc_normalize_url, format_digest_message
 from .profile_favorites_service import load_favorite_profiles
 from .profile_hub_recent import read_recent_profile, recent_source
 from .timeline_search_providers import list_search_providers
@@ -62,13 +62,7 @@ def get_announcements_url() -> str:
 
 
 def _normalize_url(url: str) -> str:
-    value = (url or "").strip()
-    parts = urlsplit(value)
-    if parts.scheme in ("http", "https") and parts.netloc:
-        return f"{parts.scheme}://{parts.netloc.lower()}{parts.path.rstrip('/')}" + (
-            f"?{parts.query}" if parts.query else ""
-        )
-    return value.rstrip("/")
+    return _svc_normalize_url(url)
 
 
 def _safe_https_url(raw: Any) -> str:
@@ -1249,7 +1243,73 @@ async def poll_creator_watch(
         if fetcher is None and http_status == 200:
             governor.record_success(raw_url, status_code=200)
 
-        recent_items = fetch_result.items[:_WATCH_WINDOW]
+        # Apply _WATCH_WINDOW PER SECTION so >40 videos never truncate albums/shorts/gifs!
+        per_section_buckets: dict[str, list[WatchedContentItem]] = {}
+        recent_items: list[WatchedContentItem] = []
+        for it in fetch_result.items:
+            sec_k = it.effective_section()
+            bucket = per_section_buckets.setdefault(sec_k, [])
+            if len(bucket) < _WATCH_WINDOW:
+                bucket.append(it)
+                recent_items.append(it)
+
+        # Treat http_status == 0 (no not_modified and no items) as error/deferral, NEVER HTTP 200 / poll_ok!
+        if not recent_items and http_status == 0:
+            err_msg = str(getattr(fetch_result, "error_detail", "") or "empty_or_deferred_fetch")[:240]
+            is_deferred = err_msg in ("deferred", "redirected_to_listing")
+            if fetcher is None and not is_deferred:
+                backoff_sec = governor.record_error(raw_url, status_code=None, now=ref_now)
+            else:
+                backoff_sec = 0
+            cadence = max(backoff_sec, _compute_next_cadence_seconds(eff_tier, eff_adapter, base_cadence=base_cadence))
+            next_at = (ref_now + timedelta(seconds=cadence)).isoformat()
+            last_status = "deferred" if is_deferred else "error"
+            last_target_row = _safe_store_upsert_target(
+                store,
+                tk,
+                kind="creator",
+                url_or_id=raw_url,
+                display_name=creator_name,
+                source=source or eff_adapter,
+                enabled_at=enabled_at_raw or ref_now_iso,
+                etag=prev_etag,
+                last_modified=prev_lm,
+                last_checked_at=ref_now_iso,
+                next_check_at=next_at,
+                error_streak=prev_streak if is_deferred else (prev_streak + 1),
+                last_error=err_msg,
+                avatar_url=eff_avatar,
+                adapter=eff_adapter,
+                tier=eff_tier,
+                is_nsfw=is_nsfw,
+                resolved_channel_id=eff_channel_id,
+                resolved_feed_url=eff_feed_url,
+                last_known_page=eff_last_page,
+                last_status=last_status,
+                cadence_seconds=cadence,
+            )
+            _safe_store_record_event(
+                store,
+                target_key=tk,
+                provider=source or eff_adapter,
+                adapter=eff_adapter,
+                event_type="deferred" if is_deferred else "poll_err",
+                http_status=0,
+                duration_ms=duration_ms,
+                items_scanned=0,
+                fresh_count=0,
+                detail=err_msg,
+                created_at=ref_now_iso,
+            )
+            logger.info(
+                "[NOTIF-WATCH] target=%s adapter=%s action=%s http_status=0 detail=%s",
+                creator_name,
+                eff_adapter,
+                last_status,
+                err_msg,
+            )
+            continue
+
         if not recent_items:
             cadence = _compute_next_cadence_seconds(eff_tier, eff_adapter, base_cadence=base_cadence)
             next_at = (ref_now + timedelta(seconds=cadence)).isoformat()
@@ -1293,8 +1353,12 @@ async def poll_creator_watch(
             )
             continue
 
-        # Gather section-scoped seen IDs + legacy JSON baselines
-        previous_ids = _decode_baseline_ids(baselines.get(norm_url, ""))
+        # Gather section-scoped seen IDs.
+        # Do NOT resurrect legacy JSON creatorWatchBaselines for targets already managed in SQLite v2!
+        sqlite_has_target = target_row is not None
+        sqlite_total_seen = _safe_store_count_seen(store, tk) + _safe_store_count_seen(store, norm_url)
+        use_legacy_json = (not sqlite_has_target) and (sqlite_total_seen == 0)
+        previous_ids = _decode_baseline_ids(baselines.get(norm_url, "")) if use_legacy_json else []
         legacy_seen_set = set(previous_ids)
         active_sections = {it.effective_section() for it in recent_items}
         seen_ids_by_section: dict[str, set[str]] = {}
@@ -1302,24 +1366,32 @@ async def poll_creator_watch(
         for sec in active_sections:
             sec_seen = _safe_store_get_seen_ids(store, tk, section=sec)
             sec_seen |= _safe_store_get_seen_ids(store, norm_url, section=sec)
-            sec_seen |= legacy_seen_set
+            if use_legacy_json:
+                sec_seen |= legacy_seen_set
             seen_ids_by_section[sec] = sec_seen
             section_seen_counts[sec] = max(
                 _safe_store_count_seen(store, tk, section=sec) + _safe_store_count_seen(store, norm_url, section=sec),
                 len(sec_seen),
             )
 
-        # One-time silent re-seed when upgrading legacy generic_portal targets to sort="latest"
+        # One-time silent, scoped, transactional re-seed (reseed_v5_done per target_key in SQLite)
+        # Only triggers on HTTP 200 with >= 1 valid item and never resurrects legacy JSON baselines.
+        reseed_meta_key = f"reseed_v5_done:{tk}"
+        has_get_meta = store is not None and hasattr(store, "get_meta")
+        reseed_done = bool(has_get_meta and store.get_meta(reseed_meta_key))
         sort_marker_key = f"{norm_url}#sort_latest_v2"
-        had_any_history = (norm_url in baselines) or any(c > 0 for c in section_seen_counts.values())
+        had_any_history = (norm_url in baselines and use_legacy_json) or any(c > 0 for c in section_seen_counts.values())
         force_reseed = (
             eff_adapter == "generic_portal"
+            and http_status == 200
+            and len(recent_items) >= 1
             and had_any_history
             and not prev_head_anchors
-            and sort_marker_key not in baselines
+            and not reseed_done
+            and (sort_marker_key not in baselines or not sqlite_has_target)
         )
         if force_reseed:
-            logger.info("[NOTIF-WATCH] target=%s action=reseed reason=sort_mode_upgraded_to_latest", creator_name)
+            logger.info("[NOTIF-WATCH] target=%s action=reseed_v5 reason=sort_mode_upgraded_to_latest", creator_name)
 
         report = evaluate_target_changes(
             recent_items,
@@ -1335,7 +1407,7 @@ async def poll_creator_watch(
             force_first_scan=force_reseed,
         )
 
-        if eff_adapter == "generic_portal":
+        if eff_adapter == "generic_portal" and use_legacy_json:
             baselines[sort_marker_key] = "1"
             baselines_dirty = True
 
@@ -1343,30 +1415,50 @@ async def poll_creator_watch(
         total_fresh_count += len(fresh_items)
 
         logger.info(
-            "[NOTIF-WATCH] target=%s adapter=%s first_scan=%s items=%d fresh=%d fast_recheck=%s drift=%s",
+            "[NOTIF-WATCH] target=%s adapter=%s first_scan=%s reseed=%s items=%d fresh=%d fast_recheck=%s drift=%s",
             creator_name,
             eff_adapter,
             report.is_first_scan,
+            force_reseed,
             len(recent_items),
             len(fresh_items),
             report.needs_fast_recheck,
             report.drift_guard_triggered,
         )
 
-        # Persist confirmed seen items into SQLite (section + numeric_id aware)
-        _safe_store_mark_seen_batch(store, tk, report.items_to_mark_seen)
+        # Persist confirmed seen items into SQLite (transactional for reseed_v5_done)
+        if force_reseed and store is not None and hasattr(store, "commit_reseed_v5_atomic"):
+            try:
+                store.commit_reseed_v5_atomic(tk, report.items_to_mark_seen)
+            except Exception as exc:
+                logger.debug("Store commit_reseed_v5_atomic skipped for %s: %s", tk, exc)
+                _safe_store_mark_seen_batch(store, tk, report.items_to_mark_seen)
+        else:
+            _safe_store_mark_seen_batch(store, tk, report.items_to_mark_seen)
+            if (
+                http_status == 200
+                and len(recent_items) >= 1
+                and report.is_first_scan
+                and store is not None
+                and hasattr(store, "set_meta")
+            ):
+                try:
+                    store.set_meta(reseed_meta_key, ref_now_iso)
+                except Exception:
+                    pass
         if _safe_store_count_seen(store, tk) > 2200 and hasattr(store, "prune_seen_items"):
             try:
                 store.prune_seen_items(tk, max_per_section=2000)
             except Exception:
                 pass
 
-        # Maintain legacy baselines map for backwards compatibility
-        confirmed_ids = [row[0] for row in report.items_to_mark_seen if row and row[0]]
-        if confirmed_ids:
-            merged = list(dict.fromkeys(confirmed_ids + previous_ids))[:_BASELINE_LIMIT]
-            baselines[norm_url] = json.dumps(merged)
-            baselines_dirty = True
+        # Maintain legacy baselines map ONLY for legacy non-SQLite targets
+        if use_legacy_json:
+            confirmed_ids = [row[0] for row in report.items_to_mark_seen if row and row[0]]
+            if confirmed_ids:
+                merged = list(dict.fromkeys(confirmed_ids + previous_ids))[:_BASELINE_LIMIT]
+                baselines[norm_url] = json.dumps(merged)
+                baselines_dirty = True
 
         latest_pub = max(
             (item.published_at for item in recent_items if item.published_at is not None),
@@ -1666,6 +1758,8 @@ class NotificationsScheduler:
     def _compute_creator_sleep_seconds(self, cfg: dict[str, Any]) -> float:
         base_seconds = float(_resolve_watch_cadence_seconds(cfg))
         fallback = max(15.0, min(300.0, base_seconds * random.uniform(0.9, 1.1)))
+        if not cfg.get("creatorWatchEnabled", False):
+            return fallback
         store = getattr(self.service, "store", None)
         if store is None or not hasattr(store, "list_targets"):
             return fallback
@@ -1673,18 +1767,32 @@ class NotificationsScheduler:
             targets = store.list_targets(kind="creator")
         except Exception:
             return fallback
+        muted_set = {_normalize_url(u) for u in (cfg.get("mutedCreators") or []) if u}
+        safe_locked = _is_safe_mode_locked()
         now = datetime.now(timezone.utc)
         earliest_delta: float | None = None
         for trow in targets:
             if bool(trow.get("paused")):
                 continue
+            raw_url = str(trow.get("url_or_id") or "").strip()
+            norm_u = _normalize_url(raw_url)
+            if not norm_u or norm_u in muted_set:
+                continue
+            if safe_locked and bool(trow.get("is_nsfw")):
+                continue
             raw_next = str(trow.get("next_check_at") or "").strip()
             if not raw_next:
-                return 15.0
+                # Eligible target without schedule -> check soon, never spin when muted/NSFW/disabled
+                return max(15.0, min(fallback, 60.0))
             dt = parse_published_at(raw_next)
             if dt is None:
                 continue
             delta = (dt - now).total_seconds()
+            if delta <= 0:
+                # Avoid 15s tight spin if a target failed/deferred and remained overdue
+                if str(trow.get("last_status") or "") in ("error", "deferred", "cooldown", "quota_skip", "auth_required"):
+                    continue
+                delta = 60.0
             if earliest_delta is None or delta < earliest_delta:
                 earliest_delta = delta
         if earliest_delta is None:

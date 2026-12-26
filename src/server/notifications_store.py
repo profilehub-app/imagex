@@ -100,13 +100,13 @@ class NotificationsStore:
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.db_path), timeout=10.0)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
         conn.execute("PRAGMA busy_timeout=5000")
         return conn
 
     def _init_schema(self) -> None:
         with self._lock, closing(self._connect()) as conn:
+            conn.execute("PRAGMA journal_mode=WAL")
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -749,37 +749,122 @@ class NotificationsStore:
                 ).fetchall()
             return [self._row_to_target(r) for r in rows]
 
+    def get_meta(self, key: str) -> str | None:
+        clean_key = (key or "").strip()
+        if not clean_key:
+            return None
+        with self._lock, closing(self._connect()) as conn:
+            row = conn.execute(
+                "SELECT value FROM store_meta WHERE key = ?",
+                (clean_key,),
+            ).fetchone()
+            return str(row["value"]) if row is not None else None
+
+    def set_meta(self, key: str, value: str) -> None:
+        clean_key = (key or "").strip()
+        if not clean_key:
+            return
+        with self._lock, closing(self._connect()) as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO store_meta (key, value) VALUES (?, ?)",
+                (clean_key, str(value)),
+            )
+            conn.commit()
+
+    def commit_reseed_v5_atomic(
+        self,
+        target_key: str,
+        items: Iterable[tuple[Any, ...] | str],
+        *,
+        section: str = "default",
+    ) -> int:
+        """Atomically record seen_items and mark `reseed_v5_done:<target_key>` in one SQLite transaction."""
+        clean_key = (target_key or "").strip()
+        if not clean_key:
+            return 0
+        default_sec = (section or "default").strip() or "default"
+        now_iso = _utc_now_iso()
+        rows: list[tuple[str, str, str, int | None, str | None, str]] = []
+        for entry in items:
+            if isinstance(entry, tuple):
+                raw_id = str(entry[0] or "").strip()
+                pub = str(entry[1]).strip() if len(entry) > 1 and entry[1] else None
+                item_sec = (str(entry[2] or "").strip() or default_sec) if len(entry) > 2 else default_sec
+                raw_num = entry[3] if len(entry) > 3 else None
+                num_id = int(raw_num) if isinstance(raw_num, int) and not isinstance(raw_num, bool) else None
+            else:
+                raw_id = str(entry or "").strip()
+                pub = None
+                item_sec = default_sec
+                num_id = None
+            if raw_id:
+                rows.append((clean_key, item_sec, raw_id, num_id, pub, now_iso))
+        if not rows:
+            return 0
+        meta_key = f"reseed_v5_done:{clean_key}"
+        with self._lock, closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                before = conn.total_changes
+                conn.executemany(
+                    """
+                    INSERT OR IGNORE INTO seen_items (
+                        target_key, section, item_id, numeric_id, published_at, first_seen_at
+                    ) VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    rows,
+                )
+                inserted = conn.total_changes - before
+                conn.execute(
+                    "INSERT OR REPLACE INTO store_meta (key, value) VALUES (?, ?)",
+                    (meta_key, now_iso),
+                )
+                conn.commit()
+                return inserted
+            except Exception:
+                conn.rollback()
+                raise
+
     # ── media_dates CRUD ────────────────────────────────────────────────────
+
+    _MEDIA_DATE_PRECISION_RANK: dict[str, int] = {
+        "unknown": 0,
+        "approx_relative": 1,
+        "day": 2,
+        "exact": 3,
+    }
 
     def get_media_dates(self, urls: Iterable[str], *, now_iso: str | None = None) -> dict[str, dict[str, Any]]:
         clean_urls = list(dict.fromkeys(u.strip() for u in urls if isinstance(u, str) and u.strip()))
         if not clean_urls:
             return {}
         cutoff = now_iso or _utc_now_iso()
-        placeholders = ",".join("?" for _ in clean_urls)
+        out: dict[str, dict[str, Any]] = {}
         with self._lock, closing(self._connect()) as conn:
-            rows = conn.execute(
-                f"""
-                SELECT canonical_url, provider, published_at, date_precision,
-                       date_source, status, fetched_at, expires_at
-                FROM media_dates
-                WHERE canonical_url IN ({placeholders}) AND expires_at > ?
-                """,
-                (*clean_urls, cutoff),
-            ).fetchall()
-            out: dict[str, dict[str, Any]] = {}
-            for r in rows:
-                out[str(r["canonical_url"])] = {
-                    "canonical_url": str(r["canonical_url"]),
-                    "provider": str(r["provider"]),
-                    "published_at": r["published_at"],
-                    "date_precision": str(r["date_precision"]),
-                    "date_source": str(r["date_source"]),
-                    "status": str(r["status"]),
-                    "fetched_at": str(r["fetched_at"]),
-                    "expires_at": str(r["expires_at"]),
-                }
-            return out
+            for start in range(0, len(clean_urls), 500):
+                chunk = clean_urls[start : start + 500]
+                placeholders = ",".join("?" for _ in chunk)
+                rows = conn.execute(
+                    f"""
+                    SELECT canonical_url, provider, published_at, date_precision,
+                           date_source, status, fetched_at, expires_at
+                    FROM media_dates
+                    WHERE canonical_url IN ({placeholders}) AND expires_at > ?
+                    """,
+                    (*chunk, cutoff),
+                ).fetchall()
+                for r in rows:
+                    out[str(r["canonical_url"])] = {
+                        "canonical_url": str(r["canonical_url"]),
+                        "provider": str(r["provider"]),
+                        "published_at": r["published_at"],
+                        "date_precision": str(r["date_precision"]),
+                        "date_source": str(r["date_source"]),
+                        "status": str(r["status"]),
+                        "fetched_at": str(r["fetched_at"]),
+                        "expires_at": str(r["expires_at"]),
+                    }
+        return out
 
     def upsert_media_date(
         self,
@@ -796,7 +881,23 @@ class NotificationsStore:
         clean_url = (canonical_url or "").strip()
         if not clean_url:
             return
+        clean_prec = (date_precision or "unknown").strip()[:32]
+        clean_status = (status or "ok").strip()[:32]
         with self._lock, closing(self._connect()) as conn:
+            # Atomic precision-rank protection under self._lock (never downgrade unexpired 'ok' entry)
+            existing = conn.execute(
+                """
+                SELECT status, date_precision, expires_at
+                FROM media_dates
+                WHERE canonical_url = ?
+                """,
+                (clean_url,),
+            ).fetchone()
+            if existing is not None and str(existing["status"]) == "ok" and str(existing["expires_at"]) > fetched_at:
+                existing_rank = self._MEDIA_DATE_PRECISION_RANK.get(str(existing["date_precision"] or "unknown"), 0)
+                new_rank = self._MEDIA_DATE_PRECISION_RANK.get(clean_prec, 0)
+                if clean_status != "ok" or new_rank < existing_rank:
+                    return
             conn.execute(
                 """
                 INSERT INTO media_dates (
@@ -816,9 +917,9 @@ class NotificationsStore:
                     clean_url,
                     (provider or "unknown").strip()[:64],
                     published_at,
-                    (date_precision or "unknown").strip()[:32],
+                    clean_prec,
                     (date_source or "none").strip()[:32],
-                    (status or "ok").strip()[:32],
+                    clean_status,
                     fetched_at,
                     expires_at,
                 ),
@@ -1053,22 +1154,46 @@ class NotificationsStore:
             row = conn.execute("SELECT MAX(version) AS v FROM schema_migrations").fetchone()
             return int(row["v"] or 0) if row is not None else 0
 
-    def get_health_summary(self) -> dict[str, Any]:
+    def get_health_summary(self, *, exclude_nsfw: bool = False) -> dict[str, Any]:
         with self._lock, closing(self._connect()) as conn:
-            total_row = conn.execute(
-                """
-                SELECT
-                    COUNT(*) AS total,
-                    SUM(CASE WHEN COALESCE(error_streak, 0) > 0 THEN 1 ELSE 0 END) AS failing,
-                    SUM(CASE WHEN COALESCE(paused, 0) = 1 THEN 1 ELSE 0 END) AS paused,
-                    MAX(last_checked_at) AS last_checked_at
-                FROM watch_targets
-                """
-            ).fetchone()
-            kind_rows = conn.execute(
-                "SELECT kind, COUNT(*) AS cnt FROM watch_targets GROUP BY kind"
-            ).fetchall()
-            seen_row = conn.execute("SELECT COUNT(*) AS cnt FROM seen_items").fetchone()
+            if exclude_nsfw:
+                total_row = conn.execute(
+                    """
+                    SELECT
+                        COUNT(*) AS total,
+                        SUM(CASE WHEN COALESCE(error_streak, 0) > 0 THEN 1 ELSE 0 END) AS failing,
+                        SUM(CASE WHEN COALESCE(paused, 0) = 1 THEN 1 ELSE 0 END) AS paused,
+                        MAX(last_checked_at) AS last_checked_at
+                    FROM watch_targets
+                    WHERE COALESCE(is_nsfw, 0) = 0
+                    """
+                ).fetchone()
+                kind_rows = conn.execute(
+                    "SELECT kind, COUNT(*) AS cnt FROM watch_targets WHERE COALESCE(is_nsfw, 0) = 0 GROUP BY kind"
+                ).fetchall()
+                seen_row = conn.execute(
+                    """
+                    SELECT COUNT(*) AS cnt
+                    FROM seen_items s
+                    JOIN watch_targets t ON t.target_key = s.target_key
+                    WHERE COALESCE(t.is_nsfw, 0) = 0
+                    """
+                ).fetchone()
+            else:
+                total_row = conn.execute(
+                    """
+                    SELECT
+                        COUNT(*) AS total,
+                        SUM(CASE WHEN COALESCE(error_streak, 0) > 0 THEN 1 ELSE 0 END) AS failing,
+                        SUM(CASE WHEN COALESCE(paused, 0) = 1 THEN 1 ELSE 0 END) AS paused,
+                        MAX(last_checked_at) AS last_checked_at
+                    FROM watch_targets
+                    """
+                ).fetchone()
+                kind_rows = conn.execute(
+                    "SELECT kind, COUNT(*) AS cnt FROM watch_targets GROUP BY kind"
+                ).fetchall()
+                seen_row = conn.execute("SELECT COUNT(*) AS cnt FROM seen_items").fetchone()
             dates_row = conn.execute("SELECT COUNT(*) AS cnt FROM media_dates").fetchone()
 
             by_kind: dict[str, int] = {}

@@ -10,6 +10,7 @@ from urllib.parse import quote, urlsplit
 
 import httpx
 
+from .profile_hub_execution_runtime import PublicHTTPSHttpxTransport
 from .web_push_crypto import (
     VapidKeyPair,
     build_vapid_headers,
@@ -102,13 +103,16 @@ def _build_timeline_deep_link(item: dict[str, Any]) -> str:
     return f"/#/timeline-preview?{'&'.join(params)}"
 
 
-def build_external_push_payload(item: dict[str, Any], discreet: bool, language: str) -> dict[str, str]:
+def build_external_push_payload(item: dict[str, Any], discreet: bool, language: str) -> dict[str, Any]:
     """Format notification item for external push while respecting Discreet Lock-Screen Mode."""
     is_pt = str(language or "").lower().startswith("pt")
     category = str(item.get("category") or "local")
 
     if discreet:
-        if category == "creator":
+        if item.get("offlineReady"):
+            body = "Download offline pronto" if is_pt else "Offline download ready"
+            discreet_url = "/#/music-lab" if category == "music" else "/#/timeline-preview"
+        elif category == "creator":
             body = "Nova atualização disponível" if is_pt else "New update available"
             discreet_url = "/#/timeline-preview"
         elif category == "music":
@@ -151,7 +155,7 @@ def build_external_push_payload(item: dict[str, Any], discreet: bool, language: 
     raw_tag = item.get("tag")
     tag = raw_tag.strip() if isinstance(raw_tag, str) and raw_tag.strip() else str(item.get("id") or f"imagex-{category}")
 
-    payload: dict[str, str] = {
+    payload: dict[str, Any] = {
         "title": str(item.get("title") or "ImageX"),
         "body": str(item.get("message") or ""),
         "tag": tag,
@@ -160,6 +164,25 @@ def build_external_push_payload(item: dict[str, Any], discreet: bool, language: 
     image_url = _safe_image_url(item.get("thumbnailUrl"))
     if image_url:
         payload["image"] = image_url
+    # Rich metadata fields consumed directly by public/sw.js (omitted strictly when discreet=True)
+    for rich_key in (
+        "watchUrl",
+        "creatorUrl",
+        "creatorName",
+        "creatorAvatarUrl",
+        "thumbnailUrl",
+        "contentKind",
+        "sourceId",
+        "itemTitle",
+        "musicRoute",
+        "settingsSection",
+    ):
+        raw_val = item.get(rich_key)
+        if isinstance(raw_val, str) and raw_val.strip():
+            payload[rich_key] = raw_val.strip()
+    badge_count = item.get("badgeCount")
+    if isinstance(badge_count, int) and not isinstance(badge_count, bool) and badge_count >= 0:
+        payload["badgeCount"] = badge_count
     return payload
 
 
@@ -188,7 +211,11 @@ async def send_web_push(
         return PushResult(ok=False, error=str(exc))
 
     owns_client = client is None
-    active_client = client or httpx.AsyncClient(timeout=15.0)
+    active_client = client or httpx.AsyncClient(
+        transport=PublicHTTPSHttpxTransport(),
+        timeout=15.0,
+        follow_redirects=False,
+    )
     try:
         response = await active_client.post(endpoint, content=body_bytes, headers=headers)
         if 200 <= response.status_code < 300:
@@ -229,7 +256,11 @@ async def send_ntfy(
         headers["Authorization"] = f"Bearer {token.strip()}"
 
     owns_client = client is None
-    active_client = client or httpx.AsyncClient(timeout=15.0)
+    active_client = client or httpx.AsyncClient(
+        transport=PublicHTTPSHttpxTransport(),
+        timeout=15.0,
+        follow_redirects=False,
+    )
     try:
         response = await active_client.post(
             target_url,

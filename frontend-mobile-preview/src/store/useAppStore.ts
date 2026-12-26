@@ -530,6 +530,21 @@ export const mapServerJobToExtractionJob = (raw: any): ExtractionJob => {
 
 let isPollingJobs = false;
 const _seenServerNotifIds = new Set<string>();
+const _seenServerNotifCounts = new Map<string, number>();
+
+function _notifGroupCount(item: NotificationItem): number {
+  const anyItem = item as NotificationItem & { groupedCount?: number; itemCount?: number; groupedItems?: unknown[] };
+  if (typeof anyItem.groupedCount === 'number' && Number.isFinite(anyItem.groupedCount)) {
+    return anyItem.groupedCount;
+  }
+  if (typeof anyItem.itemCount === 'number' && Number.isFinite(anyItem.itemCount)) {
+    return anyItem.itemCount;
+  }
+  if (Array.isArray(anyItem.groupedItems)) {
+    return anyItem.groupedItems.length;
+  }
+  return 1;
+}
 const _pendingDismissedServerNotifIds = new Set<string>();
 const _MAX_PENDING_DISMISSED_NOTIFS = 200;
 let _serverSyncBootstrapped = false;
@@ -3184,7 +3199,11 @@ export const useAppStore = create<AppState>((set, get) => {
         return;
       }
       const alreadySeen = _seenServerNotifIds.has(item.id);
+      const prevCount = _seenServerNotifCounts.get(item.id) ?? 0;
+      const nextCount = _notifGroupCount(item);
+      const countIncreased = alreadySeen && nextCount > prevCount;
       _seenServerNotifIds.add(item.id);
+      _seenServerNotifCounts.set(item.id, Math.max(prevCount, nextCount));
       const isSilent = item.silent === true;
 
       let shouldPlaySound = false;
@@ -3206,7 +3225,10 @@ export const useAppStore = create<AppState>((set, get) => {
           if (toastIdx >= 0) {
             nextToasts = state.activeToasts.slice();
             nextToasts[toastIdx] = mergedItem;
-          } else if (!alreadySeen) {
+            if (countIncreased) {
+              shouldPlaySound = state.settings?.soundEnabled !== false;
+            }
+          } else if (!alreadySeen || countIncreased) {
             nextToasts = [mergedItem, ...state.activeToasts].slice(0, 4);
             shouldPlaySound = state.settings?.soundEnabled !== false;
           }
@@ -3346,22 +3368,28 @@ export const useAppStore = create<AppState>((set, get) => {
           if (!_serverSyncBootstrapped) {
             for (const item of safeServerItems) {
               _seenServerNotifIds.add(item.id);
+              _seenServerNotifCounts.set(item.id, _notifGroupCount(item));
             }
             _serverSyncBootstrapped = true;
           } else {
             const newlyArrived = safeServerItems
-              .filter(item => !item.isRead && item.silent !== true && !_seenServerNotifIds.has(item.id))
+              .filter(item => {
+                if (item.isRead || item.silent === true) return false;
+                if (!_seenServerNotifIds.has(item.id)) return true;
+                return _notifGroupCount(item) > (_seenServerNotifCounts.get(item.id) ?? 0);
+              })
               .slice(0, 2);
             for (const item of safeServerItems) {
               _seenServerNotifIds.add(item.id);
+              _seenServerNotifCounts.set(item.id, Math.max(_seenServerNotifCounts.get(item.id) ?? 0, _notifGroupCount(item)));
             }
             if (newlyArrived.length > 0) {
-              const existingToastIds = new Set(state.activeToasts.map(t => t.id));
-              const freshToasts = newlyArrived.filter(item => !existingToastIds.has(item.id));
-              if (freshToasts.length > 0) {
-                nextToasts = [...freshToasts, ...state.activeToasts].slice(0, 4);
-                soundEffects.notify(freshToasts[0].type, state.settings?.soundEnabled !== false);
-              }
+              const updatedIds = new Set(newlyArrived.map(item => item.id));
+              nextToasts = [
+                ...newlyArrived,
+                ...state.activeToasts.filter(t => !updatedIds.has(t.id)),
+              ].slice(0, 4);
+              soundEffects.notify(newlyArrived[0].type, state.settings?.soundEnabled !== false);
             }
           }
 

@@ -18,8 +18,9 @@ from .notifications_pollers import (
     poll_announcements,
     poll_app_updates,
     poll_creator_watch,
+    sync_watch_targets_from_favorites,
 )
-from .notifications_service import NotificationsService, get_notifications_service
+from .notifications_service import NotificationsService, _normalize_url, get_notifications_service
 from .x_watch_adapter import get_x_session_status
 
 _SSE_HEARTBEAT_SECONDS = 20.0
@@ -27,13 +28,7 @@ _CHECK_ONE_COOLDOWN_SECONDS = 30.0
 
 
 def _norm_target_url(url: str) -> str:
-    value = (url or "").strip()
-    parts = urlsplit(value)
-    if parts.scheme in ("http", "https") and parts.netloc:
-        return f"{parts.scheme}://{parts.netloc.lower()}{parts.path.rstrip('/')}" + (
-            f"?{parts.query}" if parts.query else ""
-        )
-    return value.rstrip("/")
+    return _normalize_url(url)
 
 
 def _serialize_target(row: dict[str, Any], svc: NotificationsService) -> dict[str, Any]:
@@ -289,12 +284,41 @@ def create_notifications_router(
     @router.get("/targets")
     async def list_notification_targets():
         svc = _svc()
+        # Keep watch_targets synchronized from favorites even when creatorWatchEnabled=False
+        try:
+            sync_watch_targets_from_favorites(svc)
+        except Exception:
+            pass
         rows = svc.store.list_targets(kind="creator")
         visible = [_serialize_target(r, svc) for r in rows if not _is_target_blocked_in_safe_mode(r, svc)]
+        try:
+            locked = bool(svc._is_safe_mode_locked())
+        except Exception:
+            locked = True
         try:
             quotas = svc.store.list_host_quotas()
         except Exception:
             quotas = []
+        if locked and quotas:
+            visible_hosts = {
+                (urlsplit(str(t.get("url") or "")).hostname or "").lower().removeprefix("www.")
+                for t in visible
+            }
+            safe_common_hosts = {"youtube.com", "x.com", "pinterest.com", "api.imgur.com", "imgur.com"}
+            filtered_quotas: list[dict[str, Any]] = []
+            for q in quotas:
+                qh = str(q.get("host") or "").strip().lower().removeprefix("www.")
+                if not qh:
+                    continue
+                if qh in visible_hosts or qh in safe_common_hosts:
+                    filtered_quotas.append(q)
+                    continue
+                try:
+                    if not bool(svc._is_creator_url_nsfw(f"https://{qh}/")):
+                        filtered_quotas.append(q)
+                except Exception:
+                    pass
+            quotas = filtered_quotas
         try:
             x_sess = get_x_session_status()
         except Exception:
@@ -369,6 +393,20 @@ def create_notifications_router(
 
         if req.resetBaseline:
             svc.store.reset_target_baseline(tk)
+            # Clear legacy JSON baseline entry so it never resurrects on the next poll
+            try:
+                norm_u = _norm_target_url(str(existing.get("url_or_id") or tk.removeprefix("creator:")))
+                pstate = svc.get_poller_state()
+                c_bases = dict(pstate.get("creatorWatchBaselines") or {})
+                changed = False
+                for k_drop in (norm_u, f"{norm_u}#sort_latest_v2", tk, str(existing.get("url_or_id") or "")):
+                    if k_drop and k_drop in c_bases:
+                        c_bases.pop(k_drop, None)
+                        changed = True
+                if changed:
+                    svc.update_poller_state(creatorWatchBaselines=c_bases)
+            except Exception:
+                pass
 
         upsert_kwargs: dict[str, Any] = {}
         if req.paused is not None:
@@ -380,6 +418,15 @@ def create_notifications_router(
             updated = svc.store.upsert_target(tk, **upsert_kwargs)
         else:
             updated = svc.store.get_target(tk) or existing
+
+        if req.paused is not None:
+            # Keep mutedCreators synchronized with watch_targets.paused
+            try:
+                target_url = str(existing.get("url_or_id") or "")
+                if target_url:
+                    svc.toggle_creator_muted(target_url, bool(req.paused))
+            except Exception:
+                pass
 
         if req.paused is False or req.resetBaseline:
             svc.trigger_scheduler_wakeup("target_updated")
@@ -454,7 +501,7 @@ def create_notifications_router(
             "category": "local",
             "isNsfw": False,
         }
-        result = await svc.dispatch_to_channels(item, channel=req.channel)
+        result = await svc.dispatch_to_channels(item, channel=req.channel, ignore_quiet_hours=True)
         return {"ok": True, **result}
 
     @router.post("/dispatch-client-event")

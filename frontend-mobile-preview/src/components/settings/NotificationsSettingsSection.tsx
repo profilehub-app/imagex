@@ -682,6 +682,17 @@ export const NotificationsSettingsSection: React.FC = () => {
       } else {
         void refreshTargets();
       }
+      // Keep local config.mutedCreators snapshot synchronized with target pause state
+      setConfig((prev) => {
+        if (!prev) return prev;
+        const nextMuted = new Set(prev.mutedCreators || []);
+        if (!target.paused) {
+          nextMuted.add(target.urlOrId);
+        } else {
+          nextMuted.delete(target.urlOrId);
+        }
+        return { ...prev, mutedCreators: Array.from(nextMuted) };
+      });
       triggerPulse();
     } catch (err) {
       setTargetFeedback((prev) => ({
