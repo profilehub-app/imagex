@@ -10,7 +10,7 @@
  */
 
 import React, { useEffect, useRef } from 'react';
-import { Heart, ListEnd, Trash2 } from 'lucide-react';
+import { Heart, ListEnd, ListPlus, Trash2 } from 'lucide-react';
 import {
   SPRING_PRESETS,
   SpringController,
@@ -22,7 +22,7 @@ import { triggerHaptic } from '../../../../services/haptics';
 
 export interface MusicTrackSwipeRowProps {
   disabled?: boolean;
-  leftActionKind?: 'like' | 'remove';
+  leftActionKind?: 'like' | 'remove' | 'playlist';
   onSwipeRight?: () => void;
   onSwipeLeft?: () => void;
   children: React.ReactNode;
@@ -217,10 +217,18 @@ export const MusicTrackSwipeRow: React.FC<MusicTrackSwipeRowProps> = ({
         className={`absolute inset-y-0 right-0 w-24 flex items-center justify-end pr-4 pointer-events-none ${
           leftActionKind === 'remove'
             ? 'bg-rose-500/25 text-rose-300'
-            : 'bg-pink-500/25 text-pink-300'
+            : leftActionKind === 'playlist'
+              ? 'bg-[var(--tl-accent,#38bdf8)]/25 text-[var(--music-accent-strong)]'
+              : 'bg-pink-500/25 text-pink-300'
         }`}
       >
-        {leftActionKind === 'remove' ? <Trash2 size={18} /> : <Heart size={18} />}
+        {leftActionKind === 'remove' ? (
+          <Trash2 size={18} />
+        ) : leftActionKind === 'playlist' ? (
+          <ListPlus size={18} />
+        ) : (
+          <Heart size={18} />
+        )}
       </div>
       <div ref={rowRef} className="will-change-transform">
         {children}

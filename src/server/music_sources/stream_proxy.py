@@ -466,20 +466,38 @@ def _extract_youtube_info_in_memory(
     *,
     format_selector: Callable[[list[dict]], dict | None],
     error_code: str,
+    bypass_video_cooldown: bool = False,
+    cookiefile_override: str | None = None,
+    session_epoch: int | None = None,
+    safe_mode_blocked: bool = False,
 ) -> tuple[dict, dict]:
-    """Extract YouTube info & chosen format in memory, with persistent cache, JS runtimes, client fallbacks, and bot-check circuit breaker."""
+    """Extract YouTube info & chosen format in memory via ytdlp_guard policies."""
     import yt_dlp
     from .ytdlp_guard import (
         EARLY_EXIT_STREAM_ERRORS,
+        acquire_soft_breaker_probe,
         build_youtube_client_variants,
         check_youtube_bot_cooldown,
         get_cooldown_epoch,
+        info_has_drm,
+        pace_youtube_variant_retry,
+        record_soft_breaker_result,
         record_youtube_bot_check,
+        record_youtube_client_win,
         record_youtube_success,
+        release_soft_breaker_half_open_probe,
+        variant_client_name,
+    )
+    from .youtube_session import (
+        record_auth_session_failure,
+        record_auth_session_success,
     )
 
     epoch = get_cooldown_epoch()
-    remaining_cd, cd_code = check_youtube_bot_cooldown(video_id=video_id)
+    remaining_cd, cd_code = check_youtube_bot_cooldown(
+        video_id=video_id,
+        bypass_video_cooldown=bypass_video_cooldown,
+    )
     if remaining_cd > 0:
         raise StreamUnavailableError(cd_code or "stream_bot_check")
 
@@ -492,54 +510,138 @@ def _extract_youtube_info_in_memory(
         "skip_download": True,
     }
     js_runtimes = _detect_ytdlp_js_runtimes()
-    variants = build_youtube_client_variants(base_opts, js_runtimes=js_runtimes)
+    auth_mode = bool(cookiefile_override and not safe_mode_blocked)
+    fast_single_probe, is_half_open_probe = acquire_soft_breaker_probe(auth_mode=auth_mode)
+    half_open_resolved = False
 
-    last_error = error_code
-    classified_error: str | None = None
-    recorded_cooldown = False
-    for opts in variants:
-        try:
-            with yt_dlp.YoutubeDL(opts) as ydl:
-                info = ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=False)
-        except Exception as exc:
-            err = _classify_ytdlp_error(exc, error_code)
-            if err != error_code:
-                classified_error = err
-            last_error = err
-            if err in EARLY_EXIT_STREAM_ERRORS:
-                if err == "stream_rate_limited":
-                    record_youtube_bot_check("stream_rate_limited", video_id=video_id)
-                    recorded_cooldown = True
+    def _attempt(use_cookiefile: str | None, *, is_auth: bool, fast_probe: bool, half_open: bool):
+        nonlocal half_open_resolved
+        variants = build_youtube_client_variants(
+            base_opts,
+            js_runtimes=js_runtimes,
+            safe_mode_blocked=safe_mode_blocked,
+            cookiefile_override=use_cookiefile,
+            fast_single_probe=fast_probe,
+            auth_only=is_auth,
+        )
+        last_err = error_code
+        classified_err: str | None = None
+        recorded_cd = False
+
+        for idx, opts in enumerate(variants):
+            if idx > 0:
+                pace_youtube_variant_retry(variant_index=idx, fast_single_probe=fast_probe)
+            try:
+                with yt_dlp.YoutubeDL(opts) as ydl:
+                    info = ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=False)
+            except Exception as exc:
+                err = _classify_ytdlp_error(exc, error_code)
+                if err != error_code:
+                    classified_err = err
+                last_err = err
+                if err in EARLY_EXIT_STREAM_ERRORS:
+                    if err == "stream_rate_limited":
+                        record_youtube_bot_check("stream_rate_limited", video_id=video_id)
+                        recorded_cd = True
+                    break
+                continue
+
+            if not isinstance(info, dict):
+                last_err = error_code
+                continue
+
+            if info_has_drm(info):
+                classified_err = "stream_premium_or_drm"
+                last_err = "stream_premium_or_drm"
                 break
-            continue
 
-        if not isinstance(info, dict):
-            last_error = error_code
-            continue
+            # yt-dlp may follow redirects or resolve a different entry. Never label
+            # that stream as the requested item without checking its resolved identity.
+            if info.get("id") != video_id:
+                raise StreamUnavailableError("stream_identity_mismatch")
 
-        # yt-dlp may follow redirects or resolve a different entry. Never label
-        # that stream as the requested item without checking its resolved identity.
-        if info.get("id") != video_id:
-            raise StreamUnavailableError("stream_identity_mismatch")
+            best = format_selector(info.get("formats") or [])
+            if best and isinstance(best.get("url"), str):
+                record_youtube_client_win(variant_client_name(opts), auth_mode=is_auth)
+                record_youtube_success(video_id=video_id, epoch=epoch)
+                if is_auth and session_epoch is not None:
+                    record_auth_session_success(video_id, session_epoch)
+                elif not is_auth:
+                    record_soft_breaker_result(
+                        video_id=video_id,
+                        success=True,
+                        auth_mode=False,
+                        is_half_open_probe=half_open,
+                    )
+                    if half_open:
+                        half_open_resolved = True
+                return (info, best), None, False
+            last_err = error_code
 
-        best = format_selector(info.get("formats") or [])
-        if best and isinstance(best.get("url"), str):
-            record_youtube_success(video_id=video_id, epoch=epoch)
-            return info, best
-        last_error = error_code
+        return None, (classified_err or last_err), recorded_cd
 
-    final_err = classified_error or last_error
-    if not recorded_cooldown and final_err in ("stream_bot_check", "stream_rate_limited"):
-        record_youtube_bot_check(final_err, video_id=video_id)
-    raise StreamUnavailableError(final_err)
+    try:
+        resolved_pair, final_err, recorded_cooldown = _attempt(
+            cookiefile_override if auth_mode else None,
+            is_auth=auth_mode,
+            fast_probe=fast_single_probe,
+            half_open=is_half_open_probe,
+        )
+        if resolved_pair is not None:
+            return resolved_pair
+
+        if auth_mode and final_err == "stream_bot_check":
+            if session_epoch is not None:
+                record_auth_session_failure(video_id, final_err, session_epoch)
+            anon_fast, anon_half = acquire_soft_breaker_probe(auth_mode=False)
+            is_half_open_probe = anon_half
+            resolved_pair, final_err, recorded_cooldown = _attempt(
+                None,
+                is_auth=False,
+                fast_probe=anon_fast,
+                half_open=anon_half,
+            )
+            if resolved_pair is not None:
+                return resolved_pair
+            auth_mode = False
+
+        if not auth_mode and final_err == "stream_bot_check":
+            record_soft_breaker_result(
+                video_id=video_id,
+                success=False,
+                error_code=final_err,
+                auth_mode=False,
+                is_half_open_probe=is_half_open_probe,
+            )
+            if is_half_open_probe:
+                half_open_resolved = True
+
+        if not recorded_cooldown and final_err in ("stream_bot_check", "stream_rate_limited"):
+            record_youtube_bot_check(final_err, video_id=video_id)
+        raise StreamUnavailableError(final_err or error_code)
+    finally:
+        if is_half_open_probe and not half_open_resolved:
+            release_soft_breaker_half_open_probe()
 
 
-def resolve_public_youtube_video_stream(video_id: str, *, video_only: bool = True) -> ResolvedAudioStream:
+def resolve_public_youtube_video_stream(
+    video_id: str,
+    *,
+    video_only: bool = True,
+    bypass_video_cooldown: bool = False,
+    cookiefile_override: str | None = None,
+    session_epoch: int | None = None,
+    safe_mode_blocked: bool = False,
+) -> ResolvedAudioStream:
     """Resolve a public YouTube MP4 H.264 stream strictly in memory (zero disk writes)."""
     info, best = _extract_youtube_info_in_memory(
         video_id,
         format_selector=lambda fmts: _select_best_video_format(fmts, video_only=video_only),
         error_code="stream_video_unavailable",
+        bypass_video_cooldown=bypass_video_cooldown,
+        cookiefile_override=cookiefile_override,
+        session_epoch=session_epoch,
+        safe_mode_blocked=safe_mode_blocked,
     )
 
     stream_url = validate_stream_url(best["url"])
@@ -588,12 +690,24 @@ def resolve_public_youtube_video_stream(video_id: str, *, video_only: bool = Tru
     )
 
 
-def resolve_public_youtube_audio_stream(video_id: str, *, prefer_aac: bool = False) -> ResolvedAudioStream:
+def resolve_public_youtube_audio_stream(
+    video_id: str,
+    *,
+    prefer_aac: bool = False,
+    bypass_video_cooldown: bool = False,
+    cookiefile_override: str | None = None,
+    session_epoch: int | None = None,
+    safe_mode_blocked: bool = False,
+) -> ResolvedAudioStream:
     """Resolve a public YouTube audio stream strictly in memory (zero disk writes)."""
     info, best = _extract_youtube_info_in_memory(
         video_id,
         format_selector=lambda fmts: _select_best_audio_format(fmts, prefer_aac=prefer_aac),
         error_code="stream_audio_unavailable",
+        bypass_video_cooldown=bypass_video_cooldown,
+        cookiefile_override=cookiefile_override,
+        session_epoch=session_epoch,
+        safe_mode_blocked=safe_mode_blocked,
     )
 
     stream_url = validate_stream_url(best["url"])

@@ -57,6 +57,7 @@ export const DEFAULT_MUSIC_PREFERENCES: MusicPreferencesState = {
   subRegionId: null,
   subRegionMode: 'auto',
   localGeoHint: null,
+  hideYoutubeSessionHintPermanently: false,
 };
 
 const safeLocalStorage: StateStorage = {
@@ -125,6 +126,9 @@ export interface MusicPreferencesStore extends MusicPreferencesState {
   setChartsMarketMode: (mode: 'auto' | 'manual') => void;
   setSubRegion: (value: string) => void;
   setLocalGeoHint: (hint: { market: string; subRegionId: string | null; detectedAt: number } | null) => void;
+  dismissedYoutubeSessionHintSession: boolean;
+  setHideYoutubeSessionHintPermanently: (hide: boolean) => void;
+  dismissYoutubeSessionHintForSession: () => void;
 }
 
 function clamp(n: number, lo: number, hi: number): number {
@@ -141,6 +145,7 @@ export const useMusicPreferencesStore = create<MusicPreferencesStore>()(
   persist(
     (set, get) => ({
       ...DEFAULT_MUSIC_PREFERENCES,
+      dismissedYoutubeSessionHintSession: false,
 
       setPreferredQuality: (preferredQuality) => set({ preferredQuality }),
       setWifiOnlyDownloads: (wifiOnlyDownloads) => set({ wifiOnlyDownloads }),
@@ -312,6 +317,10 @@ export const useMusicPreferencesStore = create<MusicPreferencesStore>()(
             : {}),
         }));
       },
+      setHideYoutubeSessionHintPermanently: (hide) =>
+        set({ hideYoutubeSessionHintPermanently: Boolean(hide) }),
+      dismissYoutubeSessionHintForSession: () =>
+        set({ dismissedYoutubeSessionHintSession: true }),
     }),
     {
       name: MUSIC_PREFERENCES_STORAGE_KEY,
@@ -376,6 +385,7 @@ export const useMusicPreferencesStore = create<MusicPreferencesStore>()(
         subRegionId: state.subRegionId ?? null,
         subRegionMode: state.subRegionMode === 'manual' || state.subRegionMode === 'off' ? state.subRegionMode : 'auto',
         localGeoHint: state.localGeoHint ?? null,
+        hideYoutubeSessionHintPermanently: Boolean(state.hideYoutubeSessionHintPermanently),
       }),
     },
   ),

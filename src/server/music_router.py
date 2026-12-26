@@ -87,8 +87,33 @@ from .music_sources.tagger import detect_audio_format, embed_tags_and_cover
 from .music_sources.telemetry import QualityProfile
 from .music_sources.youtube import PlaylistLinkError, YouTubePreviewError, playlist_id_from_link, preview_playlist, video_id_from_link
 from .music_sources.youtube_music_catalog import YoutubeMusicCatalogProvider
+from .music_sources.youtube_session import (
+    cancel_youtube_session_connect,
+    disconnect_youtube_session,
+    get_session_epoch,
+    get_youtube_session_snapshot,
+    get_youtube_session_status,
+    start_youtube_session_connect,
+)
+from urllib.parse import urlsplit as _urlsplit
+from pydantic import ConfigDict as _PydanticConfigDict, ValidationError as _PydanticValidationError
 
 _LOCAL = {"localhost", "127.0.0.1", "::1"}
+_STRICT_LOOPBACK_IPS = {"127.0.0.1", "::1"}
+_STRICT_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+_PROXY_TUNNEL_HEADERS = (
+    "x-forwarded-for",
+    "x-forwarded-host",
+    "x-forwarded-proto",
+    "x-real-ip",
+    "cf-connecting-ip",
+    "true-client-ip",
+    "forwarded",
+)
+
+
+class _YouTubeSessionActionPayload(BaseModel):
+    model_config = _PydanticConfigDict(extra="forbid")
 _CATALOG_ART_PROXY_RE = re.compile(r"^/api/music/catalog/v1/([a-z0-9_-]+)/art/(ea_[a-f0-9]{20})$")
 _COVER_DATA_URL_RE = re.compile(r"^data:image/(?:jpeg|jpg|png|webp);base64,([A-Za-z0-9+/=\s]+)$", re.IGNORECASE)
 
@@ -409,6 +434,85 @@ def create_music_router(
         server = request.scope.get("server")
         return bool(desktop_host and server and client_host == server[0] == url_host
                     and _is_private_ip(client_host))
+
+    def _parse_host_header(raw_host: str | None) -> tuple[str, int | None] | None:
+        if not raw_host:
+            return None
+        cleaned = raw_host.strip()
+        if "@" in cleaned or "/" in cleaned or "\\" in cleaned:
+            return None
+        try:
+            parsed = _urlsplit("http://" + cleaned)
+            if parsed.username or parsed.password:
+                return None
+            hostname = (parsed.hostname or "").strip().lower()
+            if not hostname:
+                return None
+            return hostname, parsed.port
+        except ValueError:
+            return None
+
+    def is_strict_loopback_request(request: Request) -> bool:
+        """Strict loopback check for YouTube session routes (never accepts private LAN IPs or cross-port CSRF)."""
+        if not desktop_host or not request.client:
+            return False
+        if any(h in request.headers for h in _PROXY_TUNNEL_HEADERS):
+            return False
+        client_host = (request.client.host or "").strip().lower()
+        if client_host not in _STRICT_LOOPBACK_IPS:
+            return False
+        raw_host = request.headers.get("host") or request.url.netloc or ""
+        host_parsed = _parse_host_header(raw_host)
+        if host_parsed is None:
+            return False
+        host_name, host_port = host_parsed
+        if host_name not in _STRICT_LOOPBACK_HOSTS:
+            return False
+        sec_fetch = (request.headers.get("sec-fetch-site") or "").strip().lower()
+        is_mutating = (request.method or "GET").upper() not in ("GET", "HEAD", "OPTIONS")
+        if sec_fetch:
+            allowed_fetch_sites = ("same-origin", "none") if is_mutating else ("same-origin", "same-site", "none")
+            if sec_fetch not in allowed_fetch_sites:
+                return False
+        origin = (request.headers.get("origin") or "").strip()
+        if origin:
+            if origin.lower() == "null":
+                return False
+            try:
+                origin_parsed = _urlsplit(origin)
+                origin_host = (origin_parsed.hostname or "").strip().lower()
+                if origin_parsed.scheme not in ("http", "https") or origin_host not in _STRICT_LOOPBACK_HOSTS:
+                    return False
+                if is_mutating and host_port is not None and origin_parsed.port is not None and origin_parsed.port != host_port:
+                    return False
+            except ValueError:
+                return False
+        return True
+
+    def _assert_youtube_session_access(request: Request) -> None:
+        no_store_headers = {**_HEADERS, "Cache-Control": "no-store"}
+        if any(h in request.headers for h in _PROXY_TUNNEL_HEADERS):
+            raise HTTPException(404, "not_found", headers=no_store_headers)
+        if not is_strict_loopback_request(request):
+            raise HTTPException(403, "desktop_host_required", headers=no_store_headers)
+
+    async def _validate_empty_session_action_body(request: Request) -> None:
+        no_store_headers = {**_HEADERS, "Cache-Control": "no-store"}
+        if any(k.lower() in ("cookie", "cookies", "cookiefile") for k in request.query_params.keys()):
+            raise HTTPException(400, "raw_cookies_forbidden", headers=no_store_headers)
+        raw_body = await request.body()
+        if not raw_body or not raw_body.strip():
+            return
+        try:
+            parsed = json.loads(raw_body.decode("utf-8"))
+        except Exception:
+            raise HTTPException(400, "raw_cookies_forbidden", headers=no_store_headers) from None
+        if not isinstance(parsed, dict):
+            raise HTTPException(400, "raw_cookies_forbidden", headers=no_store_headers)
+        try:
+            _YouTubeSessionActionPayload.model_validate(parsed)
+        except _PydanticValidationError:
+            raise HTTPException(400, "raw_cookies_forbidden", headers=no_store_headers) from None
 
     def _allowed_origins(request: Request) -> set[str]:
         base = str(request.base_url).rstrip("/")
@@ -1092,8 +1196,22 @@ def create_music_router(
     video_locks = WeakValueDictionary()
     applied_refresh_tokens: OrderedDict[tuple, str] = OrderedDict()
     neg_stream_cache: OrderedDict[tuple, tuple[float, str]] = OrderedDict()
-    extraction_slots = asyncio.Semaphore(3)
+    # Separated concurrency pools (Etapa 3 Trilha A.1, inspired by INV-013)
+    interactive_slots = asyncio.Semaphore(2)
+    background_slots = asyncio.Semaphore(1)
+    extraction_slots = interactive_slots
     active_extraction_tasks: set[asyncio.Task] = set()
+    inflight_lock = asyncio.Lock()
+
+    class _InflightEntry:
+        __slots__ = ("task", "waiters", "superseded")
+
+        def __init__(self, task: asyncio.Task):
+            self.task = task
+            self.waiters = 0
+            self.superseded = False
+
+    inflight_extractions: dict[tuple, _InflightEntry] = {}
 
     class _ClientDisconnectedError(Exception):
         """Internal sentinel raised when the HTTP client closed before streaming began."""
@@ -1116,10 +1234,14 @@ def create_music_router(
         neg_stream_cache.move_to_end(key)
         return hit[1]
 
-    def _record_negative_stream_error(key: tuple, code: str) -> None:
+    def _record_negative_stream_error(key: tuple, code: str, *, expected_session_epoch: int | None = None) -> None:
+        if expected_session_epoch is not None and expected_session_epoch != get_session_epoch():
+            return
         if code == "stream_network_offline":
             ttl = 4.0
-        elif code in ("stream_rate_limited", "stream_bot_check"):
+        elif code == "stream_bot_check":
+            ttl = 30.0
+        elif code == "stream_rate_limited":
             ttl = 8.0
         elif code in (
             "stream_geo_blocked",
@@ -1140,13 +1262,14 @@ def create_music_router(
         while len(neg_stream_cache) > 64:
             neg_stream_cache.popitem(last=False)
 
-    async def _run_extracted(fn, *args, **kwargs):
-        """Run blocking yt-dlp extraction while keeping the semaphore slot held until the thread exits."""
+    async def _run_extracted(fn, *args, priority: str = "interactive", **kwargs):
+        """Run blocking yt-dlp extraction while keeping the class semaphore slot held until the thread exits."""
         loop = asyncio.get_running_loop()
         result_future: asyncio.Future = loop.create_future()
+        slot_sem = background_slots if priority == "background" else interactive_slots
 
         async def _runner() -> None:
-            async with extraction_slots:
+            async with slot_sem:
                 try:
                     res = await run_in_threadpool(fn, *args, **kwargs)
                 except BaseException as exc:
@@ -1161,38 +1284,59 @@ def create_music_router(
         task.add_done_callback(active_extraction_tasks.discard)
         return await asyncio.shield(result_future)
 
+    async def _coalesced_extract(
+        inflight_key: tuple,
+        fn,
+        *args,
+        priority: str = "interactive",
+        supersede: bool = False,
+        **kwargs,
+    ):
+        """Single-flight coalescing per (kind, video_id, mode, session_epoch).
+
+        Only the leader acquires the semaphore; waiters shield the leader task without
+        acquiring a semaphore (zero deadlock). Cancelling one waiter (e.g. iOS Safari HEAD)
+        never cancels the shared extraction while other waiters remain.
+        """
+        loop = asyncio.get_running_loop()
+        async with inflight_lock:
+            existing = inflight_extractions.get(inflight_key)
+            if existing is not None and not existing.task.done():
+                if supersede:
+                    existing.superseded = True
+                    existing = None
+            if existing is None or existing.task.done():
+                task = loop.create_task(_run_extracted(fn, *args, priority=priority, **kwargs))
+                entry = _InflightEntry(task)
+                inflight_extractions[inflight_key] = entry
+            else:
+                entry = existing
+            entry.waiters += 1
+
+        try:
+            return await asyncio.shield(entry.task)
+        finally:
+            async with inflight_lock:
+                entry.waiters = max(0, entry.waiters - 1)
+                if entry.waiters == 0 and not entry.task.done():
+                    entry.task.cancel()
+                if inflight_extractions.get(inflight_key) is entry and (entry.task.done() or entry.waiters == 0):
+                    inflight_extractions.pop(inflight_key, None)
+
     @router.get("/stream/{item_id}/telemetry")
     async def stream_telemetry(item_id: str, request: Request):
+        """Cache-only telemetry endpoint: returns 204 No Content on cache miss without calling yt-dlp."""
         guard(request)
         if not re.fullmatch(r"[A-Za-z0-9_-]{11}", item_id):
             raise HTTPException(422, "invalid_stream_id")
         scope = _owner_scope_for_request(request, request.query_params.get("device", ""))
-        key = (catalog_engine.cache.safety_generation, scope, item_id)
-        lock = stream_locks.setdefault(key, asyncio.Lock())
-        try:
-            async with lock:
-                cached = stream_cache.get(key)
-                if cached and cached[0] > time.monotonic():
-                    stream_cache.move_to_end(key)
-                    resolved = cached[1]
-                else:
-                    neg = _get_negative_stream_error(key)
-                    if neg:
-                        raise StreamUnavailableError(neg)
-                    guard(request)
-                    resolver = stream_resolver or resolve_public_youtube_audio_stream
-                    try:
-                        resolved = await _run_extracted(resolver, item_id)
-                    except StreamUnavailableError as exc:
-                        _record_negative_stream_error(key, str(exc))
-                        raise
-                    guard(request)
-                    neg_stream_cache.pop(key, None)
-                    stream_cache[key] = (time.monotonic() + 1800, resolved, None)
-                    while len(stream_cache) > 64:
-                        stream_cache.popitem(last=False)
-        except StreamUnavailableError as exc:
-            raise _stream_http_error(exc) from None
+        session_epoch = get_session_epoch()
+        key = (catalog_engine.cache.safety_generation, scope, item_id, session_epoch)
+        cached = stream_cache.get(key)
+        if not (cached and cached[0] > time.monotonic()):
+            return Response(status_code=204, headers=_HEADERS)
+        stream_cache.move_to_end(key)
+        resolved = cached[1]
         guard(request)
         return JSONResponse(resolved.telemetry.model_dump(), headers=_HEADERS)
 
@@ -1268,51 +1412,68 @@ def create_music_router(
             raise HTTPException(422, "invalid_stream_id", headers=_HEADERS)
         video_only = mode != "muxed"
         scope = _owner_scope_for_request(request, request.query_params.get("device", ""))
-        key = (catalog_engine.cache.safety_generation, scope, item_id, video_only)
         requested_refresh = request.query_params.get("refresh") == "1"
+        manual_retry = requested_refresh and request.query_params.get("manual") == "1"
         refresh_token = (request.query_params.get("_r") or "").strip()
         force_refresh = requested_refresh and request.method != "HEAD"
+        req_priority = (
+            "background"
+            if (request.query_params.get("priority") == "background" or (request.headers.get("x-imagex-stream-priority") or "").strip().lower() == "background")
+            else "interactive"
+        )
 
         async def resolve_video(rejected: ResolvedAudioStream | None):
             nonlocal force_refresh
-            lock = video_locks.setdefault(key, asyncio.Lock())
-            async with lock:
-                if await request.is_disconnected():
-                    raise _ClientDisconnectedError()
-                cached = video_stream_cache.get(key)
-                effective_force_refresh = force_refresh
-                if (
-                    effective_force_refresh
-                    and refresh_token
-                    and applied_refresh_tokens.get(key) == refresh_token
-                ):
-                    effective_force_refresh = False
-                if not effective_force_refresh and cached and cached[0] > time.monotonic() and cached[1] is not rejected:
-                    video_stream_cache.move_to_end(key)
-                    return cached[1]
-                force_refresh = False
-                video_stream_cache.pop(key, None)
+            if await request.is_disconnected():
+                raise _ClientDisconnectedError()
+            is_safe_blocked = bool(safe_mode_enabled())
+            req_epoch, cookie_path = get_youtube_session_snapshot(safe_mode_blocked=is_safe_blocked)
+            auth_label = "auth" if cookie_path else "anon"
+            key = (catalog_engine.cache.safety_generation, scope, item_id, video_only, req_epoch)
+            cached = video_stream_cache.get(key)
+            effective_force_refresh = force_refresh
+            if (
+                effective_force_refresh
+                and refresh_token
+                and applied_refresh_tokens.get(key) == refresh_token
+            ):
+                effective_force_refresh = False
+            if not effective_force_refresh and cached and cached[0] > time.monotonic() and cached[1] is not rejected:
+                video_stream_cache.move_to_end(key)
+                return cached[1]
+            force_refresh = False
+            video_stream_cache.pop(key, None)
+            if not manual_retry:
                 neg = _get_negative_stream_error(key)
                 if neg:
                     raise StreamUnavailableError(neg)
-                guard(request)
-                try:
-                    stream = await _run_extracted(
-                        resolve_public_youtube_video_stream,
-                        item_id,
-                        video_only=video_only,
-                    )
-                except StreamUnavailableError as exc:
-                    _record_negative_stream_error(key, str(exc))
-                    raise
-                guard(request)
+            guard(request)
+            inflight_key = ("video_visual" if video_only else "video_muxed", item_id, auth_label, req_epoch)
+            try:
+                stream = await _coalesced_extract(
+                    inflight_key,
+                    resolve_public_youtube_video_stream,
+                    item_id,
+                    priority=req_priority,
+                    supersede=manual_retry,
+                    video_only=video_only,
+                    bypass_video_cooldown=manual_retry,
+                    cookiefile_override=cookie_path,
+                    session_epoch=req_epoch,
+                    safe_mode_blocked=is_safe_blocked,
+                )
+            except StreamUnavailableError as exc:
+                _record_negative_stream_error(key, str(exc), expected_session_epoch=req_epoch)
+                raise
+            guard(request)
+            if req_epoch == get_session_epoch():
                 neg_stream_cache.pop(key, None)
                 video_stream_cache[key] = (time.monotonic() + 1800, stream)
                 while len(video_stream_cache) > 32:
                     video_stream_cache.popitem(last=False)
                 if requested_refresh and refresh_token:
                     _record_applied_refresh_token(key, refresh_token)
-                return stream
+            return stream
 
         try:
             if await request.is_disconnected():
@@ -1361,69 +1522,98 @@ def create_music_router(
         req_if_range = request.headers.get("if-range")
         req_ua = (request.headers.get("user-agent") or "")[:64]
         scope = _owner_scope_for_request(request, request.query_params.get("device", ""))
-        key = (catalog_engine.cache.safety_generation, scope, item_id)
         requested_refresh = request.query_params.get("refresh") == "1"
+        manual_retry = requested_refresh and request.query_params.get("manual") == "1"
         refresh_token = (request.query_params.get("_r") or "").strip()
         hard_refresh = request.query_params.get("hard") == "1"
         force_refresh = requested_refresh and request.method != "HEAD"
+        req_priority = (
+            "background"
+            if (request.query_params.get("priority") == "background" or (request.headers.get("x-imagex-stream-priority") or "").strip().lower() == "background")
+            else "interactive"
+        )
         served_from_neg_cache = False
 
         async def resolve(rejected: ResolvedAudioStream | None):
             nonlocal force_refresh, served_from_neg_cache
-            lock = stream_locks.setdefault(key, asyncio.Lock())
-            async with lock:
-                if await request.is_disconnected():
-                    raise _ClientDisconnectedError()
-                cached = stream_cache.get(key)
-                effective_force_refresh = force_refresh
-                if (
-                    effective_force_refresh
-                    and refresh_token
-                    and applied_refresh_tokens.get(key) == refresh_token
-                ):
-                    effective_force_refresh = False
-                now_mono = time.monotonic()
-                cached_is_fresh = bool(cached and cached[0] > now_mono and (cached[0] - now_mono) > 1770.0)
-                if (
-                    effective_force_refresh
-                    and not hard_refresh
-                    and rejected is None
-                    and cached
-                    and cached[0] > now_mono
-                    and (has_remuxed_m4a_cached(cached[1].url) or cached_is_fresh)
-                ):
-                    effective_force_refresh = False
-                if not effective_force_refresh and cached and cached[0] > now_mono and cached[1] is not rejected:
-                    stream_cache.move_to_end(key)
-                    return checked(cached[1])
-                if hard_refresh and cached:
-                    evict_remuxed_m4a_cache(cached[1].url)
-                force_refresh = False
-                stream_cache.pop(key, None)
+            if await request.is_disconnected():
+                raise _ClientDisconnectedError()
+            is_safe_blocked = bool(safe_mode_enabled())
+            req_epoch, cookie_path = get_youtube_session_snapshot(safe_mode_blocked=is_safe_blocked)
+            auth_label = "auth" if cookie_path else "anon"
+            key = (catalog_engine.cache.safety_generation, scope, item_id, req_epoch)
+            cached = stream_cache.get(key)
+            effective_force_refresh = force_refresh
+            if (
+                effective_force_refresh
+                and refresh_token
+                and applied_refresh_tokens.get(key) == refresh_token
+            ):
+                effective_force_refresh = False
+            now_mono = time.monotonic()
+            cached_is_fresh = bool(cached and cached[0] > now_mono and (cached[0] - now_mono) > 1770.0)
+            if (
+                effective_force_refresh
+                and not hard_refresh
+                and not manual_retry
+                and rejected is None
+                and cached
+                and cached[0] > now_mono
+                and (has_remuxed_m4a_cached(cached[1].url) or cached_is_fresh)
+            ):
+                effective_force_refresh = False
+            if not effective_force_refresh and cached and cached[0] > now_mono and cached[1] is not rejected:
+                stream_cache.move_to_end(key)
+                return checked(cached[1])
+            if hard_refresh and cached:
+                evict_remuxed_m4a_cache(cached[1].url)
+            force_refresh = False
+            stream_cache.pop(key, None)
+            if not manual_retry:
                 neg = _get_negative_stream_error(key)
                 if neg:
                     served_from_neg_cache = True
                     raise StreamUnavailableError(neg)
-                guard(request)
-                try:
-                    if stream_resolver:
-                        stream = await _run_extracted(stream_resolver, item_id)
-                    else:
-                        stream = await _run_extracted(resolve_public_youtube_audio_stream, item_id, prefer_aac=True)
-                except StreamUnavailableError as exc:
-                    _record_negative_stream_error(key, str(exc))
-                    raise
-                guard(request)
+            guard(request)
+            inflight_key = ("audio", item_id, auth_label, req_epoch)
+            try:
+                if stream_resolver:
+                    stream = await _coalesced_extract(
+                        inflight_key,
+                        stream_resolver,
+                        item_id,
+                        priority=req_priority,
+                        supersede=manual_retry,
+                    )
+                else:
+                    stream = await _coalesced_extract(
+                        inflight_key,
+                        resolve_public_youtube_audio_stream,
+                        item_id,
+                        priority=req_priority,
+                        supersede=manual_retry,
+                        prefer_aac=True,
+                        bypass_video_cooldown=manual_retry,
+                        cookiefile_override=cookie_path,
+                        session_epoch=req_epoch,
+                        safe_mode_blocked=is_safe_blocked,
+                    )
+            except StreamUnavailableError as exc:
+                _record_negative_stream_error(key, str(exc), expected_session_epoch=req_epoch)
+                raise
+            guard(request)
+            checked_stream = checked(stream)
+            if req_epoch == get_session_epoch():
                 neg_stream_cache.pop(key, None)
                 # YouTube googlevideo URLs remain valid for hours, and open_proxied_audio_stream
                 # already refreshes on 403/410. Keeping the cache TTL at 30 minutes prevents
                 # mid-song re-extraction on tracks longer than 90s (which breaks AVFoundation EOF).
-                stream_cache[key] = (time.monotonic() + 1800, checked(stream), None)
+                stream_cache[key] = (time.monotonic() + 1800, checked_stream, None)
                 while len(stream_cache) > 64:
                     stream_cache.popitem(last=False)
                 if requested_refresh and refresh_token:
                     _record_applied_refresh_token(key, refresh_token)
-                return stream
+            return checked_stream
 
         def checked(stream):
             if approved:
@@ -2245,5 +2435,54 @@ def create_music_router(
             },
             headers=_HEADERS,
         )
+
+    # ---- Etapa 3 (Trilha B): Optional Local YouTube Session (Strict Loopback Only) ----
+    _SESSION_NO_STORE_HEADERS = {**_HEADERS, "Cache-Control": "no-store"}
+
+    @router.get("/youtube/session/status")
+    async def youtube_session_status(request: Request):
+        _assert_youtube_session_access(request)
+        payload = get_youtube_session_status(
+            is_loopback=True,
+            desktop_host=desktop_host,
+            safe_mode_blocked=bool(safe_mode_enabled()),
+        )
+        return JSONResponse(payload, headers=_SESSION_NO_STORE_HEADERS)
+
+    @router.post("/youtube/session/connect")
+    async def youtube_session_connect(request: Request):
+        _assert_youtube_session_access(request)
+        await _validate_empty_session_action_body(request)
+        if safe_mode_enabled():
+            raise HTTPException(403, "safe_mode_blocked", headers=_SESSION_NO_STORE_HEADERS)
+        try:
+            payload = await start_youtube_session_connect(safe_mode_check=lambda: bool(safe_mode_enabled()))
+        except PermissionError:
+            raise HTTPException(403, "safe_mode_blocked", headers=_SESSION_NO_STORE_HEADERS) from None
+        except RuntimeError as exc:
+            code = str(exc)
+            if code == "connect_already_in_progress":
+                raise HTTPException(409, code, headers=_SESSION_NO_STORE_HEADERS) from None
+            if code == "youtube_session_browser_unavailable":
+                raise HTTPException(503, code, headers=_SESSION_NO_STORE_HEADERS) from None
+            raise HTTPException(500, code or "connect_failed", headers=_SESSION_NO_STORE_HEADERS) from None
+        return JSONResponse(payload, status_code=202, headers=_SESSION_NO_STORE_HEADERS)
+
+    @router.post("/youtube/session/cancel")
+    async def youtube_session_cancel(request: Request):
+        _assert_youtube_session_access(request)
+        await _validate_empty_session_action_body(request)
+        payload = await cancel_youtube_session_connect()
+        return JSONResponse(payload, headers=_SESSION_NO_STORE_HEADERS)
+
+    @router.post("/youtube/session/disconnect")
+    async def youtube_session_disconnect(request: Request):
+        _assert_youtube_session_access(request)
+        await _validate_empty_session_action_body(request)
+        payload = await disconnect_youtube_session()
+        stream_cache.clear()
+        video_stream_cache.clear()
+        neg_stream_cache.clear()
+        return JSONResponse(payload, headers=_SESSION_NO_STORE_HEADERS)
 
     return router

@@ -190,6 +190,7 @@ export interface MusicPreferencesState {
   subRegionMode: 'auto' | 'manual' | 'off';
   /** Coarse local-only hint (`market` + optional `subRegionId`). Never stores lat/lon. */
   localGeoHint: { market: string; subRegionId: string | null; detectedAt: number } | null;
+  hideYoutubeSessionHintPermanently: boolean;
 }
 
 export type MusicPlaylistEntryState = 'resolved' | 'pending_match' | 'unavailable';

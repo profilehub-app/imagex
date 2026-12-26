@@ -332,8 +332,25 @@ async def on_app_startup():
         logger.warning(f"Could not start anonymous telemetry ping: {e_tel}")
 
 
+    try:
+        from .music_sources.ytdlp_guard import check_js_runtime_health
+        from .music_sources.youtube_session import bootstrap_youtube_session
+        threading.Thread(
+            target=lambda: (bootstrap_youtube_session(), check_js_runtime_health(force=True)),
+            name="imagex-music-youtube-startup",
+            daemon=True,
+        ).start()
+    except Exception as e_yt:
+        logger.warning(f"Could not start YouTube session/JS runtime healthcheck: {e_yt}")
+
+
 @app.on_event("shutdown")
 async def on_app_shutdown():
+    try:
+        from .music_sources.youtube_session import shutdown_youtube_session
+        await shutdown_youtube_session()
+    except Exception:
+        pass
     try:
         from .timeline_video_save import cancel_offline_prepare_tasks
         cancel_offline_prepare_tasks(nsfw_only=False)

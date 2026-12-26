@@ -24,6 +24,7 @@ import {
 import type { Song } from '../../../../types/musicCatalog';
 import { useMusicVirtualList } from '../../../../hooks/useMusicVirtualList';
 import { MusicTrackCover } from './MusicTrackCover';
+import { MusicTrackSwipeRow } from './MusicTrackSwipeRow';
 
 export interface TrackListRow {
   entryId: string;
@@ -73,6 +74,9 @@ export interface MusicTrackListProps {
   onPlayRow: (row: TrackListRow, allRows: TrackListRow[]) => void;
   onToggleLike?: (song: Song) => void;
   onOpenMenu?: (song: Song) => void;
+  swipeLeftActionKind?: 'like' | 'remove' | 'playlist';
+  onSwipeRightRow?: (row: TrackListRow) => void;
+  onSwipeLeftRow?: (row: TrackListRow) => void;
 }
 
 function formatDurationMs(ms: number | null): string {
@@ -105,6 +109,9 @@ export const MusicTrackList: React.FC<MusicTrackListProps> = ({
   onPlayRow,
   onToggleLike,
   onOpenMenu,
+  swipeLeftActionKind = 'like',
+  onSwipeRightRow,
+  onSwipeLeftRow,
 }) => {
   const listScrollRef = useRef<HTMLDivElement | null>(null);
   const [focusedEntryId, setFocusedEntryId] = useState<string | null>(null);

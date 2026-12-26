@@ -73,6 +73,8 @@ import { MusicPlayerBar } from './components/music/player/MusicPlayerBar';
 import { MusicConnectHost } from './components/music/player/MusicConnectHost';
 import { MusicNowPlaying } from './components/music/player/MusicNowPlaying';
 import { MusicYoutubeEmbedHost } from './components/music/player/MusicYoutubeEmbedHost';
+import { YoutubeSessionHint } from './components/music/YoutubeSessionHint';
+import { MusicGlobalAddToPlaylistHost } from './components/music/player/MusicGlobalAddToPlaylistHost';
 import { MusicPopoutMiniPlayer } from './components/music/player/MusicPopoutMiniPlayer';
 import { MusicDriveMode } from './components/music/player/MusicDriveMode';
 import { isOfflineAuthorizationExplicitlyDenied, SAFETY_HYDRATION_OFFLINE_GRACE_MS, resolveBootSurface, type SafetyConnection } from './services/offlineBootPolicy';
@@ -1107,6 +1109,8 @@ const AppShell: React.FC<AppShellProps> = ({
       <MusicPlayerBar />
       <MusicNowPlaying />
       <MusicYoutubeEmbedHost />
+      <YoutubeSessionHint />
+      <MusicGlobalAddToPlaylistHost />
       <MusicPopoutMiniPlayer />
       <MusicDriveMode />
       <ErrorBoundary

@@ -139,6 +139,9 @@ async function apiJson<T>(path: string, init: RequestInit = {}): Promise<T> {
     }
     throw new Error(detail);
   }
+  if (response.status === 204 || response.status === 205 || response.headers.get('content-length') === '0') {
+    return null as T;
+  }
   return response.json() as Promise<T>;
 }
 
@@ -160,8 +163,8 @@ export function getCoverUrl(coverId: string): string {
   return resolveApiUrl(`${API_BASE}/metadata/covers/${encodeURIComponent(coverId)}`);
 }
 
-export function fetchStreamTelemetry(videoId: string): Promise<AudioTelemetry> {
-  return apiJson<AudioTelemetry>(`/stream/${encodeURIComponent(videoId)}/telemetry`);
+export function fetchStreamTelemetry(videoId: string): Promise<AudioTelemetry | null> {
+  return apiJson<AudioTelemetry | null>(`/stream/${encodeURIComponent(videoId)}/telemetry`);
 }
 
 export function previewYoutubePlaylist(url: string): Promise<YoutubePlaylistPreviewResponse> {

@@ -297,13 +297,23 @@ def download_public_youtube_audio(video_id, staging, *, cancelled):
     from .music_sources.ytdlp_guard import (
         EARLY_EXIT_STREAM_ERRORS,
         YouTubeBotCheckError,
+        acquire_soft_breaker_probe,
         build_youtube_client_variants,
         check_youtube_bot_cooldown,
         classify_ytdlp_youtube_error,
         get_cooldown_epoch,
         pace_youtube_offline_download,
+        pace_youtube_variant_retry,
+        record_soft_breaker_result,
         record_youtube_bot_check,
+        record_youtube_client_win,
         record_youtube_success,
+        variant_client_name,
+    )
+    from .music_sources.youtube_session import (
+        get_youtube_session_snapshot,
+        record_auth_session_failure,
+        record_auth_session_success,
     )
 
     if not re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
@@ -341,44 +351,116 @@ def download_public_youtube_audio(video_id, staging, *, cancelled):
         "max_filesize": size_limit,
         "skip_unavailable_fragments": False,
     }
-    variants = build_youtube_client_variants(base_opts, anchor_dir=staging_path.parent)
 
-    last_exc: Exception | None = None
-    last_code: str = "youtube_audio_unavailable"
-    for opts in variants:
-        if cancelled():
-            raise RuntimeError("Audio download cancelled")
-        # Clean any partial file left by an earlier client attempt inside staging.
-        for leftover in staging_path.glob("source.*"):
-            try:
-                leftover.unlink()
-            except OSError:
-                pass
-        try:
-            with yt_dlp.YoutubeDL(opts) as downloader:
-                info = downloader.extract_info("https://www.youtube.com/watch?v=" + video_id, download=True)
-                if cancelled() or not isinstance(info, dict) or info.get("id") != video_id:
-                    raise RuntimeError("Audio download stopped or did not match")
-                path = Path(downloader.prepare_filename(info))
-                if (path.parent.resolve() != staging_path.resolve() or path.is_symlink() or not path.is_file()
-                        or not 0 < path.stat().st_size <= size_limit):
-                    raise RuntimeError("No complete local audio")
-            record_youtube_success(video_id=video_id, epoch=epoch)
-            return path, _youtube_music_tags(info), str(info.get("title") or video_id)
-        except Exception as exc:
+    safe_mode_blocked = False
+    try:
+        from .content_safety_service import get_content_safety_service
+        safe_mode_blocked = bool(get_content_safety_service().is_music_hub_blocked())
+    except Exception:
+        safe_mode_blocked = False
+
+    session_epoch, session_cookiefile = get_youtube_session_snapshot(safe_mode_blocked=safe_mode_blocked)
+    auth_mode = bool(session_cookiefile and not safe_mode_blocked)
+    fast_single_probe, is_half_open_probe = acquire_soft_breaker_probe(auth_mode=auth_mode)
+
+    def _run_variants(use_cookiefile: str | None, *, is_auth: bool, fast_probe: bool, half_open: bool):
+        variants = build_youtube_client_variants(
+            base_opts,
+            anchor_dir=staging_path.parent,
+            cookiefile_override=use_cookiefile,
+            fast_single_probe=fast_probe,
+            auth_only=is_auth,
+        )
+        last_exc: Exception | None = None
+        last_code: str = "youtube_audio_unavailable"
+        recorded_cd = False
+        for idx, opts in enumerate(variants):
             if cancelled():
-                raise RuntimeError("Audio download cancelled") from None
-            last_exc = exc
-            err_code = classify_ytdlp_youtube_error(exc, "youtube_audio_unavailable")
-            last_code = err_code
-            if err_code in EARLY_EXIT_STREAM_ERRORS:
-                if err_code == "stream_rate_limited":
-                    retry_s = record_youtube_bot_check("stream_rate_limited", video_id=video_id)
-                    raise YouTubeBotCheckError("stream_rate_limited", retry_s, str(exc)) from None
-                raise
-            continue
+                raise RuntimeError("Audio download cancelled")
+            if idx > 0:
+                pace_youtube_variant_retry(
+                    variant_index=idx,
+                    fast_single_probe=fast_probe,
+                    cancelled=cancelled,
+                )
+            for leftover in staging_path.glob("source.*"):
+                try:
+                    leftover.unlink()
+                except OSError:
+                    pass
+            try:
+                with yt_dlp.YoutubeDL(opts) as downloader:
+                    info = downloader.extract_info("https://www.youtube.com/watch?v=" + video_id, download=True)
+                    if cancelled() or not isinstance(info, dict) or info.get("id") != video_id:
+                        raise RuntimeError("Audio download stopped or did not match")
+                    if info.get("has_drm"):
+                        raise RuntimeError("This video is DRM protected")
+                    path = Path(downloader.prepare_filename(info))
+                    if (path.parent.resolve() != staging_path.resolve() or path.is_symlink() or not path.is_file()
+                            or not 0 < path.stat().st_size <= size_limit):
+                        raise RuntimeError("No complete local audio")
+                client_name = variant_client_name(opts)
+                record_youtube_client_win(client_name, auth_mode=is_auth)
+                record_youtube_success(video_id=video_id, epoch=epoch)
+                if is_auth:
+                    record_auth_session_success(video_id, session_epoch)
+                else:
+                    record_soft_breaker_result(
+                        video_id=video_id,
+                        success=True,
+                        auth_mode=False,
+                        is_half_open_probe=half_open,
+                    )
+                return (path, _youtube_music_tags(info), str(info.get("title") or video_id)), None, "", False
+            except Exception as exc:
+                if cancelled():
+                    raise RuntimeError("Audio download cancelled") from None
+                last_exc = exc
+                err_code = classify_ytdlp_youtube_error(exc, "youtube_audio_unavailable")
+                last_code = err_code
+                if err_code in EARLY_EXIT_STREAM_ERRORS:
+                    if err_code == "stream_rate_limited":
+                        retry_s = record_youtube_bot_check("stream_rate_limited", video_id=video_id)
+                        recorded_cd = True
+                        raise YouTubeBotCheckError("stream_rate_limited", retry_s, str(exc)) from None
+                    raise
+                continue
+        return None, last_exc, last_code, recorded_cd
 
-    if last_code in ("stream_bot_check", "stream_rate_limited"):
+    result, last_exc, last_code, recorded_cd = _run_variants(
+        session_cookiefile,
+        is_auth=auth_mode,
+        fast_probe=fast_single_probe,
+        half_open=is_half_open_probe,
+    )
+    if result is not None:
+        return result
+
+    # If authenticated attempt hit bot-check, track stale_session and immediately fallback once to anon.
+    if auth_mode and last_code == "stream_bot_check":
+        record_auth_session_failure(video_id, last_code, session_epoch)
+        anon_fast, anon_half = acquire_soft_breaker_probe(auth_mode=False)
+        result, last_exc, last_code, recorded_cd = _run_variants(
+            None,
+            is_auth=False,
+            fast_probe=anon_fast,
+            half_open=anon_half,
+        )
+        if result is not None:
+            return result
+        auth_mode = False
+        is_half_open_probe = anon_half
+
+    if not auth_mode and last_code == "stream_bot_check":
+        record_soft_breaker_result(
+            video_id=video_id,
+            success=False,
+            error_code=last_code,
+            auth_mode=False,
+            is_half_open_probe=is_half_open_probe,
+        )
+
+    if not recorded_cd and last_code in ("stream_bot_check", "stream_rate_limited"):
         retry_s = record_youtube_bot_check(last_code, video_id=video_id)
         raise YouTubeBotCheckError(last_code, retry_s, str(last_exc or last_code)) from None
     if last_exc is not None:

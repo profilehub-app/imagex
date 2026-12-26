@@ -6,6 +6,7 @@ import { registerAppShellServiceWorker } from './services/appShellSw';
 import { installAndroidFetchInterceptor } from './services/apiBase';
 import './index.css';
 import './components/profile-hub/timeline/timeline-theme.css';
+import './components/settings/youtube-session.css';
 import './components/video-player/ui/universal-player.css';
 import './components/video-player/floating-mini-player.css';
 

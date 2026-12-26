@@ -3,6 +3,7 @@ import type { AlbumDetail, Song } from '../types/musicCatalog';
 import { refKey } from '../types/musicCatalog';
 import type { MusicRecording, MusicReleaseEdition, QualityProfile } from '../types/musicLab';
 import { useMusicStore } from '../store/useMusicStore';
+import { useMusicPlayerStore } from '../store/useMusicPlayerStore';
 import { selectIsMusicLockedBySafeMode, useContentSafetyStore } from '../store/useContentSafetyStore';
 import { computeSha256Hex, findLocalRecordingIdForSong, saveDiscoveredSongOffline } from './musicActions';
 import {
@@ -788,6 +789,23 @@ export function startPlaylistDownload(
   return startCollectionDownload(playlistId, songs, quality, async () => songs, coverUrl, song => song.album?.id ?? null);
 }
 
+export function likedDownloadId(): string {
+  return 'liked::all';
+}
+
+export function startLikedDownload(
+  songs: Song[],
+  coverUrl: string | null | undefined,
+  quality: QualityProfile,
+  meta?: { title?: string; musicRoute?: string },
+): Promise<void> {
+  const id = likedDownloadId();
+  return startPlaylistDownload(id, songs, coverUrl, quality, {
+    title: meta?.title || 'Liked Songs',
+    musicRoute: meta?.musicRoute || '#/music-lab?screen=library&tab=liked',
+  });
+}
+
 async function executeCollectionTask(task: QueuedCollectionTask): Promise<void> {
   const { id, initialSongs, quality, prepare, coverUrl, releaseForSong } = task;
   if (active.has(id) || selectIsMusicLockedBySafeMode(useContentSafetyStore.getState())) return;
@@ -931,6 +949,9 @@ async function executeCollectionTask(task: QueuedCollectionTask): Promise<void> 
           if (idx >= 0) list[idx] = entry;
           else list.push(entry);
           batch.failedTracks = list;
+          if (reason === 'bot_check') {
+            useMusicPlayerStore.getState().reportOfflineBotCheckFailure();
+          }
           if (reason && FATAL_BATCH_ERRORS.has(reason)) {
             controller.abort();
           }
@@ -942,6 +963,9 @@ async function executeCollectionTask(task: QueuedCollectionTask): Promise<void> 
   } catch (error) {
     if (!controller.signal.aborted) {
       const reason = classifyDownloadError(error);
+      if (reason === 'bot_check') {
+        useMusicPlayerStore.getState().reportOfflineBotCheckFailure();
+      }
       batch.error = reason ?? 'failed';
       batch.errorDismissed = false;
       batch.errorRevision = (batch.errorRevision ?? 0) + 1;

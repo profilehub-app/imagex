@@ -345,10 +345,13 @@ def test_stream_telemetry_populates_3_tuple_compatible_with_probe_cache(tmp_path
     )
     client = TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 51000))
 
-    tel = client.get("/api/music/stream/abc12345678/telemetry")
-    assert tel.status_code == 200
+    # Etapa 3 (A.3): telemetry is cache-only -> 204 on cold cache miss, 200 once stream is cached.
+    tel_cold = client.get("/api/music/stream/abc12345678/telemetry")
+    assert tel_cold.status_code == 204
     probe = client.get("/api/music/stream/abc12345678", headers={"Range": "bytes=0-1"})
     assert probe.status_code == 206
     assert probe.content == b"01"
     assert probe.headers["cache-control"] == "private, max-age=300"
     assert "vary" not in probe.headers  # CORSMiddleware owns Vary: Origin in server.py
+    tel_warm = client.get("/api/music/stream/abc12345678/telemetry")
+    assert tel_warm.status_code == 200

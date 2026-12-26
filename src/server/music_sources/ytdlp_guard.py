@@ -1,29 +1,41 @@
-"""Shared yt-dlp anti-bot guard, cooldown isolation, and client rotation for IMAGEX Music Hub.
+"""Shared yt-dlp anti-bot guard, cooldown isolation, soft breaker, and client rotation for IMAGEX Music Hub.
 
-Etapa 1 implementation (reconciled master plan):
-- Per-``video_id`` bounded LRU (``OrderedDict``, max 256, TTL 20s) for ``stream_bot_check`` (HTTP 503)
-  so one challenged track never poisons healthy tracks.
+Etapa 1 + Etapa 3 (Trilha A) canonical responsibilities:
+- Per-``video_id`` bounded LRU (``OrderedDict``, max 256, TTL 45s) for ``stream_bot_check`` (HTTP 503)
+  so one challenged track never poisons healthy tracks (INV-003).
 - Global cooldown (30s -> 60s -> 120s -> 180s) reserved strictly for genuine HTTP 429
   (``stream_rate_limited``) or explicit ``scope="global"``, guarded by a monotonic
   ``_COOLDOWN_EPOCH`` counter so late successes never wipe a newer 429 window.
-- ``build_youtube_client_variants`` rotates ``("android_vr", "tv_simply", "ios")`` and omits
-  ``cookiefile`` on cookieless clients.
-- ``classify_ytdlp_youtube_error`` classifies bot-check before video unavailable.
-- ``pace_youtube_offline_download`` restores its reserved slot if cancelled during sleep.
+- Sticky winning client per mode: ``_STICKY_CLIENT_ANON = "android_vr"`` (avoids burning web
+  ``default`` first on anonymous IP) and ``_STICKY_CLIENT_AUTH = "default"`` (strict allowlist
+  ``_AUTH_CLIENTS``, never passing ``cookiefile`` to cookieless clients).
+- Soft circuit-breaker (anonymous mode only): >= 4 distinct ``video_id`` ``stream_bot_check``
+  failures within 60s opens 1-probe fast mode for 90s (zero fallbacks, zero jitter, never
+  returns blind 503 for healthy tracks), with exclusive 1-probe ``half_open`` recovery.
+  Completely isolated from ``_GLOBAL_429_COOLDOWN_UNTIL`` and ``_COOLDOWN_EPOCH``.
+- Micro-pacing between fallback variants (``IMAGEX_YTDLP_VARIANT_PACE_S=0.35`` + 0..0.25s jitter;
+  0 delay before first variant, 0 on ``has_drm``/``EARLY_EXIT_STREAM_ERRORS``, 0 in pytest).
+- Non-blocking JS runtime & ``yt-dlp-ejs`` startup healthcheck (``deno >= 2.3.0`` rejecting
+  ``denort``; ``node >= 22.0.0`` explicitly enabling ``js_runtimes={"node": {}}``).
 """
 from __future__ import annotations
 
 from collections import OrderedDict
+import importlib.util
+import logging
 import os
 from pathlib import Path
 import random
 import re
 import shutil
+import subprocess
 import tempfile
 import threading
 import time
 from typing import Any, Callable
 
+
+log = logging.getLogger(__name__)
 
 _RATE_LIMIT_ERROR_RE = re.compile(
     r"\bhttp error 429\b|\bstatus(?: code)?\s*429\b|too many requests|rate[- ]?limit",
@@ -38,6 +50,8 @@ _NETWORK_OFFLINE_ERROR_RE = re.compile(
     re.IGNORECASE,
 )
 
+_SEMVER_RE = re.compile(r"v?(\d+)\.(\d+)\.(\d+)")
+
 EARLY_EXIT_STREAM_ERRORS = frozenset({
     "stream_rate_limited",
     "stream_network_offline",
@@ -51,10 +65,19 @@ EARLY_EXIT_STREAM_ERRORS = frozenset({
 
 YOUTUBE_CLIENT_VARIANTS: tuple[str, ...] = ("android_vr", "tv_simply", "ios")
 COOKIELESS_YOUTUBE_CLIENTS = frozenset({"android_vr", "tv_simply", "ios"})
+_AUTH_CLIENTS: tuple[str, ...] = ("default",)
+_ANON_CLIENT_POOL: tuple[str, ...] = ("android_vr", "tv_simply", "ios", "default")
 
-_PER_VIDEO_COOLDOWN_TTL_S: float = 20.0
+_PER_VIDEO_COOLDOWN_TTL_S: float = 45.0
 _PER_VIDEO_COOLDOWN_MAX_ENTRIES: int = 256
 _COOLDOWN_STEPS_S: tuple[float, ...] = (30.0, 60.0, 120.0, 180.0)
+
+_SOFT_BREAKER_WINDOW_S: float = 60.0
+_SOFT_BREAKER_THRESHOLD: int = 4
+_SOFT_BREAKER_OPEN_S: float = 90.0
+
+_MIN_DENO_VERSION: tuple[int, int, int] = (2, 3, 0)
+_MIN_NODE_VERSION: tuple[int, int, int] = (22, 0, 0)
 
 
 class YouTubeBotCheckError(RuntimeError):
@@ -158,18 +181,125 @@ def classify_ytdlp_youtube_error(exc: Exception, default_code: str) -> str:
     return default_code
 
 
+def _parse_semver(raw: str) -> tuple[int, int, int] | None:
+    match = _SEMVER_RE.search(raw or "")
+    if not match:
+        return None
+    return int(match.group(1)), int(match.group(2)), int(match.group(3))
+
+
+def _probe_binary_version(binary_path: str) -> tuple[str | None, tuple[int, int, int] | None]:
+    try:
+        proc = subprocess.run(
+            [binary_path, "--version"],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        output = (proc.stdout or "") + "\n" + (proc.stderr or "")
+        ver = _parse_semver(output)
+        if ver is not None:
+            return f"{ver[0]}.{ver[1]}.{ver[2]}", ver
+    except Exception:
+        pass
+    return None, None
+
+
+def _check_ytdlp_ejs_available() -> bool:
+    try:
+        return importlib.util.find_spec("yt_dlp_ejs") is not None
+    except Exception:
+        return False
+
+
+_JS_HEALTH_LOCK = threading.Lock()
+_JS_HEALTH_CACHE: dict[str, Any] | None = None
+
+
+def check_js_runtime_health(*, force: bool = False, log_result: bool = True) -> dict[str, Any]:
+    """Non-blocking startup healthcheck for Deno/Node JS runtimes and ``yt-dlp-ejs``.
+
+    - Accepts ``deno >= 2.3.0`` (explicitly rejects ``denort``).
+    - Falls back to ``node >= 22.0.0`` with ``enabled_explicitly=True`` (``js_runtimes={"node": {}}``).
+    - Emits 1 structured log without sensitive filesystem paths.
+    """
+    global _JS_HEALTH_CACHE
+    with _JS_HEALTH_LOCK:
+        if _JS_HEALTH_CACHE is not None and not force:
+            return dict(_JS_HEALTH_CACHE)
+
+    ejs_ok = _check_ytdlp_ejs_available()
+    runtime: str | None = None
+    version: str | None = None
+    enabled_explicitly = False
+    ok = False
+
+    deno_path = shutil.which("deno")
+    if deno_path and Path(deno_path).stem.lower() != "denort":
+        ver_str, ver_tuple = _probe_binary_version(deno_path)
+        if ver_tuple is not None and ver_tuple >= _MIN_DENO_VERSION:
+            runtime = "deno"
+            version = ver_str
+            enabled_explicitly = False
+            ok = True
+
+    if not ok:
+        node_path = shutil.which("node")
+        if node_path:
+            ver_str, ver_tuple = _probe_binary_version(node_path)
+            if ver_tuple is not None and ver_tuple >= _MIN_NODE_VERSION:
+                runtime = "node"
+                version = ver_str
+                enabled_explicitly = True
+                ok = True
+            elif ver_str is not None:
+                runtime = "node"
+                version = ver_str
+                enabled_explicitly = False
+                ok = False
+
+    result = {
+        "runtime": runtime,
+        "version": version,
+        "enabled_explicitly": enabled_explicitly,
+        "ejs_ok": ejs_ok,
+        "ok": ok,
+    }
+    with _JS_HEALTH_LOCK:
+        _JS_HEALTH_CACHE = dict(result)
+
+    if log_result:
+        log.info(
+            "yt-dlp JS runtime healthcheck: runtime=%s version=%s enabled_explicitly=%s ejs_ok=%s",
+            runtime or "none",
+            version or "unknown",
+            enabled_explicitly,
+            ejs_ok,
+        )
+    return result
+
+
+def get_js_runtime_health() -> dict[str, Any]:
+    return check_js_runtime_health(force=False, log_result=False)
+
+
 def detect_ytdlp_js_runtimes() -> dict[str, dict] | None:
-    """Detect available JS runtime (deno preferred over node) for yt-dlp signature challenges."""
-    if shutil.which("deno"):
-        return {"deno": {}}
-    if shutil.which("node"):
-        return {"node": {}}
+    """Detect available JS runtime (deno >= 2.3.0 preferred over node >= 22.0.0)."""
+    health = check_js_runtime_health(force=False, log_result=False)
+    if health.get("ok") and health.get("runtime") in {"deno", "node"}:
+        return {str(health["runtime"]): {}}
     return None
 
 
 def _default_data_music_dir() -> Path:
-    project_root = Path(__file__).resolve().parents[3]
-    return project_root / "data" / "music"
+    try:
+        from src.core.runtime_paths import get_app_base_dir
+
+        return get_app_base_dir() / "data" / "music"
+    except Exception:
+        project_root = Path(__file__).resolve().parents[3]
+        return project_root / "data" / "music"
 
 
 def get_ytdlp_cache_dir(anchor_dir: Path | None = None) -> str | bool:
@@ -187,7 +317,6 @@ def get_ytdlp_cache_dir(anchor_dir: Path | None = None) -> str | bool:
         target = Path(anchor_dir) / ".ytdlp-cache"
     else:
         target = _default_data_music_dir() / ".ytdlp-cache"
-        # Guard: default path must never silently land inside the system temp dir (/tmp or %TEMP%).
         try:
             resolved_target = target.resolve()
             sys_tmp = Path(tempfile.gettempdir()).resolve()
@@ -208,7 +337,6 @@ def get_ytdlp_cache_dir(anchor_dir: Path | None = None) -> str | bool:
 def _validate_cookiefile(path: Path) -> str | None:
     try:
         expanded = path.expanduser()
-        # Check symlink on the expanded path BEFORE resolve() so ~/symlink is always rejected.
         if expanded.is_symlink():
             return None
         resolved = expanded.resolve()
@@ -225,17 +353,20 @@ def get_ytdlp_cookiefile(
     *,
     anchor_dir: Path | None = None,
     safe_mode_blocked: bool = False,
+    cookiefile_override: str | None = None,
 ) -> str | None:
     """Return a validated Netscape cookiefile path, or ``None``.
 
     - Returns ``None`` immediately when ``safe_mode_blocked`` is True.
-    - When ``IMAGEX_YTDLP_COOKIEFILE`` is explicitly set, validates it strictly with
-      no silent fallback to another path.
+    - When ``cookiefile_override`` is provided (from ``youtube_session.py`` snapshot), validates it.
+    - When ``IMAGEX_YTDLP_COOKIEFILE`` is explicitly set, validates it strictly.
     - Otherwise, when ``IMAGEX_YOUTUBE_SESSION_ENABLED=1``, auto-discovers
       ``<anchor_dir|data/music>/youtube_cookies.txt``.
     """
     if safe_mode_blocked:
         return None
+    if cookiefile_override:
+        return _validate_cookiefile(Path(cookiefile_override))
     raw = os.environ.get("IMAGEX_YTDLP_COOKIEFILE", "").strip()
     if raw:
         return _validate_cookiefile(Path(raw).expanduser())
@@ -245,18 +376,257 @@ def get_ytdlp_cookiefile(
     return None
 
 
+# ---------------------------------------------------------------------------
+# Process-local cooldown, sticky client, soft breaker & pacing state
+# ---------------------------------------------------------------------------
+
+_STATE_LOCK = threading.Lock()
+
+# Scope A: Global cooldown — STRICTLY for genuine HTTP 429 (stream_rate_limited)
+# or explicit scope="global" / legacy no-video_id fallback.
+_GLOBAL_429_COOLDOWN_UNTIL: float = 0.0
+_GLOBAL_429_COOLDOWN_CODE: str = "stream_rate_limited"
+_GLOBAL_429_STRIKES: int = 0
+_COOLDOWN_EPOCH: int = 0
+
+# Scope B: Per-video_id short cooldown — bounded LRU OrderedDict for stream_bot_check (HTTP 503).
+_VIDEO_BOT_COOLDOWNS: OrderedDict[str, tuple[float, str]] = OrderedDict()
+
+# Sticky winning clients (Etapa 3 Trilha A.2).
+_STICKY_CLIENT_ANON: str = "android_vr"
+_STICKY_CLIENT_AUTH: str = "default"
+
+# Soft circuit-breaker (anonymous mode only, Etapa 3 Trilha A.1).
+# Isolated completely from _GLOBAL_429_COOLDOWN_UNTIL and _COOLDOWN_EPOCH.
+_SOFT_BREAKER_STATE: str = "closed"  # closed | open | half_open
+_SOFT_BREAKER_OPEN_UNTIL: float = 0.0
+_SOFT_BREAKER_HALF_OPEN_IN_FLIGHT: bool = False
+_SOFT_BREAKER_FAILURES: dict[str, float] = {}
+
+# Offline download pacer state.
+_LAST_OFFLINE_EXTRACT_AT: float = 0.0
+
+
+def get_sticky_client(*, auth_mode: bool = False) -> str:
+    with _STATE_LOCK:
+        return _STICKY_CLIENT_AUTH if auth_mode else _STICKY_CLIENT_ANON
+
+
+def record_youtube_client_win(client_name: str, *, auth_mode: bool = False) -> None:
+    """Update the sticky winning client for subsequent extractions."""
+    global _STICKY_CLIENT_ANON, _STICKY_CLIENT_AUTH
+    if not client_name:
+        return
+    with _STATE_LOCK:
+        if auth_mode:
+            if client_name in _AUTH_CLIENTS and client_name not in COOKIELESS_YOUTUBE_CLIENTS:
+                _STICKY_CLIENT_AUTH = client_name
+        else:
+            if client_name in _ANON_CLIENT_POOL:
+                _STICKY_CLIENT_ANON = client_name
+
+
+def reset_youtube_session_adaptive_state() -> None:
+    """Reset sticky clients and anonymous soft circuit-breaker (on connect/disconnect/stale)."""
+    global _STICKY_CLIENT_ANON, _STICKY_CLIENT_AUTH
+    global _SOFT_BREAKER_STATE, _SOFT_BREAKER_OPEN_UNTIL, _SOFT_BREAKER_HALF_OPEN_IN_FLIGHT
+    with _STATE_LOCK:
+        _STICKY_CLIENT_ANON = "android_vr"
+        _STICKY_CLIENT_AUTH = "default"
+        _SOFT_BREAKER_STATE = "closed"
+        _SOFT_BREAKER_OPEN_UNTIL = 0.0
+        _SOFT_BREAKER_HALF_OPEN_IN_FLIGHT = False
+        _SOFT_BREAKER_FAILURES.clear()
+
+
+def get_soft_breaker_snapshot() -> dict[str, Any]:
+    """Read-only diagnostic snapshot of the anonymous soft circuit-breaker."""
+    now = time.monotonic()
+    with _STATE_LOCK:
+        state = _SOFT_BREAKER_STATE
+        if state == "open" and now >= _SOFT_BREAKER_OPEN_UNTIL:
+            state = "half_open"
+        return {
+            "state": state,
+            "open_remaining_s": max(0.0, _SOFT_BREAKER_OPEN_UNTIL - now) if _SOFT_BREAKER_STATE == "open" else 0.0,
+            "half_open_in_flight": _SOFT_BREAKER_HALF_OPEN_IN_FLIGHT,
+            "distinct_failures": len(_SOFT_BREAKER_FAILURES),
+        }
+
+
+def acquire_soft_breaker_probe(*, auth_mode: bool = False) -> tuple[bool, bool]:
+    """Determine probe mode for an extraction: ``(fast_single_probe, is_half_open_probe)``.
+
+    - Never applies in ``auth_mode`` (returns ``(False, False)``).
+    - In ``open`` state: returns ``(True, False)`` -> 1-probe fast mode (sticky anon client only,
+      0 fallbacks, 0 jitter) without returning blind 503 for healthy tracks.
+    - After 90s in ``open``: transitions to ``half_open`` and grants 1 exclusive full probe
+      ``(False, True)`` while concurrent callers stay in 1-probe fast mode ``(True, False)``.
+    """
+    global _SOFT_BREAKER_STATE, _SOFT_BREAKER_HALF_OPEN_IN_FLIGHT
+    if auth_mode or not _guard_enabled():
+        return False, False
+    now = time.monotonic()
+    with _STATE_LOCK:
+        if _SOFT_BREAKER_STATE == "closed":
+            return False, False
+        if _SOFT_BREAKER_STATE == "open":
+            if now < _SOFT_BREAKER_OPEN_UNTIL:
+                return True, False
+            _SOFT_BREAKER_STATE = "half_open"
+            _SOFT_BREAKER_HALF_OPEN_IN_FLIGHT = True
+            return False, True
+        # Already in half_open
+        if not _SOFT_BREAKER_HALF_OPEN_IN_FLIGHT:
+            _SOFT_BREAKER_HALF_OPEN_IN_FLIGHT = True
+            return False, True
+        return True, False
+
+
+def info_has_drm(info: dict[str, Any] | None) -> bool:
+    """Check root info, requested_formats, and formats for DRM protection markers."""
+    if not isinstance(info, dict):
+        return False
+    if info.get("has_drm"):
+        return True
+    for key in ("requested_formats", "formats"):
+        entries = info.get(key)
+        if isinstance(entries, list) and entries:
+            if all(isinstance(f, dict) and f.get("has_drm") for f in entries):
+                return True
+    return False
+
+
+def release_soft_breaker_half_open_probe() -> None:
+    """Release the exclusive half-open probe lock if a probe exits with a neutral error/cancel."""
+    global _SOFT_BREAKER_HALF_OPEN_IN_FLIGHT
+    with _STATE_LOCK:
+        _SOFT_BREAKER_HALF_OPEN_IN_FLIGHT = False
+
+
+def record_soft_breaker_result(
+    *,
+    video_id: str | None,
+    success: bool,
+    error_code: str = "",
+    auth_mode: bool = False,
+    is_half_open_probe: bool = False,
+) -> None:
+    """Update anonymous soft circuit-breaker state; NEVER touches global 429 cooldown or epoch."""
+    global _SOFT_BREAKER_STATE, _SOFT_BREAKER_OPEN_UNTIL, _SOFT_BREAKER_HALF_OPEN_IN_FLIGHT
+    if auth_mode or not _guard_enabled():
+        return
+    now = time.monotonic()
+    with _STATE_LOCK:
+        if success:
+            _SOFT_BREAKER_STATE = "closed"
+            _SOFT_BREAKER_OPEN_UNTIL = 0.0
+            _SOFT_BREAKER_HALF_OPEN_IN_FLIGHT = False
+            _SOFT_BREAKER_FAILURES.clear()
+            return
+
+        if is_half_open_probe:
+            _SOFT_BREAKER_HALF_OPEN_IN_FLIGHT = False
+            if error_code == "stream_bot_check":
+                _SOFT_BREAKER_STATE = "open"
+                _SOFT_BREAKER_OPEN_UNTIL = now + _SOFT_BREAKER_OPEN_S
+                return
+
+        if error_code != "stream_bot_check" or not video_id:
+            return
+
+        # Prune entries outside the 60s sliding window.
+        expired = [vid for vid, ts in _SOFT_BREAKER_FAILURES.items() if (now - ts) > _SOFT_BREAKER_WINDOW_S]
+        for vid in expired:
+            _SOFT_BREAKER_FAILURES.pop(vid, None)
+
+        _SOFT_BREAKER_FAILURES[video_id] = now
+        if _SOFT_BREAKER_STATE == "closed" and len(_SOFT_BREAKER_FAILURES) >= _SOFT_BREAKER_THRESHOLD:
+            _SOFT_BREAKER_STATE = "open"
+            _SOFT_BREAKER_OPEN_UNTIL = now + _SOFT_BREAKER_OPEN_S
+            _SOFT_BREAKER_HALF_OPEN_IN_FLIGHT = False
+
+
+def pace_youtube_variant_retry(
+    *,
+    variant_index: int,
+    fast_single_probe: bool = False,
+    cancelled: Callable[[], bool] | None = None,
+) -> None:
+    """Micro-pacing between fallback client variants (zero delay before first variant)."""
+    if variant_index <= 0 or fast_single_probe or not _guard_enabled():
+        return
+    try:
+        base = float(os.environ.get("IMAGEX_YTDLP_VARIANT_PACE_S", "0.35").strip() or "0.35")
+    except ValueError:
+        base = 0.35
+    if base <= 0:
+        return
+    wait_s = base + random.uniform(0.0, 0.25)
+    deadline = time.monotonic() + wait_s
+    while True:
+        if cancelled and cancelled():
+            raise RuntimeError("Audio download cancelled")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return
+        time.sleep(min(0.05, remaining))
+
+
+def _build_single_variant(
+    common: dict[str, Any],
+    client: str,
+    cookiefile: str | None,
+) -> dict[str, Any]:
+    if client == "default":
+        variant = dict(common)
+        if cookiefile:
+            variant["cookiefile"] = cookiefile
+        else:
+            variant.pop("cookiefile", None)
+        return variant
+
+    merged_args = dict(common.get("extractor_args") or {})
+    yt_args = dict(merged_args.get("youtube") or {})
+    yt_args["player_client"] = [client]
+    merged_args["youtube"] = yt_args
+    variant = {**common, "extractor_args": merged_args}
+    if client in COOKIELESS_YOUTUBE_CLIENTS:
+        variant.pop("cookiefile", None)
+    elif cookiefile:
+        variant["cookiefile"] = cookiefile
+    return variant
+
+
+def variant_client_name(opts: dict[str, Any]) -> str:
+    """Extract the logical YouTube player_client name from a variant opts dict."""
+    try:
+        clients = opts.get("extractor_args", {}).get("youtube", {}).get("player_client")
+        if isinstance(clients, list) and clients:
+            return str(clients[0])
+    except Exception:
+        pass
+    return "default"
+
+
 def build_youtube_client_variants(
     base_opts: dict[str, Any],
     *,
     anchor_dir: Path | None = None,
     js_runtimes: dict[str, dict] | None = None,
     safe_mode_blocked: bool = False,
+    cookiefile_override: str | None = None,
+    fast_single_probe: bool = False,
+    auth_only: bool = False,
 ) -> list[dict[str, Any]]:
-    """Build ordered yt-dlp option dicts for YouTube extraction with client rotation.
+    """Build ordered yt-dlp option dicts for YouTube extraction with sticky client rotation.
 
-    - Variant 0: default/web client (includes ``cookiefile`` if valid and Safe Mode is off).
-    - Variants 1..3: ``("android_vr", "tv_simply", "ios")`` with ``cookiefile`` explicitly
-      omitted because these clients are cookieless.
+    - Authenticated mode (``cookiefile`` active): starts with sticky auth client (``default``)
+      from ``_AUTH_CLIENTS`` (with ``cookiefile``), followed by cookieless fallbacks unless
+      ``auth_only=True`` (used when caller handles auth->anon fallback explicitly).
+    - Anonymous mode (no ``cookiefile``): starts with sticky anon client (default ``android_vr``)
+      so web ``default`` is not burned first; when ``fast_single_probe=True`` (soft breaker open),
+      returns only the single sticky anon probe.
     - When ``IMAGEX_YTDLP_GUARD_ENABLED=0``, returns only the single base variant.
     """
     common = dict(base_opts)
@@ -270,50 +640,29 @@ def build_youtube_client_variants(
     cookiefile = get_ytdlp_cookiefile(
         anchor_dir=anchor_dir,
         safe_mode_blocked=safe_mode_blocked,
+        cookiefile_override=cookiefile_override,
     )
-    default_variant = dict(common)
-    if cookiefile:
-        default_variant["cookiefile"] = cookiefile
-    else:
-        default_variant.pop("cookiefile", None)
 
     if not _guard_enabled():
-        return [default_variant]
+        return [_build_single_variant(common, "default", cookiefile)]
 
-    variants: list[dict[str, Any]] = [default_variant]
-    for client in YOUTUBE_CLIENT_VARIANTS:
-        merged_args = dict(common.get("extractor_args") or {})
-        yt_args = dict(merged_args.get("youtube") or {})
-        yt_args["player_client"] = [client]
-        merged_args["youtube"] = yt_args
-        variant = {**common, "extractor_args": merged_args}
-        if client in COOKIELESS_YOUTUBE_CLIENTS:
-            variant.pop("cookiefile", None)
-        elif cookiefile:
-            variant["cookiefile"] = cookiefile
-        variants.append(variant)
-    return variants
+    if cookiefile:
+        sticky_auth = get_sticky_client(auth_mode=True)
+        auth_order = [sticky_auth] + [c for c in _AUTH_CLIENTS if c != sticky_auth]
+        variants = [_build_single_variant(common, c, cookiefile) for c in auth_order]
+        if not auth_only:
+            for client in YOUTUBE_CLIENT_VARIANTS:
+                variants.append(_build_single_variant(common, client, None))
+        return variants
 
-
-# ---------------------------------------------------------------------------
-# Process-local cooldown & pacing state (protected by _STATE_LOCK)
-# ---------------------------------------------------------------------------
-
-_STATE_LOCK = threading.Lock()
-
-# Scope A: Global cooldown — STRICTLY for genuine HTTP 429 (stream_rate_limited)
-# or explicit scope="global" / legacy no-video_id fallback.
-_GLOBAL_429_COOLDOWN_UNTIL: float = 0.0
-_GLOBAL_429_COOLDOWN_CODE: str = "stream_rate_limited"
-_GLOBAL_429_STRIKES: int = 0
-_COOLDOWN_EPOCH: int = 0
-
-# Scope B: Per-video_id short cooldown — bounded LRU OrderedDict for stream_bot_check (HTTP 503).
-# value: (expires_at_monotonic, error_code)
-_VIDEO_BOT_COOLDOWNS: OrderedDict[str, tuple[float, str]] = OrderedDict()
-
-# Offline download pacer state.
-_LAST_OFFLINE_EXTRACT_AT: float = 0.0
+    # Anonymous mode: prioritize sticky winning anonymous client (default: android_vr).
+    sticky_anon = get_sticky_client(auth_mode=False)
+    if sticky_anon not in _ANON_CLIENT_POOL:
+        sticky_anon = "android_vr"
+    if fast_single_probe:
+        return [_build_single_variant(common, sticky_anon, None)]
+    anon_order = [sticky_anon] + [c for c in _ANON_CLIENT_POOL if c != sticky_anon]
+    return [_build_single_variant(common, c, None) for c in anon_order]
 
 
 def _prune_expired_video_cooldowns_locked(now: float) -> None:
@@ -330,14 +679,16 @@ def get_cooldown_epoch() -> int:
         return _COOLDOWN_EPOCH
 
 
-# Alias matching master plan naming.
 get_youtube_cooldown_epoch = get_cooldown_epoch
 
 
 def reset_youtube_guard_state() -> None:
-    """Clear global 429 cooldown, per-video_id LRU cooldowns, epoch, and pacing state."""
+    """Clear global 429 cooldown, per-video_id LRU cooldowns, soft breaker, sticky clients, JS cache, and pacing."""
     global _GLOBAL_429_COOLDOWN_UNTIL, _GLOBAL_429_COOLDOWN_CODE, _GLOBAL_429_STRIKES
     global _COOLDOWN_EPOCH, _LAST_OFFLINE_EXTRACT_AT
+    global _STICKY_CLIENT_ANON, _STICKY_CLIENT_AUTH
+    global _SOFT_BREAKER_STATE, _SOFT_BREAKER_OPEN_UNTIL, _SOFT_BREAKER_HALF_OPEN_IN_FLIGHT
+    global _JS_HEALTH_CACHE
     with _STATE_LOCK:
         _GLOBAL_429_COOLDOWN_UNTIL = 0.0
         _GLOBAL_429_COOLDOWN_CODE = "stream_rate_limited"
@@ -345,6 +696,14 @@ def reset_youtube_guard_state() -> None:
         _COOLDOWN_EPOCH = 0
         _VIDEO_BOT_COOLDOWNS.clear()
         _LAST_OFFLINE_EXTRACT_AT = 0.0
+        _STICKY_CLIENT_ANON = "android_vr"
+        _STICKY_CLIENT_AUTH = "default"
+        _SOFT_BREAKER_STATE = "closed"
+        _SOFT_BREAKER_OPEN_UNTIL = 0.0
+        _SOFT_BREAKER_HALF_OPEN_IN_FLIGHT = False
+        _SOFT_BREAKER_FAILURES.clear()
+    with _JS_HEALTH_LOCK:
+        _JS_HEALTH_CACHE = None
 
 
 def check_youtube_bot_cooldown(
@@ -358,7 +717,6 @@ def check_youtube_bot_cooldown(
       ``bypass_video_cooldown=True``.
     - Per-``video_id`` ``stream_bot_check`` cooldown is checked only when ``video_id``
       is provided and ``not bypass_video_cooldown``.
-    - Backwards-compatible with zero-arg callers: ``check_youtube_bot_cooldown()``.
     """
     now = time.monotonic()
     with _STATE_LOCK:
@@ -388,8 +746,7 @@ def record_youtube_bot_check(
     - ``code == "stream_rate_limited"`` or ``scope == "global"`` or (``scope == "auto"`` and ``video_id is None``):
       trips/escalates global cooldown (30s -> 60s -> 120s -> 180s) and increments ``_COOLDOWN_EPOCH``.
     - ``code == "stream_bot_check"`` (or non-429) with ``video_id``:
-      records ONLY in per-``video_id`` bounded LRU (20s TTL, max 256) — NEVER trips global cooldown.
-    Returns ``retry_after_s`` (int).
+      records ONLY in per-``video_id`` bounded LRU (45s TTL, max 256) — NEVER trips global cooldown.
     """
     if _cooldown_disabled():
         return 10
@@ -427,13 +784,7 @@ def record_youtube_success(
     *,
     epoch: int | None = None,
 ) -> None:
-    """Clear per-``video_id`` cooldown on success; guard global 429 clear by ``epoch``.
-
-    - Always removes ``video_id`` from ``_VIDEO_BOT_COOLDOWNS`` if provided.
-    - Clears global 429 cooldown ONLY when ``epoch is not None and epoch == _COOLDOWN_EPOCH``,
-      preventing late in-flight successes (started before a 429) or legacy callers without
-      an epoch from wiping an active global 429 window.
-    """
+    """Clear per-``video_id`` cooldown on success; guard global 429 clear by ``epoch``."""
     global _GLOBAL_429_COOLDOWN_UNTIL, _GLOBAL_429_STRIKES
     with _STATE_LOCK:
         if video_id:

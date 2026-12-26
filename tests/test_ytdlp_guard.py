@@ -30,7 +30,7 @@ def test_per_video_bot_check_does_not_block_healthy_track():
     healthy_id = "dQw4w9WgXcQ"
 
     retry_s = guard.record_youtube_bot_check("stream_bot_check", video_id=blocked_id)
-    assert retry_s == 20
+    assert retry_s == 45
 
     rem_a, code_a = guard.check_youtube_bot_cooldown(video_id=blocked_id)
     assert rem_a > 0
@@ -63,19 +63,19 @@ def test_per_video_bot_check_bypassed_only_when_requested():
     assert code_bypass == ""
 
 
-def test_per_video_bot_check_expires_after_20s(monkeypatch: pytest.MonkeyPatch):
+def test_per_video_bot_check_expires_after_45s(monkeypatch: pytest.MonkeyPatch):
     t = [1000.0]
     monkeypatch.setattr(guard.time, "monotonic", lambda: t[0])
 
     vid = "57gDNNCgTKI"
     guard.record_youtube_bot_check("stream_bot_check", video_id=vid)
 
-    t[0] = 1019.5
+    t[0] = 1044.5
     rem, code = guard.check_youtube_bot_cooldown(video_id=vid)
     assert 0.4 <= rem <= 0.6
     assert code == "stream_bot_check"
 
-    t[0] = 1020.1
+    t[0] = 1045.1
     rem, code = guard.check_youtube_bot_cooldown(video_id=vid)
     assert rem == 0.0
     assert code == ""

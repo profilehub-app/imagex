@@ -61,6 +61,8 @@ import { MusicTransport } from './MusicTransport';
 import { MusicQueue } from './MusicQueue';
 import { MusicSleepTimerMenu } from './MusicSleepTimerMenu';
 import { MusicLyricsView } from './MusicLyricsView';
+import { YoutubeSessionHint } from '../YoutubeSessionHint';
+import { dispatchOpenAddToPlaylistForEntry } from './MusicGlobalAddToPlaylistHost';
 import { getPlaybackTimeSec, subscribePlaybackTime } from './MusicAudioEngine';
 import {
   musicConnectClient,
@@ -1339,10 +1341,33 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
                     <Laptop2 size={17} />
                   </button>
                 </span>
+                {!isRemote && currentEntry && currentEntry.kind === 'song' && (
+                  <span className="music-slot-wrap">
+                    <button
+                      type="button"
+                      onClick={() => dispatchOpenAddToPlaylistForEntry(currentEntry)}
+                      aria-label={t.discovery.menu.addToPlaylist}
+                      title={t.discovery.menu.addToPlaylist}
+                      className="music-tier1 border border-transparent h-10 w-10 min-w-[44px] min-h-[44px] sm:min-w-[40px] sm:min-h-[40px] shrink-0 rounded-full inline-flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]"
+                    >
+                      <ListPlus size={17} />
+                    </button>
+                  </span>
+                )}
                 {!isRemote && (
                   <MusicActionMenu label={t.moreOptions} closeLabel={t.close} dragHandleLabel={t.sheet.dragHandle} className="w-10 h-10">
                     {(close) => (
                       <>
+                        {currentEntry && currentEntry.kind === 'song' && (
+                          <MusicActionMenuItem
+                            onClick={() => {
+                              close();
+                              dispatchOpenAddToPlaylistForEntry(currentEntry);
+                            }}
+                          >
+                            <ListPlus size={16} /> {t.discovery.menu.addToPlaylist}
+                          </MusicActionMenuItem>
+                        )}
                         <MusicActionMenuItem aria-pressed={sleepTimerMode !== 'off'} onClick={() => { close(); setSleepMenuOpen(true); }}>
                           <Timer size={16} /> {pt.sleepTimer}
                         </MusicActionMenuItem>
@@ -1358,6 +1383,7 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
                   </MusicActionMenu>
                 )}
               </div>
+              <YoutubeSessionHint inline />
             </div>
           </div>
 

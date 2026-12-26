@@ -31,6 +31,7 @@ import {
   Info,
   Laptop2,
   ListMusic,
+  ListPlus,
   Maximize2,
   Mic2,
   MoreHorizontal,
@@ -56,6 +57,7 @@ import { hasMatchingOfflineCopy } from '../../../services/musicPlaybackIdentity'
 import { isIosWebKit, needsWebAudioDsp } from '../../../services/musicAudioGraph';
 import { resolveMusicVolumeCapabilities } from '../../../services/musicVolumePlatform';
 import { navigateMusicRoute } from '../../../services/musicNavigation';
+import { dispatchOpenAddToPlaylistForEntry } from './MusicGlobalAddToPlaylistHost';
 import { MusicTelemetryBadge } from '../MusicTelemetryBadge';
 import { MusicCoverMosaic } from '../hub/parts/MusicCoverMosaic';
 import { dedupeCoverCandidates } from '../../../services/musicCoverArt';
@@ -1435,6 +1437,20 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
                     >
                       <Heart size={14} className={isLiked ? 'text-rose-400 fill-rose-400' : ''} />
                       <span>{isLiked ? t.discovery.menu.unlike : t.discovery.menu.like}</span>
+                    </button>
+                  )}
+
+                  {!isRemote && !isSpoken && currentEntry && currentEntry.kind === 'song' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        dispatchOpenAddToPlaylistForEntry(currentEntry);
+                        setShowMoreMenu(false);
+                      }}
+                      className="w-full px-2.5 py-2 rounded-lg flex items-center gap-2.5 text-left text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))]"
+                    >
+                      <ListPlus size={14} />
+                      <span>{t.discovery.menu.addToPlaylist}</span>
                     </button>
                   )}
 

@@ -316,7 +316,13 @@ export const MusicYoutubeEmbedHost: React.FC = () => {
               if (cancelled || activeGenRef.current !== snapGen) return;
               clearProgressTimer();
               setTapToPlayHint(false);
-              setEmbedErrorCode(typeof ev.data === 'number' ? ev.data : 150);
+              const errCode = typeof ev.data === 'number' ? ev.data : 150;
+              setEmbedErrorCode(errCode);
+              useMusicPlayerStore.getState().setYouTubeEmbedFailure({
+                entryId: snapEntryId,
+                videoId: activeVideoId,
+                code: errCode,
+              });
               setStatus('paused', null);
             },
           },
@@ -326,6 +332,11 @@ export const MusicYoutubeEmbedHost: React.FC = () => {
       .catch(() => {
         if (cancelled || activeGenRef.current !== snapGen) return;
         setEmbedErrorCode('load_failed');
+        useMusicPlayerStore.getState().setYouTubeEmbedFailure({
+          entryId: snapEntryId,
+          videoId: activeVideoId,
+          code: 'load_failed',
+        });
         setStatus('paused', null);
       });
 

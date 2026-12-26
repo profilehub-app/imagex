@@ -10,6 +10,7 @@
 import { MusicActionButton } from '../hub/parts/MusicActionButton';
 import { MusicToggleSwitch } from '../hub/parts/MusicToggleSwitch';
 import { MusicSafeImage } from '../hub/parts/MusicSafeImage';
+import { MusicTrackSwipeRow } from '../hub/parts/MusicTrackSwipeRow';
 import React, { useState } from 'react';
 import {
   Disc3,
@@ -139,41 +140,47 @@ export const MusicQueue: React.FC<MusicQueueProps> = ({ onShowUndoToast, onSaved
     layer: 'user' | 'context' | 'autoplay' | 'history',
     onClick: () => void,
   ) => (
-    <div
+    <MusicTrackSwipeRow
       key={entry.entry_id}
-      className="flex items-center gap-2.5 px-2.5 py-2 rounded-xl hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))] group transition-colors"
+      disabled={layer === 'history'}
+      leftActionKind="remove"
+      onSwipeLeft={layer !== 'history' ? () => handleRemoveItem(layer, entry) : undefined}
     >
-      <button type="button" onClick={onClick} className="flex-1 min-w-0 flex items-center gap-2.5 text-left">
-        <div className="w-10 h-10 rounded-lg overflow-hidden shrink-0 bg-[var(--tl-bg,#0b0f19)] flex items-center justify-center">
-          <MusicQueueCover entry={entry} />
-        </div>
-        <div className="min-w-0 flex-1">
-          <p className="text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)] truncate">
-            {entry.version_tag ? `${entry.title} (${entry.version_tag})` : entry.title}
-          </p>
-          <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)] truncate">
-            {entry.artist_display}
-            {entry.added_by_name ? ` · ${entry.added_by_name}` : ''}
-          </p>
-        </div>
-        {entry.duration_ms ? (
-          <span className="text-xs font-mono tabular-nums text-[var(--tl-text-secondary,#94a3b8)] shrink-0">
-            {formatMusicClock(entry.duration_ms / 1000)}
-          </span>
-        ) : null}
-      </button>
-
-      {layer !== 'history' && (
-        <button
-          type="button"
-          onClick={() => handleRemoveItem(layer, entry)}
-          aria-label={t.close}
-          className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-rose-400 opacity-70 group-hover:opacity-100"
-        >
-          <X size={14} />
+      <div
+        className="flex items-center gap-2.5 px-2.5 py-2 rounded-xl hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))] group transition-colors"
+      >
+        <button type="button" onClick={onClick} className="flex-1 min-w-0 flex items-center gap-2.5 text-left">
+          <div className="w-10 h-10 rounded-lg overflow-hidden shrink-0 bg-[var(--tl-bg,#0b0f19)] flex items-center justify-center">
+            <MusicQueueCover entry={entry} />
+          </div>
+          <div className="min-w-0 flex-1">
+            <p className="text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)] truncate">
+              {entry.version_tag ? `${entry.title} (${entry.version_tag})` : entry.title}
+            </p>
+            <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)] truncate">
+              {entry.artist_display}
+              {entry.added_by_name ? ` · ${entry.added_by_name}` : ''}
+            </p>
+          </div>
+          {entry.duration_ms ? (
+            <span className="text-xs font-mono tabular-nums text-[var(--tl-text-secondary,#94a3b8)] shrink-0">
+              {formatMusicClock(entry.duration_ms / 1000)}
+            </span>
+          ) : null}
         </button>
-      )}
-    </div>
+
+        {layer !== 'history' && (
+          <button
+            type="button"
+            onClick={() => handleRemoveItem(layer, entry)}
+            aria-label={t.close}
+            className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-rose-400 opacity-70 group-hover:opacity-100"
+          >
+            <X size={14} />
+          </button>
+        )}
+      </div>
+    </MusicTrackSwipeRow>
   );
 
   return (

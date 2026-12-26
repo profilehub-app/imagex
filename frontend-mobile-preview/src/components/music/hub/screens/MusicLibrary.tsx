@@ -13,8 +13,10 @@ import { MusicSafeImage } from '../parts/MusicSafeImage';
 import React, { useMemo, useState } from 'react';
 import {
   BookOpen,
+  CheckCircle2,
   CheckSquare,
   Disc3,
+  Download,
   FolderPlus,
   Heart,
   LayoutGrid,
@@ -23,19 +25,33 @@ import {
   ListMusic,
   Loader2,
   Mic2,
+  Pause,
   Pin,
+  Play,
   Plus,
   Rss,
   Search,
   Trash2,
   UserRound,
   WifiOff,
+  X,
 } from 'lucide-react';
 import type { Song } from '../../../../types/musicCatalog';
 import type { MusicRouteState } from '../../../../types/musicHub';
 import { useAppStore } from '../../../../store/useAppStore';
+import { selectIsMusicLockedBySafeMode, useContentSafetyStore } from '../../../../store/useContentSafetyStore';
 import { useMusicStore } from '../../../../store/useMusicStore';
+import { useMusicPlayerStore } from '../../../../store/useMusicPlayerStore';
 import { useMusicPreferencesStore } from '../../../../store/useMusicPreferencesStore';
+import {
+  canDownloadAlbumSong,
+  cancelAlbumDownload,
+  likedDownloadId,
+  pauseAlbumDownload,
+  resumeAlbumDownload,
+  startLikedDownload,
+  useAlbumDownload,
+} from '../../../../services/musicAlbumDownload';
 import { translations } from '../../../../i18n/translations';
 import {
   editionRefFromReleaseId,
@@ -89,6 +105,11 @@ export const MusicLibrary: React.FC<MusicLibraryProps> = ({
   const likedTracks = useMusicStore((s) => s.likedTracks);
   const playlists = useMusicStore((s) => s.playlists);
   const offlineIndex = useMusicStore((s) => s.offlineIndex);
+  const isSafeModeLocked = useContentSafetyStore(selectIsMusicLockedBySafeMode);
+  const preferredQuality = useMusicPreferencesStore((s) => s.preferredQuality);
+  const offlineModeManual = useMusicPreferencesStore((s) => s.offlineModeManual);
+  const likedBatchId = likedDownloadId();
+  const likedBatch = useAlbumDownload(likedBatchId);
   const listeningHistory = useMusicStore((s) => s.listeningHistory);
   const savedAlbums = useMusicStore((s) => s.savedAlbums);
   const allowCoverNetwork = useMusicCoverNetworkAllowed();
@@ -488,18 +509,101 @@ export const MusicLibrary: React.FC<MusicLibraryProps> = ({
       {activeTab === 'liked' && (
         likedSongs.length === 0 ? (
           <MusicScreenState variant="empty" title={t.rail.likedSongs} description={t.states.emptyDesc} />
-        ) : (
-          <div className="space-y-2">
-            <div className="flex justify-end">
+        ) : (() => {
+          const offlineRecIds = new Set(Object.keys(offlineIndex));
+          const eligibleLiked = likedSongs.filter(
+            (song) => canDownloadAlbumSong(song) && !offlineRecIds.has(song.ref.id),
+          );
+          const batchEntries = Object.values(likedBatch?.states || {});
+          const batchDone = batchEntries.filter((st) => st === 'saved').length;
+          const batchTotal = batchEntries.length || eligibleLiked.length;
+          const batchRunning = Boolean(likedBatch?.active || likedBatch?.queued);
+          const batchPaused = Boolean(likedBatch?.paused);
+          const showLikedOfflineAction = !isSafeModeLocked && !offlineModeManual && (eligibleLiked.length > 0 || batchRunning || batchPaused);
+
+          return (
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              {showLikedOfflineAction && !batchRunning && !batchPaused && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (eligibleLiked.length === 0) return;
+                    void startLikedDownload(
+                      eligibleLiked,
+                      eligibleLiked[0]?.art?.path || null,
+                      preferredQuality,
+                      { title: t.rail.likedSongs, musicRoute: '#/music-lab?screen=library&tab=liked' },
+                    );
+                  }}
+                  className="cute-press h-10 min-h-[44px] sm:min-h-[40px] px-3.5 rounded-full inline-flex items-center justify-center gap-2 text-xs font-bold border border-[var(--tl-border,rgba(148,163,184,0.2))] bg-[var(--tl-surface-elevated,rgba(30,41,59,0.65))] text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.16))]"
+                >
+                  <Download size={14} />
+                  <span>{lt.saveLikedOffline}</span>
+                </button>
+              )}
               <MusicPlayButton
                 onClick={() => likedSongs[0] && onPlaySong(likedSongs[0], likedSongs)}
                 aria-label={dt.playAll}
                 label={dt.playAll}
-                className="h-10 text-xs font-bold"
+                className="h-10 min-h-[44px] sm:min-h-[40px] text-xs font-bold"
                 shellClassName="px-4"
                 iconSize={14}
               />
             </div>
+
+            {(batchRunning || batchPaused) && (
+              <div className="rounded-xl px-3.5 py-2.5 border border-[var(--tl-border,rgba(148,163,184,0.18))] bg-[var(--tl-surface-elevated,rgba(30,41,59,0.55))] flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2 min-w-0">
+                  {batchPaused ? (
+                    <Pause size={14} className="text-amber-400 shrink-0" />
+                  ) : (
+                    <Loader2 size={14} className="animate-spin text-[var(--music-accent-strong)] shrink-0" />
+                  )}
+                  <span className="font-semibold text-[var(--tl-text-primary,#f1f5f9)] truncate">
+                    {(batchPaused ? lt.likedOfflinePaused : lt.likedOfflineProgress)
+                      .replace('{done}', String(batchDone))
+                      .replace('{total}', String(batchTotal))}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {batchPaused ? (
+                    <button
+                      type="button"
+                      onClick={() => resumeAlbumDownload(likedBatchId)}
+                      className="cute-press h-8 min-h-[44px] sm:min-h-[32px] px-2.5 rounded-lg inline-flex items-center gap-1 font-semibold bg-[var(--tl-accent-soft,rgba(56,189,248,0.16))] text-[var(--music-accent-strong)]"
+                    >
+                      <Play size={12} />
+                      <span>{t.player.play}</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => pauseAlbumDownload(likedBatchId)}
+                      className="cute-press h-8 min-h-[44px] sm:min-h-[32px] px-2.5 rounded-lg inline-flex items-center gap-1 font-semibold bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))] text-[var(--tl-text-primary,#f1f5f9)]"
+                    >
+                      <Pause size={12} />
+                      <span>{t.player.pause}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => cancelAlbumDownload(likedBatchId)}
+                    aria-label={t.close}
+                    className="cute-press h-8 w-8 min-w-[44px] min-h-[44px] sm:min-w-[32px] sm:min-h-[32px] rounded-lg inline-flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-rose-400"
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+              </div>
+            )}
+            {!batchRunning && !batchPaused && batchTotal > 0 && batchDone > 0 && batchDone === batchTotal && (
+              <div className="rounded-xl px-3.5 py-2 border border-emerald-500/25 bg-emerald-500/10 flex items-center gap-2 text-xs text-emerald-300">
+                <span className="inline-flex bookmark-boing"><CheckCircle2 size={14} /></span>
+                <span>{lt.likedOfflineAllSaved}</span>
+              </div>
+            )}
+
             <div className="space-y-1">
               {likedRows.map(({ recordingId, song }) => {
                 const selected = selectedRecIds.has(recordingId);
@@ -508,6 +612,24 @@ export const MusicLibrary: React.FC<MusicLibraryProps> = ({
                     key={recordingId}
                     disabled={batchMode}
                     leftActionKind="remove"
+                    onSwipeRight={() => {
+                      useMusicPlayerStore.getState().playNextInQueue({
+                        entry_id: `swipe_${recordingId}_${Date.now()}`,
+                        kind: 'song',
+                        ref: song.ref,
+                        recording_id: recordingId,
+                        release_id: null,
+                        album_ref: song.album || null,
+                        title: song.title,
+                        version_tag: song.version_tag || null,
+                        artist_display: song.artists.map((a) => a.name).join(', '),
+                        album_title: null,
+                        art: song.art || null,
+                        duration_ms: song.duration_ms ?? null,
+                        explicit: song.explicit ?? null,
+                      });
+                      onShowUndoToast?.(lt.swipePlayNext, () => {});
+                    }}
                     onSwipeLeft={() => {
                       onToggleLikeSong(song);
                       onShowUndoToast?.(lt.unlikedUndo, () => onToggleLikeSong(song));
@@ -562,7 +684,8 @@ export const MusicLibrary: React.FC<MusicLibraryProps> = ({
               })}
             </div>
           </div>
-        )
+          );
+        })()
       )}
 
       {/* TAB: PLAYLISTS */}
