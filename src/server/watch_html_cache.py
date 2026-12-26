@@ -79,6 +79,16 @@ def put_cached_watch_html(
             _cache.popitem(last=False)
 
 
+def invalidate_cached_watch_html(url: str) -> None:
+    """Remove a specific URL entry from the watch HTML cache without clearing unrelated entries."""
+    if not url or not isinstance(url, str):
+        return
+    with _cache_lock:
+        keys_to_drop = [k for k in _cache if k[2] == url]
+        for k in keys_to_drop:
+            _cache.pop(k, None)
+
+
 def clear_watch_html_cache() -> None:
     """Clear all cached watch HTML entries (for tests and policy resets)."""
     with _cache_lock:

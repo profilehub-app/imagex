@@ -17,9 +17,15 @@ import threading
 import subprocess
 import urllib.request
 import urllib.error
+import ssl
 import tempfile
 import struct
 from typing import Dict, Any, Optional, Tuple
+
+try:
+    import certifi
+except ImportError:  # pragma: no cover - fallback only if certifi missing
+    certifi = None
 
 from src.core.runtime_paths import is_installed_app
 
@@ -37,8 +43,37 @@ FRONTEND_DIR = os.path.join(ROOT_DIR, "frontend-mobile-preview")
 _update_lock = threading.Lock()
 _cached_check: Optional[Dict[str, Any]] = None
 _last_check_time: float = 0.0
+_cached_error: Optional[Dict[str, Any]] = None
+_last_error_time: float = 0.0
 CHECK_CACHE_TTL: float = 900.0  # 15 minutes
 NO_UPDATE_CACHE_TTL: float = 120.0  # 2 minutes
+ERROR_CACHE_TTL: float = 60.0  # 1 minute backoff on transient failures
+
+
+def _build_ssl_context() -> ssl.SSLContext:
+    """Build a verified HTTPS SSL context preferring certifi's up-to-date CA bundle."""
+    if certifi is not None:
+        try:
+            cafile = certifi.where()
+            if cafile and os.path.isfile(cafile):
+                return ssl.create_default_context(cafile=cafile)
+        except (OSError, ssl.SSLError) as exc:
+            logger.debug("Falling back to system SSL certs for updater: %s", exc)
+    return ssl.create_default_context()
+
+
+def _urlopen_https(req: urllib.request.Request, timeout: float):
+    """Open an HTTPS request with certifi CAs and one verified fallback to system CAs."""
+    try:
+        return urllib.request.urlopen(req, timeout=timeout, context=_build_ssl_context())
+    except urllib.error.URLError as exc:
+        if isinstance(getattr(exc, "reason", None), ssl.SSLCertVerificationError) and certifi is not None:
+            return urllib.request.urlopen(req, timeout=timeout, context=ssl.create_default_context())
+        raise
+    except ssl.SSLCertVerificationError:
+        if certifi is not None:
+            return urllib.request.urlopen(req, timeout=timeout, context=ssl.create_default_context())
+        raise
 
 _update_state: Dict[str, Any] = {
     "status": "idle",       # "idle", "in_progress", "completed", "error"
@@ -108,7 +143,7 @@ def check_for_updates(current_version: str, force: bool = False) -> Dict[str, An
     Returns release information, comparison with current_version, and asset metadata.
     Results are cached in memory for CHECK_CACHE_TTL seconds unless force=True.
     """
-    global _cached_check, _last_check_time
+    global _cached_check, _last_check_time, _cached_error, _last_error_time
     now = time.time()
 
     with _update_lock:
@@ -116,6 +151,8 @@ def check_for_updates(current_version: str, force: bool = False) -> Dict[str, An
             cache_ttl = CHECK_CACHE_TTL if _cached_check.get("update_available") else NO_UPDATE_CACHE_TTL
             if now - _last_check_time < cache_ttl:
                 return dict(_cached_check)
+        if not force and _cached_error is not None and (now - _last_error_time) < ERROR_CACHE_TTL:
+            return dict(_cached_error)
 
     repo = get_repo_name()
     api_url = f"https://api.github.com/repos/{repo}/releases/latest"
@@ -130,7 +167,7 @@ def check_for_updates(current_version: str, force: bool = False) -> Dict[str, An
 
     try:
         req = urllib.request.Request(api_url, headers=headers)
-        with urllib.request.urlopen(req, timeout=8) as resp:
+        with _urlopen_https(req, timeout=8) as resp:
             data = json.loads(resp.read().decode("utf-8"))
 
         latest_tag = data.get("tag_name", "")
@@ -199,12 +236,14 @@ def check_for_updates(current_version: str, force: bool = False) -> Dict[str, An
         with _update_lock:
             _cached_check = result
             _last_check_time = now
+            _cached_error = None
+            _last_error_time = 0.0
 
         return result
 
     except urllib.error.HTTPError as e:
         logger.warning(f"GitHub Releases HTTP check failed: {e.code} {e.reason}")
-        return {
+        err_result = {
             "update_available": False,
             "current_version": current_version,
             "latest_version": current_version,
@@ -221,9 +260,13 @@ def check_for_updates(current_version: str, force: bool = False) -> Dict[str, An
             "checked_at": now,
             "error": f"HTTP {e.code}: {e.reason}"
         }
+        with _update_lock:
+            _cached_error = err_result
+            _last_error_time = now
+        return dict(err_result)
     except Exception as e:
         logger.warning(f"Error checking GitHub for updates: {e}")
-        return {
+        err_result = {
             "update_available": False,
             "current_version": current_version,
             "latest_version": current_version,
@@ -240,6 +283,10 @@ def check_for_updates(current_version: str, force: bool = False) -> Dict[str, An
             "checked_at": now,
             "error": str(e)
         }
+        with _update_lock:
+            _cached_error = err_result
+            _last_error_time = now
+        return dict(err_result)
 
 
 def get_update_status() -> Dict[str, Any]:
@@ -391,7 +438,7 @@ def _download_and_validate_executable(
     req = urllib.request.Request(download_url, headers={"User-Agent": "IMAGEX-App-AutoUpdater"})
     if not isinstance(expected_size, int) or expected_size <= 0:
         raise ValueError("update_invalid_download")
-    with urllib.request.urlopen(req, timeout=30) as response, open(dest_path, "wb") as out_file:
+    with _urlopen_https(req, timeout=30) as response, open(dest_path, "wb") as out_file:
         content_length = int(response.getheader("Content-Length", 0) or 0)
         downloaded = 0
         while True:

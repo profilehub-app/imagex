@@ -634,6 +634,61 @@ def _compute_job_duration(started_at_str: str, completed_at_str: Optional[str] =
 _startup_zombies_cleared = False
 
 
+def _ensure_job_progress(job: dict) -> dict:
+    """Guarantee a job record always has a mutable progress dictionary."""
+    prog = job.get("progress")
+    if not isinstance(prog, dict):
+        prog = {}
+        job["progress"] = prog
+    return prog
+
+
+def _is_expired_signed_media_url(url: str, now: Optional[float] = None) -> bool:
+    """Return True if a signed CDN URL carries an expiry timestamp older than now - 60s."""
+    if not url or not isinstance(url, str):
+        return False
+    ref_now = time.time() if now is None else float(now)
+    cutoff = ref_now - 60.0
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        qs = urllib.parse.parse_qs(parsed.query, keep_blank_values=False)
+        for key in ("exp", "expires", "validto"):
+            for val in qs.get(key, []):
+                m = re.match(r"^\s*(\d{9,12})\s*$", str(val))
+                if m:
+                    ts = int(m.group(1))
+                    if 0 < ts < cutoff:
+                        return True
+        for val in qs.get("hdnea", []):
+            m = re.search(r"(?:^|~)exp=(\d{9,12})(?:~|$)", str(val))
+            if m:
+                ts = int(m.group(1))
+                if 0 < ts < cutoff:
+                    return True
+        for val in qs.get("secure", []):
+            m = re.search(r",(\d{9,12})(?:$|[/?#&])", str(val))
+            if m:
+                ts = int(m.group(1))
+                if 0 < ts < cutoff:
+                    return True
+        # Check path-embedded hdnea / secure tokens
+        decoded_path = urllib.parse.unquote(parsed.path or "")
+        m_hdnea = re.search(r"(?:^|[~/])exp=(\d{9,12})(?:~|/|$)", decoded_path)
+        if m_hdnea:
+            ts = int(m_hdnea.group(1))
+            if 0 < ts < cutoff:
+                return True
+        m_sec = re.search(r"secure=[^/&]+,(\d{9,12})(?:[/?#&]|$)", url)
+        if m_sec:
+            ts = int(m_sec.group(1))
+            if 0 < ts < cutoff:
+                return True
+    except (ValueError, TypeError) as exc:
+        logger.debug("[ProxyImage] Failed to parse signed URL expiry: %s", exc)
+        return False
+    return False
+
+
 def _load_jobs_from_disk(clear_zombies: bool = False):
     """Loads all persistent job records from data/jobs.json.
     If local disk was wiped (Render restart), restores from HF first.
@@ -707,22 +762,25 @@ def _load_jobs_from_disk(clear_zombies: bool = False):
             updated = True
 
     for j in _active_jobs.values():
+        if not isinstance(j.get("progress"), dict):
+            _ensure_job_progress(j)
+            updated = True
         if ("duration_seconds" not in j or not j["duration_seconds"]) and j.get("status") == "completed":
             start_str = j.get("started_at")
             end_str = j.get("completed_at")
             if start_str and end_str and start_str != end_str:
                 j["duration_seconds"] = _compute_job_duration(start_str, end_str)
             else:
-                cnt = j.get("resolved_count") or j.get("progress", {}).get("current") or 8
+                cnt = j.get("resolved_count") or _ensure_job_progress(j).get("current") or 8
                 j["duration_seconds"] = round(max(3.5, cnt * 1.6), 1)
 
         # Sanitize duplicated "Save Video: Save Video: ..." prefixes from legacy retries
-        if isinstance(j.get("progress"), dict):
-            raw_t = j["progress"].get("title") or ""
-            if re.match(r"^(?:Save Video:\s*|Salvar Vídeo:\s*){2,}", raw_t, flags=re.I):
-                stripped = re.sub(r"^(?:Save Video:\s*|Salvar Vídeo:\s*)+", "", raw_t, flags=re.I).strip()
-                j["progress"]["title"] = f"Save Video: {stripped}" if stripped else "Save Video"
-                updated = True
+        prog = _ensure_job_progress(j)
+        raw_t = prog.get("title") or ""
+        if re.match(r"^(?:Save Video:\s*|Salvar Vídeo:\s*){2,}", raw_t, flags=re.I):
+            stripped = re.sub(r"^(?:Save Video:\s*|Salvar Vídeo:\s*)+", "", raw_t, flags=re.I).strip()
+            prog["title"] = f"Save Video: {stripped}" if stripped else "Save Video"
+            updated = True
 
         t_path = j.get("target_path") or ""
         if t_path and re.search(r"(?:Save Video\s+|Salvar Vídeo\s+)", os.path.basename(t_path), flags=re.I):
@@ -773,8 +831,7 @@ def _load_jobs_from_disk(clear_zombies: bool = False):
             continue
         if j.get("status") in ("running", "queued", "active"):
             j["status"] = "paused"
-            if isinstance(j.get("progress"), dict):
-                j["progress"]["status"] = "Pausado (aguardando retomada manual)"
+            _ensure_job_progress(j)["status"] = "Pausado (aguardando retomada manual)"
             updated = True
 
     if updated and maintenance:
@@ -2317,6 +2374,13 @@ async def proxy_image(
 
     try:
         res = await client.get(url, headers=headers)
+        if res.status_code == 472 or (res.status_code in (401, 403) and _is_expired_signed_media_url(url)):
+            logger.debug(
+                "[ProxyImage] Skipping anti-hotlink retries for %s (status=%s expired_signed_url)",
+                urllib.parse.urlsplit(url).hostname or "",
+                res.status_code,
+            )
+            return Response(status_code=410, headers={"Cache-Control": "private, max-age=300"})
         if res.status_code in (200, 401, 403):
             raw_bytes = res.content if res.status_code == 200 else b""
             header_ct = res.headers.get("content-type", "")
@@ -10077,7 +10141,7 @@ async def cancel_job(session_id: str):
         _job_controllers.pop(session_id, None)
     if session_id in _active_jobs:
         _active_jobs[session_id]["status"] = "cancelled"
-        _active_jobs[session_id]["progress"]["status"] = "Cancelled by user"
+        _ensure_job_progress(_active_jobs[session_id])["status"] = "Cancelled by user"
         _save_jobs_to_disk()
     queue = _active_event_queues.get(session_id)
     if queue:
@@ -10100,8 +10164,7 @@ async def pause_job(session_id: str):
             ctrl.pause()
     if session_id in _active_jobs:
         _active_jobs[session_id]["status"] = "paused"
-        if isinstance(_active_jobs[session_id].get("progress"), dict):
-            _active_jobs[session_id]["progress"]["status"] = "Paused by user"
+        _ensure_job_progress(_active_jobs[session_id])["status"] = "Paused by user"
         _save_jobs_to_disk()
     queue = _active_event_queues.get(session_id)
     if queue:
@@ -10154,8 +10217,7 @@ async def _relaunch_job_in_place(session_id: str, priority: bool = False) -> boo
             ctrl.resume()
             job["status"] = "running"
             job.pop("error", None)
-            if isinstance(job.get("progress"), dict):
-                job["progress"]["status"] = "Retomando download..."
+            _ensure_job_progress(job)["status"] = "Retomando download..."
             queue = _active_event_queues.get(session_id)
             if queue:
                 try:
@@ -10214,22 +10276,22 @@ async def _relaunch_job_in_place(session_id: str, priority: bool = False) -> boo
             job["total_bytes"] = 0
             job["throughput_mbps"] = 0.0
             job["duration_seconds"] = 0.0
-            if isinstance(job.get("progress"), dict):
-                job["progress"]["current"] = 0
-                job["progress"]["total"] = 100
-                job["progress"]["percent"] = 0
-                job["progress"]["downloaded_bytes"] = 0
-                job["progress"]["total_bytes"] = 0
-                job["progress"]["throughput_mbps"] = 0.0
+            prog = _ensure_job_progress(job)
+            prog["current"] = 0
+            prog["total"] = 100
+            prog["percent"] = 0
+            prog["downloaded_bytes"] = 0
+            prog["total_bytes"] = 0
+            prog["throughput_mbps"] = 0.0
         else:
             pct = min(99, int((actual_disk_bytes / prev_total) * 100)) if prev_total > actual_disk_bytes else 0
             job["downloaded_bytes"] = actual_disk_bytes
             job["throughput_mbps"] = 0.0
-            if isinstance(job.get("progress"), dict):
-                job["progress"]["current"] = actual_disk_bytes
-                job["progress"]["downloaded_bytes"] = actual_disk_bytes
-                job["progress"]["percent"] = pct
-                job["progress"]["throughput_mbps"] = 0.0
+            prog = _ensure_job_progress(job)
+            prog["current"] = actual_disk_bytes
+            prog["downloaded_bytes"] = actual_disk_bytes
+            prog["percent"] = pct
+            prog["throughput_mbps"] = 0.0
 
         source_page_url = job.get("source_url") or raw_url
         canon_src = extract_canonical_target_page(raw_url) or extract_canonical_target_page(source_page_url)
@@ -10250,14 +10312,14 @@ async def _relaunch_job_in_place(session_id: str, priority: bool = False) -> boo
         job["source_url"] = source_page_url
         job["source_id"] = vid_id
         job["clean_title"] = clean_title
-        if isinstance(job.get("progress"), dict):
-            job["progress"]["title"] = f"Save Video: {clean_title}"
-            if is_stream_only:
-                job["progress"]["status"] = "Registrando stream na galeria (0 MB local)..."
-            elif priority:
-                job["progress"]["status"] = "Conectando e resolvendo stream Full HD..."
-            else:
-                job["progress"]["status"] = "Na fila de retomada (aguardando slot de download)..."
+        prog = _ensure_job_progress(job)
+        prog["title"] = f"Save Video: {clean_title}"
+        if is_stream_only:
+            prog["status"] = "Registrando stream na galeria (0 MB local)..."
+        elif priority:
+            prog["status"] = "Conectando e resolvendo stream Full HD..."
+        else:
+            prog["status"] = "Na fila de retomada (aguardando slot de download)..."
 
         if is_stream_only:
             async def _resumed_stream_worker():
@@ -10295,8 +10357,7 @@ async def _relaunch_job_in_place(session_id: str, priority: bool = False) -> boo
                 return
             if session_id in _active_jobs:
                 _active_jobs[session_id]["status"] = "running"
-                if isinstance(_active_jobs[session_id].get("progress"), dict):
-                    _active_jobs[session_id]["progress"]["status"] = "Resolvendo stream de vídeo Full HD..."
+                _ensure_job_progress(_active_jobs[session_id])["status"] = "Resolvendo stream de vídeo Full HD..."
                 _save_jobs_to_disk(sync_hf=False)
 
             stream_url = raw_url
@@ -10355,8 +10416,7 @@ async def _relaunch_job_in_place(session_id: str, priority: bool = False) -> boo
         job["started_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
         job.pop("error", None)
         job.pop("traceback", None)
-        if isinstance(job.get("progress"), dict):
-            job["progress"]["status"] = "Retomando extração de álbum..."
+        _ensure_job_progress(job)["status"] = "Retomando extração de álbum..."
 
         if req.media_type_filter in ("videos", "gifs") or engine_type == "classic":
             new_task = asyncio.create_task(_run_agent_task(session_id, req, semaphore=_extraction_semaphore))
@@ -11908,8 +11968,7 @@ async def _run_video_download_task(
                 total_written = fsize
                 if job_id in _active_jobs:
                     _active_jobs[job_id]["downloaded_bytes"] = total_written
-                    if isinstance(_active_jobs[job_id].get("progress"), dict):
-                        _active_jobs[job_id]["progress"]["downloaded_bytes"] = total_written
+                    _ensure_job_progress(_active_jobs[job_id])["downloaded_bytes"] = total_written
         except Exception:
             pass
     max_retries = 3
@@ -11976,7 +12035,7 @@ async def _run_video_download_task(
 
                             if job_id in _active_jobs:
                                 _active_jobs[job_id]["total_bytes"] = total_bytes
-                                _active_jobs[job_id]["progress"]["total"] = total_bytes if total_bytes > 0 else 100
+                                _ensure_job_progress(_active_jobs[job_id])["total"] = total_bytes if total_bytes > 0 else 100
 
                             mode = "ab" if total_written > 0 else "wb"
                             with open(target_path, mode) as fp:
@@ -12009,12 +12068,13 @@ async def _run_video_download_task(
                                         _active_jobs[job_id]["downloaded_bytes"] = total_written
                                         _active_jobs[job_id]["throughput_mbps"] = round(speed_mbps, 2)
                                         _active_jobs[job_id]["duration_seconds"] = round(elapsed, 1)
-                                        _active_jobs[job_id]["progress"]["current"] = total_written if total_bytes > 0 else percent
-                                        _active_jobs[job_id]["progress"]["percent"] = percent
-                                        _active_jobs[job_id]["progress"]["downloaded_bytes"] = total_written
-                                        _active_jobs[job_id]["progress"]["total_bytes"] = total_bytes
-                                        _active_jobs[job_id]["progress"]["throughput_mbps"] = round(speed_mbps, 2)
-                                        _active_jobs[job_id]["progress"]["status"] = status_msg
+                                        prog = _ensure_job_progress(_active_jobs[job_id])
+                                        prog["current"] = total_written if total_bytes > 0 else percent
+                                        prog["percent"] = percent
+                                        prog["downloaded_bytes"] = total_written
+                                        prog["total_bytes"] = total_bytes
+                                        prog["throughput_mbps"] = round(speed_mbps, 2)
+                                        prog["status"] = status_msg
 
                                     if now - last_disk_save >= 3.0:
                                         _save_jobs_to_disk(sync_hf=False)
@@ -12031,7 +12091,7 @@ async def _run_video_download_task(
                         break
                     logger.warning(f"[VideoDownloader] Conexão oscilou ({net_err}), retomando download via Range ({retry_count}/{max_retries})...")
                     if job_id in _active_jobs:
-                        _active_jobs[job_id]["progress"]["status"] = f"Reconectando... ({total_written / (1024 * 1024):.1f} MB baixados)"
+                        _ensure_job_progress(_active_jobs[job_id])["status"] = f"Reconectando... ({total_written / (1024 * 1024):.1f} MB baixados)"
                         _save_jobs_to_disk(sync_hf=False)
                     await asyncio.sleep(2.0)
 
@@ -12041,7 +12101,7 @@ async def _run_video_download_task(
             logger.info(f"[VideoDownloader] Acionando motor resiliente ({resilient_reason}) para: {vurl}")
             if job_id in _active_jobs:
                 _active_jobs[job_id]["model"] = "Resilient Engine (yt-dlp + Chrome)"
-                _active_jobs[job_id]["progress"]["status"] = "Alternando para motor resiliente (yt-dlp + Chrome)..."
+                _ensure_job_progress(_active_jobs[job_id])["status"] = "Alternando para motor resiliente (yt-dlp + Chrome)..."
                 _save_jobs_to_disk(sync_hf=False)
 
             from .resilient_downloader import download_video_resilient
@@ -12059,13 +12119,14 @@ async def _run_video_download_task(
                     _active_jobs[job_id]["total_bytes"] = t_bytes if t_bytes > 0 else _active_jobs[job_id]["total_bytes"]
                     _active_jobs[job_id]["throughput_mbps"] = spd
                     _active_jobs[job_id]["duration_seconds"] = data.get("duration_seconds", 0.0)
-                    _active_jobs[job_id]["progress"]["current"] = d_bytes
-                    _active_jobs[job_id]["progress"]["total"] = t_bytes if t_bytes > 0 else _active_jobs[job_id]["progress"]["total"]
-                    _active_jobs[job_id]["progress"]["percent"] = pct
-                    _active_jobs[job_id]["progress"]["downloaded_bytes"] = d_bytes
-                    _active_jobs[job_id]["progress"]["total_bytes"] = t_bytes
-                    _active_jobs[job_id]["progress"]["throughput_mbps"] = spd
-                    _active_jobs[job_id]["progress"]["status"] = data.get("status", "")
+                    prog = _ensure_job_progress(_active_jobs[job_id])
+                    prog["current"] = d_bytes
+                    prog["total"] = t_bytes if t_bytes > 0 else prog.get("total", 0)
+                    prog["percent"] = pct
+                    prog["downloaded_bytes"] = d_bytes
+                    prog["total_bytes"] = t_bytes
+                    prog["throughput_mbps"] = spd
+                    prog["status"] = data.get("status", "")
                     _save_jobs_to_disk(sync_hf=False)
 
             def _cancel_chk():
@@ -12102,7 +12163,7 @@ async def _run_video_download_task(
             raise RuntimeError("Video unavailable or corrupted (insufficient size).")
 
         if job_id in _active_jobs:
-            _active_jobs[job_id]["progress"]["status"] = "Gerando miniatura e analisando melhores momentos..."
+            _ensure_job_progress(_active_jobs[job_id])["status"] = "Gerando miniatura e analisando melhores momentos..."
 
         # Registra nos metadados do VideoService
         final_title = os.path.splitext(os.path.basename(target_path))[0].replace("_", " ").replace("-", " ")
@@ -12168,10 +12229,11 @@ async def _run_video_download_task(
             _active_jobs[job_id]["duration_seconds"] = dur
             _active_jobs[job_id]["downloaded_bytes"] = total_written
             _active_jobs[job_id]["total_bytes"] = total_written
-            _active_jobs[job_id]["progress"]["percent"] = 100
-            _active_jobs[job_id]["progress"]["current"] = total_written
-            _active_jobs[job_id]["progress"]["total"] = total_written
-            _active_jobs[job_id]["progress"]["status"] = f"Video saved to folder {folder_name}! ({total_written / (1024 * 1024):.1f} MB)"
+            prog = _ensure_job_progress(_active_jobs[job_id])
+            prog["percent"] = 100
+            prog["current"] = total_written
+            prog["total"] = total_written
+            prog["status"] = f"Video saved to folder {folder_name}! ({total_written / (1024 * 1024):.1f} MB)"
             _active_jobs[job_id]["video_id"] = vid_id
             _save_jobs_to_disk(sync_hf=is_auto_cloud_sync_enabled())
             _size_mb = total_written / (1024 * 1024)
@@ -12196,7 +12258,7 @@ async def _run_video_download_task(
                 pass
         if job_id in _active_jobs:
             _active_jobs[job_id]["status"] = "cancelled"
-            _active_jobs[job_id]["progress"]["status"] = "Download cancelado pelo usuário"
+            _ensure_job_progress(_active_jobs[job_id])["status"] = "Download cancelado pelo usuário"
             _save_jobs_to_disk(sync_hf=True)
     except Exception as e:
         err_str = str(e)
@@ -12209,7 +12271,7 @@ async def _run_video_download_task(
                     pass
             if job_id in _active_jobs:
                 _active_jobs[job_id]["status"] = "cancelled"
-                _active_jobs[job_id]["progress"]["status"] = "Download cancelado pelo usuário"
+                _ensure_job_progress(_active_jobs[job_id])["status"] = "Download cancelado pelo usuário"
                 _save_jobs_to_disk(sync_hf=True)
         else:
             logger.error(f"[VideoDownloader] Falha ao baixar {vurl}: {e}")
@@ -12223,7 +12285,7 @@ async def _run_video_download_task(
             if job_id in _active_jobs:
                 _active_jobs[job_id]["status"] = "error"
                 _active_jobs[job_id]["error"] = err_str
-                _active_jobs[job_id]["progress"]["status"] = f"Erro: {err_str}"
+                _ensure_job_progress(_active_jobs[job_id])["status"] = f"Erro: {err_str}"
                 _save_jobs_to_disk(sync_hf=True)
                 _emit_server_job_notification(
                     "Falha no download do vídeo",
@@ -12283,8 +12345,9 @@ async def _run_video_stream_register_task(
     try:
         if job_id in _active_jobs:
             _active_jobs[job_id]["status"] = "running"
-            _active_jobs[job_id]["progress"]["percent"] = 25
-            _active_jobs[job_id]["progress"]["status"] = "Resolvendo stream Full HD e metadados (0 MB local)..."
+            prog = _ensure_job_progress(_active_jobs[job_id])
+            prog["percent"] = 25
+            prog["status"] = "Resolvendo stream Full HD e metadados (0 MB local)..."
             _save_jobs_to_disk(sync_hf=False)
 
         ctrl = _job_controllers.get(job_id)
@@ -12359,8 +12422,9 @@ async def _run_video_stream_register_task(
         )
 
         if job_id in _active_jobs:
-            _active_jobs[job_id]["progress"]["percent"] = 75
-            _active_jobs[job_id]["progress"]["status"] = "Salvando miniatura de capa e momentos-chave..."
+            prog = _ensure_job_progress(_active_jobs[job_id])
+            prog["percent"] = 75
+            prog["status"] = "Salvando miniatura de capa e momentos-chave..."
 
         try:
             await asyncio.to_thread(video_service.get_or_generate_thumbnail, vid_id, final_thumb_url)
@@ -12379,10 +12443,11 @@ async def _run_video_stream_register_task(
             _active_jobs[job_id]["duration_seconds"] = dur
             _active_jobs[job_id]["downloaded_bytes"] = 0
             _active_jobs[job_id]["total_bytes"] = 0
-            _active_jobs[job_id]["progress"]["percent"] = 100
-            _active_jobs[job_id]["progress"]["current"] = 100
-            _active_jobs[job_id]["progress"]["total"] = 100
-            _active_jobs[job_id]["progress"]["status"] = f"Salvo na galeria (Stream Web • 0 MB local) na pasta '{folder_name}'!"
+            prog = _ensure_job_progress(_active_jobs[job_id])
+            prog["percent"] = 100
+            prog["current"] = 100
+            prog["total"] = 100
+            prog["status"] = f"Salvo na galeria (Stream Web • 0 MB local) na pasta '{folder_name}'!"
             _active_jobs[job_id]["video_id"] = vid_id
             _save_jobs_to_disk(sync_hf=True)
             _emit_server_job_notification(
@@ -12400,14 +12465,14 @@ async def _run_video_stream_register_task(
     except asyncio.CancelledError:
         if job_id in _active_jobs:
             _active_jobs[job_id]["status"] = "cancelled"
-            _active_jobs[job_id]["progress"]["status"] = "Registro cancelado pelo usuário"
+            _ensure_job_progress(_active_jobs[job_id])["status"] = "Registro cancelado pelo usuário"
             _save_jobs_to_disk(sync_hf=True)
     except Exception as e:
         logger.error(f"[StreamRegister] Erro ao registrar stream {vurl}: {e}")
         if job_id in _active_jobs:
             _active_jobs[job_id]["status"] = "error"
             _active_jobs[job_id]["error"] = str(e)
-            _active_jobs[job_id]["progress"]["status"] = f"Erro: {e}"
+            _ensure_job_progress(_active_jobs[job_id])["status"] = f"Erro: {e}"
             _save_jobs_to_disk(sync_hf=True)
             _emit_server_job_notification(
                 "Erro ao salvar vídeo",

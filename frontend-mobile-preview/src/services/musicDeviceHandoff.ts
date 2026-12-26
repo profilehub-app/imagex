@@ -315,6 +315,8 @@ export class MusicConnectClient {
   private safetyUnregister: (() => void) | null = null;
   private visibilityBound = false;
   private autoplayBound = false;
+  private registerPromise: Promise<void> | null = null;
+  private lastReRegisterAt = 0;
 
   public getState(): ConnectUiState {
     return this.state;
@@ -339,6 +341,13 @@ export class MusicConnectClient {
 
   private scheduleHeartbeat(delayMs: number): void {
     if (!this.running || typeof window === 'undefined') return;
+    if (
+      typeof document !== 'undefined' &&
+      document.hidden &&
+      useMusicPlayerStore.getState().status !== 'playing'
+    ) {
+      return;
+    }
     if (this.debouncedHeartbeatTimer !== null) {
       window.clearTimeout(this.debouncedHeartbeatTimer);
     }
@@ -403,6 +412,16 @@ export class MusicConnectClient {
         this.sseAbort = null;
         prev.abort();
         this.emit({ connected: false });
+      }
+      if (useMusicPlayerStore.getState().status !== 'playing') {
+        if (this.heartbeatTimer !== null) {
+          window.clearInterval(this.heartbeatTimer);
+          this.heartbeatTimer = null;
+        }
+        if (this.debouncedHeartbeatTimer !== null) {
+          window.clearTimeout(this.debouncedHeartbeatTimer);
+          this.debouncedHeartbeatTimer = null;
+        }
       }
     } else {
       if (this.reconnectTimer !== null) {
@@ -513,32 +532,80 @@ export class MusicConnectClient {
     }
   }
 
+  private scheduleReconnect(delayMs = 5000): void {
+    if (!this.running || typeof window === 'undefined') return;
+    if (
+      typeof document !== 'undefined' &&
+      document.hidden &&
+      useMusicPlayerStore.getState().status !== 'playing'
+    ) {
+      return;
+    }
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+    }
+    this.reconnectTimer = window.setTimeout(() => {
+      this.reconnectTimer = null;
+      if (!this.running) return;
+      if (
+        typeof document !== 'undefined' &&
+        document.hidden &&
+        useMusicPlayerStore.getState().status !== 'playing'
+      ) {
+        return;
+      }
+      void this.registerAndConnect();
+    }, delayMs);
+  }
+
   private async registerAndConnect(): Promise<void> {
     if (!this.running) return;
-    try {
-      const res = await fetch('/api/music/devices/register', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          device_id: this.state.selfDeviceId,
-          label: getDefaultDeviceLabel(),
-          kind: detectDeviceKind(),
-        }),
-      });
-      if (!res.ok) return;
-      const data = await res.json();
-      if (Array.isArray(data?.devices)) {
-        this.emit({
-          devices: stampDevicesReceivedAt(data.devices as ConnectDeviceInfo[]),
-          lastError: null,
+    if (this.registerPromise) {
+      return this.registerPromise;
+    }
+    const run = (async () => {
+      try {
+        const res = await fetch('/api/music/devices/register', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            device_id: this.state.selfDeviceId,
+            label: getDefaultDeviceLabel(),
+            kind: detectDeviceKind(),
+          }),
         });
+        if (!res.ok) {
+          if (res.status === 403) {
+            this.stopForSafeMode();
+            return;
+          }
+          this.scheduleReconnect(5000);
+          return;
+        }
+        const data = await res.json();
+        if (!this.running) return;
+        if (Array.isArray(data?.devices)) {
+          this.emit({
+            devices: stampDevicesReceivedAt(data.devices as ConnectDeviceInfo[]),
+            lastError: null,
+          });
+        }
+        this.startHeartbeatLoop();
+        void this.sendHeartbeatNow({ allowReRegister: false });
+        void this.openSseLoop();
+      } catch {
+        // LAN server unreachable / offline
+        this.scheduleReconnect(5000);
       }
-      this.startHeartbeatLoop();
-      void this.sendHeartbeatNow();
-      void this.openSseLoop();
-    } catch {
-      // LAN server unreachable / offline
+    })();
+    this.registerPromise = run;
+    try {
+      await run;
+    } finally {
+      if (this.registerPromise === run) {
+        this.registerPromise = null;
+      }
     }
   }
 
@@ -549,7 +616,7 @@ export class MusicConnectClient {
     }, CONNECT_HEARTBEAT_MS);
   }
 
-  public async sendHeartbeatNow(): Promise<void> {
+  public async sendHeartbeatNow(opts?: { allowReRegister?: boolean }): Promise<void> {
     if (!this.running) return;
     const ps = useMusicPlayerStore.getState();
     const isRemoteController = ps.connectMode === 'remote_controlling';
@@ -590,12 +657,61 @@ export class MusicConnectClient {
           active_jam_id: ps.activeJamId,
         };
     try {
-      await fetch('/api/music/devices/heartbeat', {
+      const res = await fetch('/api/music/devices/heartbeat', {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       });
+      if (!res || typeof res.status !== 'number') return;
+      if (res.status === 403) {
+        this.stopForSafeMode();
+        return;
+      }
+      if (res.status === 404 && opts?.allowReRegister !== false && this.running) {
+        const isHiddenPaused =
+          typeof document !== 'undefined' &&
+          document.hidden &&
+          useMusicPlayerStore.getState().status !== 'playing';
+        if (isHiddenPaused) {
+          if (this.heartbeatTimer !== null) {
+            window.clearInterval(this.heartbeatTimer);
+            this.heartbeatTimer = null;
+          }
+          return;
+        }
+        const nowMs = Date.now();
+        if (nowMs - this.lastReRegisterAt < 10_000) return;
+        this.lastReRegisterAt = nowMs;
+        const regRes = await fetch('/api/music/devices/register', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            device_id: this.state.selfDeviceId,
+            label: getDefaultDeviceLabel(),
+            kind: detectDeviceKind(),
+          }),
+        });
+        if (!regRes.ok) {
+          if (regRes.status === 403) {
+            this.stopForSafeMode();
+          }
+          return;
+        }
+        const regData = await regRes.json().catch(() => null);
+        if (!this.running) return;
+        if (Array.isArray(regData?.devices)) {
+          this.emit({
+            devices: stampDevicesReceivedAt(regData.devices as ConnectDeviceInfo[]),
+            lastError: null,
+          });
+        }
+        if (!this.sseAbort && (typeof document === 'undefined' || !document.hidden)) {
+          void this.openSseLoop();
+        }
+        await this.sendHeartbeatNow({ allowReRegister: false });
+      }
     } catch {
       // Transient failure
     }

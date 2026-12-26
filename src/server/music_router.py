@@ -1271,7 +1271,7 @@ def create_music_router(
         key = (catalog_engine.cache.safety_generation, scope, item_id, video_only)
         requested_refresh = request.query_params.get("refresh") == "1"
         refresh_token = (request.query_params.get("_r") or "").strip()
-        force_refresh = requested_refresh
+        force_refresh = requested_refresh and request.method != "HEAD"
 
         async def resolve_video(rejected: ResolvedAudioStream | None):
             nonlocal force_refresh
@@ -1365,10 +1365,11 @@ def create_music_router(
         requested_refresh = request.query_params.get("refresh") == "1"
         refresh_token = (request.query_params.get("_r") or "").strip()
         hard_refresh = request.query_params.get("hard") == "1"
-        force_refresh = requested_refresh
+        force_refresh = requested_refresh and request.method != "HEAD"
+        served_from_neg_cache = False
 
         async def resolve(rejected: ResolvedAudioStream | None):
-            nonlocal force_refresh
+            nonlocal force_refresh, served_from_neg_cache
             lock = stream_locks.setdefault(key, asyncio.Lock())
             async with lock:
                 if await request.is_disconnected():
@@ -1401,6 +1402,7 @@ def create_music_router(
                 stream_cache.pop(key, None)
                 neg = _get_negative_stream_error(key)
                 if neg:
+                    served_from_neg_cache = True
                     raise StreamUnavailableError(neg)
                 guard(request)
                 try:
@@ -1462,9 +1464,16 @@ def create_music_router(
         except _ClientDisconnectedError:
             return Response(status_code=499, headers=_HEADERS)
         except StreamUnavailableError as exc:
-            stream_diag_logger.warning(
+            ttfb_ms = (time.monotonic() - t0) * 1000.0
+            is_quiet_head_repeat = (
+                request.method == "HEAD"
+                and str(exc) in ("stream_bot_check", "stream_rate_limited")
+                and (served_from_neg_cache or ttfb_ms < 50.0)
+            )
+            log_fn = stream_diag_logger.debug if is_quiet_head_repeat else stream_diag_logger.warning
+            log_fn(
                 "audio_stream id=%s src=error method=%s range=%r err=%s ttfb_ms=%.1f ua=%r",
-                diag_id, request.method, req_range, exc, (time.monotonic() - t0) * 1000.0, req_ua,
+                diag_id, request.method, req_range, exc, ttfb_ms, req_ua,
             )
             raise _stream_http_error(exc) from None
 

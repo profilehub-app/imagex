@@ -830,25 +830,29 @@ def parse_youtube_atom_xml(xml_payload: str | bytes) -> list[WatchedContentItem]
     return items
 
 
-async def resolve_youtube_channel_id(
+async def _resolve_youtube_channel_id_with_status(
     url: str,
     *,
     client: httpx.AsyncClient | None = None,
     known_channel_id: str = "",
-) -> str:
-    """Resolve YouTube channel UC... ID from persisted state, URL path, or cached channel page lookup."""
+) -> tuple[str, int, str]:
+    """Resolve YouTube channel UC... ID while preserving real HTTP status and error detail."""
     if known_channel_id and re.fullmatch(r"UC[A-Za-z0-9_-]{20,}", known_channel_id.strip()):
-        return known_channel_id.strip()
+        return known_channel_id.strip(), 200, ""
 
     match = _CHANNEL_ID_PATH_RE.search(urlsplit(url).path or "")
     if match:
-        return match.group(1)
+        return match.group(1), 200, ""
 
     cache_key = _normalize_url_key(url)
     cached = _YOUTUBE_CHANNEL_ID_CACHE.get(cache_key)
     if cached:
         _YOUTUBE_CHANNEL_ID_CACHE.move_to_end(cache_key)
-        return cached
+        return cached, 200, ""
+
+    host = (urlsplit(url).hostname or "").lower()
+    if host and (HOST_BACKOFF.is_backed_off(host) or get_host_quota_governor().is_backed_off(host)[0]):
+        return "", 0, "deferred"
 
     response = await _conditional_get(
         url,
@@ -858,8 +862,10 @@ async def resolve_youtube_channel_id(
             "Cookie": _YOUTUBE_CONSENT_COOKIES,
         },
     )
-    if response is None or response.status_code != 200:
-        return ""
+    if response is None:
+        return "", 0, "channel_lookup_deferred_or_failed"
+    if response.status_code != 200:
+        return "", response.status_code, f"channel_lookup_http_{response.status_code}"
 
     text = response.text[:_MAX_BODY_BYTES]
     for pattern in _CHANNEL_ID_META_PATTERNS:
@@ -870,8 +876,21 @@ async def resolve_youtube_channel_id(
             _YOUTUBE_CHANNEL_ID_CACHE.move_to_end(cache_key)
             while len(_YOUTUBE_CHANNEL_ID_CACHE) > _YOUTUBE_CHANNEL_ID_CACHE_MAX:
                 _YOUTUBE_CHANNEL_ID_CACHE.popitem(last=False)
-            return channel_id
-    return ""
+            return channel_id, 200, ""
+    return "", 0, "channel_id_not_found_in_html"
+
+
+async def resolve_youtube_channel_id(
+    url: str,
+    *,
+    client: httpx.AsyncClient | None = None,
+    known_channel_id: str = "",
+) -> str:
+    """Resolve YouTube channel UC... ID from persisted state, URL path, or cached channel page lookup."""
+    channel_id, _, _ = await _resolve_youtube_channel_id_with_status(
+        url, client=client, known_channel_id=known_channel_id
+    )
+    return channel_id
 
 
 async def fetch_youtube_atom(
@@ -882,7 +901,9 @@ async def fetch_youtube_atom(
     known_channel_id: str = "",
     client: httpx.AsyncClient | None = None,
 ) -> CreatorFetchResult:
-    channel_id = await resolve_youtube_channel_id(url, client=client, known_channel_id=known_channel_id)
+    channel_id, lookup_status, lookup_detail = await _resolve_youtube_channel_id_with_status(
+        url, client=client, known_channel_id=known_channel_id
+    )
     if not channel_id:
         return CreatorFetchResult(
             items=[],
@@ -890,7 +911,8 @@ async def fetch_youtube_atom(
             last_modified=last_modified,
             adapter="youtube_atom",
             tier="tier_a",
-            http_status=0,
+            http_status=lookup_status,
+            error_detail=lookup_detail,
         )
 
     feed_url = f"https://www.youtube.com/feeds/videos.xml?channel_id={channel_id}"
@@ -1058,6 +1080,7 @@ async def fetch_x_profile(
 
     # Engine 2: Public syndication fallback (honestly badged Tier C Experimental, unverified_top)
     syndication_url = f"https://syndication.twitter.com/srv/timeline-profile/screen-name/{handle}"
+    syndication_host = "syndication.twitter.com"
     response = await _conditional_get(
         syndication_url,
         client=client,
@@ -1065,10 +1088,16 @@ async def fetch_x_profile(
         last_modified=last_modified,
         extra_headers={"Accept": "text/html,application/xhtml+xml"},
     )
-    if response is not None:
+    syndication_rate_limited = False
+    if response is None:
+        if HOST_BACKOFF.is_backed_off(syndication_host) or get_host_quota_governor().is_backed_off(syndication_host)[0]:
+            syndication_rate_limited = True
+    else:
         new_etag = response.headers.get("ETag") or response.headers.get("etag") or etag
         new_lm = response.headers.get("Last-Modified") or response.headers.get("last-modified") or last_modified
-        if response.status_code == 304:
+        if response.status_code == 429:
+            syndication_rate_limited = True
+        elif response.status_code == 304:
             return CreatorFetchResult(
                 items=[],
                 etag=new_etag,
@@ -1078,7 +1107,7 @@ async def fetch_x_profile(
                 tier="tier_c",
                 http_status=304,
             )
-        if response.status_code == 200:
+        elif response.status_code == 200:
             items = _parse_x_syndication_html(response.text[:_MAX_BODY_BYTES], handle, now=now)
             if items:
                 return CreatorFetchResult(
@@ -1100,6 +1129,7 @@ async def fetch_x_profile(
         tier="tier_c",
         http_status=0,
         auth_required=session_auth_required,
+        error_detail="syndication_rate_limited" if syndication_rate_limited else "",
     )
 
 

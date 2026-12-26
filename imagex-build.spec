@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-from PyInstaller.utils.hooks import collect_all, get_package_paths
+from PyInstaller.utils.hooks import collect_all, collect_data_files, get_package_paths
 
 import os
 import importlib
@@ -9,7 +9,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 # Fail the build rather than ship an executable missing the optional scanner runtime.
-for _module in ('numpy', 'onnxruntime', 'PIL.Image'):
+for _module in ('numpy', 'onnxruntime', 'PIL.Image', 'certifi'):
     importlib.import_module(_module)
 
 datas = [
@@ -35,7 +35,8 @@ if sys.platform == "win32":
     # Keep the verified standalone tool byte-for-byte; it is not a linked DLL.
     datas.extend((str(_probe_dir / name), "media-tools") for name in ("ffprobe.exe", "LICENSE", "NOTICE.txt"))
     runtime_hooks.append(str(_scripts / "pyinstaller_ffprobe_hook.py"))
-hiddenimports = ['uvicorn.logging', 'uvicorn.loops.auto', 'uvicorn.protocols.http.auto', 'uvicorn.lifespan.on', 'numpy', 'onnxruntime', 'PIL.Image']
+hiddenimports = ['uvicorn.logging', 'uvicorn.loops.auto', 'uvicorn.protocols.http.auto', 'uvicorn.lifespan.on', 'numpy', 'onnxruntime', 'PIL.Image', 'certifi']
+datas += collect_data_files('certifi')
 tmp_ret = collect_all('src')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 tmp_ret = collect_all('webview')

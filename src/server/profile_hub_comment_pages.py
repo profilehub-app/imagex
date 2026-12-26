@@ -413,7 +413,11 @@ async def _html_initial(url,parent,sort=None):
         return _html_page(_store.get(token,url,parent))
     source=html_comment_source(url)
     if source is None:return {'status':'unsupported','source_url':url,'entries':[],'reported_total':None,'complete':False,'next_cursor':None,'sort':None,'supported_sorts':[]}
-    from .watch_html_cache import get_cached_watch_html, put_cached_watch_html
+    from .watch_html_cache import (
+        get_cached_watch_html,
+        invalidate_cached_watch_html,
+        put_cached_watch_html,
+    )
     watch_url=source.watch_fetch_url()
     cached_watch=get_cached_watch_html(watch_url) or (get_cached_watch_html(url) if url!=watch_url else None)
     if cached_watch is not None:
@@ -454,8 +458,37 @@ async def _html_initial(url,parent,sort=None):
             structured_records=structured(html,final) if structured else None
             block_count=sum(1 for b in tree.css(source.block_selector) if not source._is_template_or_clone_block(b))
             if structured:
-                if structured_records is None:raise ValueError('comments_not_confirmed')
-                records=structured_records
+                if structured_records is None:
+                    if total == 0:
+                        records = []
+                    else:
+                        await asyncio.sleep(0.35)
+                        retry_final, retry_html = await fetch_source_html_shared(source, watch_url)
+                        retry_tree = LexborHTMLParser(retry_html)
+                        try:
+                            source.validate_watch_document(retry_tree)
+                        except Exception:
+                            invalidate_cached_watch_html(watch_url)
+                            if url != watch_url:
+                                invalidate_cached_watch_html(url)
+                            raise
+                        retry_total = source.engagement(retry_html)['comment_count']
+                        retry_records = structured(retry_html, retry_final)
+                        if retry_records is not None:
+                            final, html, tree, total = retry_final, retry_html, retry_tree, retry_total
+                            put_cached_watch_html(watch_url, final, html)
+                            records = retry_records
+                        elif retry_total == 0:
+                            final, html, tree, total = retry_final, retry_html, retry_tree, retry_total
+                            put_cached_watch_html(watch_url, final, html)
+                            records = []
+                        else:
+                            invalidate_cached_watch_html(watch_url)
+                            if url != watch_url:
+                                invalidate_cached_watch_html(url)
+                            raise ValueError('comments_not_confirmed')
+                else:
+                    records = structured_records
             elif not block_count:
                 if total is not None and total > 0:
                     raise ValueError('comments_not_confirmed')

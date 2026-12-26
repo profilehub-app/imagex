@@ -43,7 +43,7 @@ import {engagementSourceUrl} from '../../../services/profileHubEngagement';
 import {handleProxiedImageError} from '../../../services/profileHubImageFallback';
 import {fetchProfileHubRelated, ProfileHubRelatedResponse, ProfileHubRelatedVideo} from '../../../services/profileHubRelated';
 import {fetchWatchVideoDetails, WatchVideoArtist, WatchVideoDetails} from '../../../services/profileHubWatchApi';
-import {WatchArtistsRow} from './WatchArtistsRow';
+import {WatchArtistsRow, filterVisibleWatchArtists} from './WatchArtistsRow';
 import {TimelineSaveVideoButton} from './TimelineSaveVideoButton';
 import {getOfflineTimelineWatchMeta} from '../../../services/timelinePlaylistOffline';
 
@@ -401,7 +401,14 @@ export const TimelineWatchView: React.FC<Props> = ({session, onClose, onChangeVi
         ? avatarIdentityKey(creatorUrl) && avatarIdentityKey(creatorUrl) === avatarIdentityKey(session.authorUrl)
         : engagementSourceUrl(session.authorUrl) === creatorUrl)
   );
-  const creatorName = data?.author_name || ((postCreatorMatches || isOfflineBlob) ? session.post.creatorName : '') || (isEn ? 'Unknown creator' : 'Criador desconhecido');
+  const confirmedCreatorName = (data?.author_name || ((postCreatorMatches || isOfflineBlob) ? session.post.creatorName : '') || '').trim();
+  const hasConfirmedCreator = Boolean(creatorUrl || confirmedCreatorName);
+  const detailsResolvedCleanly = Boolean(data && !activeDetails?.error);
+  const visibleArtists = useMemo(
+    () => filterVisibleWatchArtists(data?.artists || [], creatorIdentity),
+    [data?.artists, creatorIdentity],
+  );
+  const creatorName = confirmedCreatorName || (isEn ? 'Unknown creator' : 'Criador desconhecido');
   const creatorAvatar = data?.author_avatar_url || ((postCreatorMatches || isOfflineBlob) ? engagementSourceUrl(session.post.creatorAvatar) : null);
   const inlineOrKnownCreatorAvatar = creatorAvatar || knownCreatorAvatar;
   const creatorAvatarResolution = useResolvedAvatar(creatorUrl, inlineOrKnownCreatorAvatar, {
@@ -518,16 +525,16 @@ export const TimelineWatchView: React.FC<Props> = ({session, onClose, onChangeVi
   );
   const followTarget = buildWatchFollowTarget({
     creatorUrl,
-    creatorName,
+    creatorName: confirmedCreatorName,
     creatorAvatar: resolvedCreatorAvatar,
     audienceCountText: data?.audience_count_text,
     audienceKind: data?.audience_kind,
     normalizedIdentity: creatorIdentity,
     existingCreators: knownCreatorsList,
   });
-  const watchCreatorSnapshot = followTarget || (creatorName || creatorUrl ? {
+  const watchCreatorSnapshot = followTarget || (confirmedCreatorName || creatorUrl ? {
     id: knownCreator?.id || creatorUrl || session.post.creatorId,
-    name: creatorName || knownCreator?.name || '',
+    name: confirmedCreatorName || knownCreator?.name || '',
     handle: knownCreator?.handle || '',
     avatar: resolvedCreatorAvatar || knownCreator?.avatar || '',
     profileUrl: creatorUrl || knownCreator?.profileUrl || '',
@@ -734,9 +741,9 @@ export const TimelineWatchView: React.FC<Props> = ({session, onClose, onChangeVi
         originContext: {
           surface: 'timeline-watch',
           postId: session.post.id,
-          creatorName: creatorName || session.post.creatorName,
-          creatorAvatar: resolvedCreatorAvatar || session.post.creatorAvatar,
-          creatorUrl: creatorUrl || session.authorUrl,
+          creatorName: confirmedCreatorName || undefined,
+          creatorAvatar: resolvedCreatorAvatar || (postCreatorMatches || isOfflineBlob ? session.post.creatorAvatar : undefined),
+          creatorUrl: creatorUrl || ((postCreatorMatches || isOfflineBlob) ? session.authorUrl : undefined),
           routeHash: typeof window !== 'undefined' ? window.location.hash : '#/timeline-preview',
         },
       },
@@ -753,7 +760,7 @@ export const TimelineWatchView: React.FC<Props> = ({session, onClose, onChangeVi
     });
     useMiniPlayerStore.getState().setActiveWatchVideoId(null);
     onClose();
-  }, [creatorName, creatorUrl, data?.title, effectiveHandoff, isEn, onClose, resolvedCreatorAvatar, session.authorUrl, session.post, sourceUrl]);
+  }, [confirmedCreatorName, creatorUrl, data?.title, effectiveHandoff, isEn, isOfflineBlob, onClose, postCreatorMatches, resolvedCreatorAvatar, session.authorUrl, session.post, sourceUrl]);
 
   handleMinimizeRef.current = handleMinimizeToMiniPlayer;
 
@@ -984,44 +991,55 @@ export const TimelineWatchView: React.FC<Props> = ({session, onClose, onChangeVi
               )}
             </div>
           )}
-          <div className="flex items-center justify-between gap-3 min-w-0">
-            <div data-watch-creator className="flex items-center gap-3 min-w-0 flex-1">
-              {creatorUrl ? <button type="button" onClick={() => onOpenCreator(creatorUrl, {name: creatorName, avatar: resolvedCreatorAvatar})} aria-label={isEn ? `Open ${creatorName}'s profile in Timeline` : `Abrir perfil de ${creatorName} na timeline`} className={`shrink-0 rounded-full focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--tl-accent-hover)]${disableMotion ? '' : ' cute-press'}`}>{creatorImage}</button> : creatorImage}
-              <div className="min-w-0 flex-1 space-y-0.5">
-                <div className="text-sm font-semibold text-[var(--tl-text-primary)] truncate min-w-0">{creatorUrl ? <button type="button" onClick={() => onOpenCreator(creatorUrl, {name: creatorName, avatar: resolvedCreatorAvatar})} aria-label={isEn ? `Open ${creatorName}'s profile in Timeline` : `Abrir perfil de ${creatorName} na timeline`} className="inline-flex items-center gap-1.5 text-left hover:text-[var(--tl-accent-text)] rounded max-w-full truncate focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--tl-accent-hover)]">{creatorName}</button> : <span className="truncate">{creatorName}</span>}</div>
-                {creatorAudience && <p data-watch-creator-audience className="text-xs text-[var(--tl-text-muted)] truncate" role={sourceUrl && !activeDetails ? 'status' : undefined}>{creatorAudience}</p>}
-                {activeDetails?.error && <div>{retry}</div>}
+          {detailsResolvedCleanly && !hasConfirmedCreator ? (
+            visibleArtists.length === 0 ? (
+              <p
+                data-watch-creator-unlisted
+                className="text-xs font-medium text-[var(--tl-text-muted)]"
+              >
+                {isEn ? 'Uploader not listed by source' : 'Canal não informado na origem'}
+              </p>
+            ) : null
+          ) : (
+            <div className="flex items-center justify-between gap-3 min-w-0">
+              <div data-watch-creator className="flex items-center gap-3 min-w-0 flex-1">
+                {creatorUrl ? <button type="button" onClick={() => onOpenCreator(creatorUrl, {name: creatorName, avatar: resolvedCreatorAvatar})} aria-label={isEn ? `Open ${creatorName}'s profile in Timeline` : `Abrir perfil de ${creatorName} na timeline`} className={`shrink-0 rounded-full focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--tl-accent-hover)]${disableMotion ? '' : ' cute-press'}`}>{creatorImage}</button> : creatorImage}
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="text-sm font-semibold text-[var(--tl-text-primary)] truncate min-w-0">{creatorUrl ? <button type="button" onClick={() => onOpenCreator(creatorUrl, {name: creatorName, avatar: resolvedCreatorAvatar})} aria-label={isEn ? `Open ${creatorName}'s profile in Timeline` : `Abrir perfil de ${creatorName} na timeline`} className="inline-flex items-center gap-1.5 text-left hover:text-[var(--tl-accent-text)] rounded max-w-full truncate focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--tl-accent-hover)]">{creatorName}</button> : <span className="truncate">{creatorName}</span>}</div>
+                  {creatorAudience && <p data-watch-creator-audience className="text-xs text-[var(--tl-text-muted)] truncate" role={sourceUrl && !activeDetails ? 'status' : undefined}>{creatorAudience}</p>}
+                  {activeDetails?.error && <div>{retry}</div>}
+                </div>
               </div>
-            </div>
-            <button
-              type="button"
-              data-watch-follow
-              disabled={!followTarget}
-              onClick={handleToggleFollow}
-              aria-pressed={isFollowing}
-              aria-label={!followTarget ? (isEn ? 'Waiting for creator identity from source' : 'Aguardando identificação do criador na origem') : isFollowing ? (isEn ? 'Following' : 'Seguindo') : (isEn ? 'Follow' : 'Seguir')}
-              title={!followTarget ? (isEn ? 'Waiting for creator identity from source' : 'Aguardando identificação do criador na origem') : isFollowing ? (isEn ? 'Following' : 'Seguindo') : (isEn ? 'Follow' : 'Seguir')}
-              className={`shrink-0 inline-flex items-center px-3.5 py-1.5 rounded-full text-xs font-bold smooth-transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--tl-accent-hover)] ${
-                disableMotion ? '' : 'cute-press '
-              }${
-                !followTarget
-                  ? 'bg-[var(--tl-surface-elevated)] text-[var(--tl-text-muted)] border border-[var(--tl-border)] cursor-not-allowed opacity-60'
-                  : isFollowing
-                    ? 'bg-[var(--tl-accent-soft)] text-[var(--tl-accent-text-strong)] border border-[var(--tl-accent-border)] hover:bg-[var(--tl-accent-soft-hover)]'
-                    : 'bg-[var(--tl-accent)] text-[var(--tl-accent-contrast)] hover:bg-[var(--tl-accent-hover)] shadow-sm'
-              }`}
-            >
-              <span
-                key={followPulseKey > 0 ? `follow-${followPulseKey}` : 'follow-idle'}
-                className={`inline-flex items-center gap-1.5 ${
-                  followPulseKey > 0 && isFollowing && !disableMotion ? 'follow-spring' : ''
+              <button
+                type="button"
+                data-watch-follow
+                disabled={!followTarget}
+                onClick={handleToggleFollow}
+                aria-pressed={isFollowing}
+                aria-label={!followTarget ? (isEn ? 'Waiting for creator identity from source' : 'Aguardando identificação do criador na origem') : isFollowing ? (isEn ? 'Following' : 'Seguindo') : (isEn ? 'Follow' : 'Seguir')}
+                title={!followTarget ? (isEn ? 'Waiting for creator identity from source' : 'Aguardando identificação do criador na origem') : isFollowing ? (isEn ? 'Following' : 'Seguindo') : (isEn ? 'Follow' : 'Seguir')}
+                className={`shrink-0 inline-flex items-center px-3.5 py-1.5 rounded-full text-xs font-bold smooth-transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--tl-accent-hover)] ${
+                  disableMotion ? '' : 'cute-press '
+                }${
+                  !followTarget
+                    ? 'bg-[var(--tl-surface-elevated)] text-[var(--tl-text-muted)] border border-[var(--tl-border)] cursor-not-allowed opacity-60'
+                    : isFollowing
+                      ? 'bg-[var(--tl-accent-soft)] text-[var(--tl-accent-text-strong)] border border-[var(--tl-accent-border)] hover:bg-[var(--tl-accent-soft-hover)]'
+                      : 'bg-[var(--tl-accent)] text-[var(--tl-accent-contrast)] hover:bg-[var(--tl-accent-hover)] shadow-sm'
                 }`}
               >
-                {isFollowing ? <Check className="w-3.5 h-3.5" aria-hidden="true" /> : <UserPlus className="w-3.5 h-3.5" aria-hidden="true" />}
-                <span>{isFollowing ? (isEn ? 'Following' : 'Seguindo') : (isEn ? 'Follow' : 'Seguir')}</span>
-              </span>
-            </button>
-          </div>
+                <span
+                  key={followPulseKey > 0 ? `follow-${followPulseKey}` : 'follow-idle'}
+                  className={`inline-flex items-center gap-1.5 ${
+                    followPulseKey > 0 && isFollowing && !disableMotion ? 'follow-spring' : ''
+                  }`}
+                >
+                  {isFollowing ? <Check className="w-3.5 h-3.5" aria-hidden="true" /> : <UserPlus className="w-3.5 h-3.5" aria-hidden="true" />}
+                  <span>{isFollowing ? (isEn ? 'Following' : 'Seguindo') : (isEn ? 'Follow' : 'Seguir')}</span>
+                </span>
+              </button>
+            </div>
+          )}
           <WatchArtistsRow
             artists={data?.artists || []}
             sourceUrl={sourceUrl}
@@ -1157,7 +1175,7 @@ export const TimelineWatchView: React.FC<Props> = ({session, onClose, onChangeVi
                 videoId={session.post.id}
                 title={data?.title || session.post.title || ''}
                 profileUrl={creatorUrl || session.authorUrl || session.post.sourcePage}
-                profileName={creatorName || session.post.creatorName || session.post.creatorHandle || 'Creator'}
+                profileName={confirmedCreatorName || ((postCreatorMatches || isOfflineBlob) ? (session.post.creatorName || session.post.creatorHandle) : '') || ''}
                 thumbnailUrl={session.post.thumbnail}
                 streamUrl={
                   effectiveHandoff.masterHlsUrl ||

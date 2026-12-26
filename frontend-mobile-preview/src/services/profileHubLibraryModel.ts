@@ -244,7 +244,7 @@ export function mergeLibraryMediaItem(
   const pickCreatorName = (...fields: unknown[]): string => {
     for (const candidate of fields) {
       const cleaned = cleanMediaString(candidate, 256);
-      if (cleaned && !/^(unknown creator|criador desconhecido|unknown)$/i.test(cleaned)) {
+      if (cleaned && !/^(unknown creator|criador desconhecido|unknown|canal não informado na origem|uploader not listed by source)$/i.test(cleaned)) {
         return cleaned;
       }
     }

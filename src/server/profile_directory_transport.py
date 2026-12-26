@@ -20,6 +20,18 @@ import httpcore
 
 from .profile_directory_manifest import DirectoryAdapter
 
+logger = logging.getLogger(__name__)
+
+
+def _sanitize_redirect_url(raw_url: str) -> tuple[str, str]:
+    """Return (host, path) with query string and fragment stripped for safe logging."""
+    try:
+        parts = urlsplit(str(raw_url or ""))
+        return (parts.hostname or "").lower(), (parts.path or "/")
+    except ValueError as exc:
+        logger.debug("[DirectoryTransport] Failed to sanitize redirect URL: %s", exc)
+        return "", ""
+
 MAX_HTML_BYTES = 4 * 1024 * 1024
 MAX_REDIRECTS = 6
 REQUEST_TIMEOUT = 25
@@ -284,6 +296,15 @@ async def _fetch_public_httpx_listing(adapter: DirectoryAdapter, url: str, *, ki
                             try:
                                 normalized = adapter.normalize_url(target, kind=kind)
                             except ValueError as exc:
+                                from_host, _ = _sanitize_redirect_url(url)
+                                target_host, target_path = _sanitize_redirect_url(target)
+                                logger.warning(
+                                    "[DirectoryTransport] unsafe_directory_redirect from_host=%s target_host=%s target_path=%s reason=%s",
+                                    from_host,
+                                    target_host,
+                                    target_path,
+                                    exc,
+                                )
                                 raise DirectoryFetchError('unsafe_directory_redirect', status=400) from exc
                             if normalized != requested_page:
                                 raise DirectoryFetchError('directory_redirect_changed_context', status=400)
@@ -328,7 +349,6 @@ async def _fetch_public_httpx_listing(adapter: DirectoryAdapter, url: str, *, ki
         raise DirectoryFetchError('directory_connection_failed', status=503) from exc
 
 
-logger = logging.getLogger(__name__)
 
 _HIGH_COOLDOWN_SECONDS = 2.0
 _LOW_DEFAULT_MAX_WAIT_SECONDS = 10.0
@@ -586,6 +606,15 @@ async def fetch_directory_html(adapter: DirectoryAdapter, requested_url: str) ->
                                 raw_target = urljoin(url, location)
                                 target = adapter.normalize_url(raw_target)
                             except ValueError as exc:
+                                from_host, _ = _sanitize_redirect_url(url)
+                                target_host, target_path = _sanitize_redirect_url(urljoin(url, location))
+                                logger.warning(
+                                    "[DirectoryTransport] unsafe_directory_redirect from_host=%s target_host=%s target_path=%s reason=%s",
+                                    from_host,
+                                    target_host,
+                                    target_path,
+                                    exc,
+                                )
                                 raise DirectoryFetchError("unsafe_directory_redirect", status=400) from exc
                             if target != requested_page:
                                 # Only spelling/host/slash canonicalization may redirect.

@@ -1257,7 +1257,7 @@ async def poll_creator_watch(
         # Treat http_status == 0 (no not_modified and no items) as error/deferral, NEVER HTTP 200 / poll_ok!
         if not recent_items and http_status == 0:
             err_msg = str(getattr(fetch_result, "error_detail", "") or "empty_or_deferred_fetch")[:240]
-            is_deferred = err_msg in ("deferred", "redirected_to_listing")
+            is_deferred = err_msg in ("deferred", "redirected_to_listing", "syndication_rate_limited")
             if fetcher is None and not is_deferred:
                 backoff_sec = governor.record_error(raw_url, status_code=None, now=ref_now)
             else:

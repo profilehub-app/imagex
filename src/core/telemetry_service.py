@@ -3,15 +3,34 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import json
+import logging
 import os
 from pathlib import Path
 import platform
+import ssl
 import sys
 import tempfile
 import threading
 from typing import Any
+import urllib.error
 import urllib.request
 import uuid
+
+try:
+    import certifi
+except ImportError:  # pragma: no cover - fallback only if certifi missing
+    certifi = None
+
+
+def _build_ssl_context() -> ssl.SSLContext:
+    if certifi is not None:
+        try:
+            cafile = certifi.where()
+            if cafile and os.path.isfile(cafile):
+                return ssl.create_default_context(cafile=cafile)
+        except (OSError, ssl.SSLError) as exc:
+            logging.getLogger(__name__).debug("Falling back to system SSL certs for telemetry: %s", exc)
+    return ssl.create_default_context()
 
 from src.core.runtime_paths import get_app_base_dir, is_installed_app
 
@@ -307,7 +326,19 @@ class TelemetryService:
             },
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=4) as response:
+        try:
+            response_ctx = urllib.request.urlopen(req, timeout=4, context=_build_ssl_context())
+        except urllib.error.URLError as exc:
+            if isinstance(getattr(exc, "reason", None), ssl.SSLCertVerificationError) and certifi is not None:
+                response_ctx = urllib.request.urlopen(req, timeout=4, context=ssl.create_default_context())
+            else:
+                raise
+        except ssl.SSLCertVerificationError:
+            if certifi is not None:
+                response_ctx = urllib.request.urlopen(req, timeout=4, context=ssl.create_default_context())
+            else:
+                raise
+        with response_ctx as response:
             status = getattr(response, "status", 200)
             if status is not None and int(status) >= 400:
                 raise RuntimeError(f"Telemetry HTTP status {status}")
