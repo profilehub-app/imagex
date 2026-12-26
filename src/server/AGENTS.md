@@ -24,6 +24,7 @@ Monólito FastAPI (`src/server/server.py`, 16 routers incluídos + 136 rotas dir
 - **Não** subir `uvicorn src.server.server:app` esperando `/api/music` sem `IMAGEX_MUSIC_LAB=1` (definido automaticamente apenas em `src/main.py`).
 - **Não** alterar sem consentimento escrito: `src/server/smart_shorts_detector.py`, `src/server/profile_hub_comment_pages.py`, `src/server/profile_hub_comments.py`, `src/server/profile_hub_comment_sources.py`, `src/server/profile_hub_watch.py`, nem os extratores estruturais protegidos em `src/server/profile_hub_workers.py`, `src/server/profile_hub_service.py`, `src/server/profile_hub_manifest.py` e `src/server/video_portal_engine.py`.
 - **Não** criar novas referências diretas a `os.path.dirname(sys.executable)` para dados graváveis (use `get_app_base_dir()`).
+- **Não** enviar URLs de CDNs voláteis/assinadas para o fast-path de `resolve_offline` nem retornar `application/vnd.apple.mpegurl`/HTML com HTTP 200 no fluxo de salvamento offline sem remux via `/api/profile-hub/timeline/offline-mp4` (ver `INV-019` em `docs/architecture/INVARIANTS_AND_ADRS.md`).
 
 ## Blast Radius (Quem Depende)
 - `src/server/content_safety_service.py` (46 importadores internos) — qualquer mudança afeta rotas, proxies, downloads, Timeline e Music Hub.

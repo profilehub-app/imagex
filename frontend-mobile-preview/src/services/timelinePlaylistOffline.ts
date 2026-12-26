@@ -433,57 +433,8 @@ export async function removeTimelinePlaylistOffline(playlistId: string): Promise
   writeOfflineTimelinePlaylists(remaining);
 }
 
-async function resolveDownloadSource(item: LibraryMediaItem): Promise<{
-  proxyUrl: string;
-  mimeType: string;
-  thumbnailUrl?: string;
-}> {
-  const rawCandidate =
-    item.qualities?.[0]?.streamUrl ||
-    item.videoUrl ||
-    item.masterHlsUrl ||
-    '';
-  // Unwrap any relative /api/proxy-video-stream?url=... stored in playlist snapshots
-  let candidateStream = rawCandidate;
-  for (let i = 0; i < 4 && candidateStream.startsWith('/api/proxy-video-stream') && candidateStream.includes('url='); i += 1) {
-    try {
-      const qs = new URL(candidateStream, 'http://localhost').searchParams.get('url');
-      if (!qs) break;
-      candidateStream = qs;
-    } catch {
-      break;
-    }
-  }
-  const pageUrl = item.sourceUrl || (candidateStream.startsWith('http') ? candidateStream : '');
-  const streamForApi = candidateStream.startsWith('https://') ? candidateStream : null;
-
-  const endpoint = resolveApiUrl('/api/profile-hub/timeline/resolve-offline-video');
-  const res = await fetch(endpoint, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      video_id: item.id || timelineOfflineVideoId(item),
-      video_url: pageUrl,
-      profile_url: item.creatorUrl || pageUrl,
-      profile_name: item.creatorName || item.creatorHandle || 'Creator',
-      title: item.title || 'Video',
-      thumbnail_url: item.thumbnailUrl || null,
-      stream_url: streamForApi,
-    }),
-  });
-  if (!res.ok) {
-    throw new Error(`resolve_offline_http_${res.status}`);
-  }
-  const data = await res.json();
-  if (!data?.proxy_url || typeof data.proxy_url !== 'string') {
-    throw new Error('video_stream_unresolved');
-  }
-  return {
-    proxyUrl: data.proxy_url,
-    mimeType: typeof data.mime_type === 'string' ? data.mime_type : 'video/mp4',
-    thumbnailUrl: typeof data.thumbnail_url === 'string' ? data.thumbnail_url : item.thumbnailUrl,
-  };
-}
+// Resolution, HLS/DASH remux fallback, volatile CDN renewal, and error classification
+// are owned exclusively by videoOfflineDb.ts (INV-019).
 
 function buildProxiedThumbnailUrl(rawThumb?: string, referer?: string): string {
   const clean = (rawThumb || '').trim();
@@ -566,14 +517,15 @@ export async function saveTimelineItemOffline(
     throw new Error('item_not_saveable_video');
   }
   const offlineVideoId = timelineOfflineVideoId(item);
-  const resolved = await resolveDownloadSource(item);
+  const initialStream = (item.qualities?.[0]?.streamUrl || item.videoUrl || item.masterHlsUrl || '').trim();
   const videoItem = buildOfflineVideoItem(
     item,
     offlineVideoId,
-    resolved.proxyUrl,
-    resolved.thumbnailUrl,
+    initialStream,
+    item.thumbnailUrl,
     playlist?.name,
   );
+  videoItem.storageLocation = 'stream_url';
   await saveVideoOffline(videoItem, onProgress);
 
   // Best-effort offline cache of creator avatar, watch details, and comments (never fails the saved video)

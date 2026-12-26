@@ -1,16 +1,20 @@
 """Save a timeline video without importing application startup or personal storage."""
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import logging
 import os
 import shutil
 import sqlite3
+import subprocess
 import tempfile
+import threading
 import time
 import asyncio
 import re
+import urllib.request
 import uuid
 import weakref
 from email.utils import formatdate, parsedate_to_datetime
@@ -18,7 +22,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, urljoin, urlsplit, urlunsplit
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import Response, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .profile_hub_execution import ExecutionError, https_url
@@ -300,6 +304,107 @@ def _has_mux_audio_url(u: str) -> bool:
     return '_mux_audio=' in (u or '')
 
 
+_VOLATILE_CDN_HOSTS: tuple[str, ...] = (
+    'googlevideo.com',
+    'phncdn.com',
+    'xhcdn.com',
+    'xvideos-cdn.com',
+    'xnxx-cdn.com',
+    'eporner.com',
+    'spankbang.com',
+    'redgifs.com',
+    'twimg.com',
+    'v.redd.it',
+    'akamaized.net',
+    'cloudfront.net',
+    'fastly.net',
+    'cdn77.org',
+    'b-cdn.net',
+)
+
+_VOLATILE_QUERY_KEYS: frozenset[str] = frozenset({
+    'expire',
+    'expires',
+    'exp',
+    'hdnea',
+    'hdnts',
+    'validto',
+    'validfrom',
+    'token',
+    'bcdn_token',
+    'sig',
+    'signature',
+    'x-amz-signature',
+    'x-amz-expires',
+    'x-goog-signature',
+    'x-goog-expires',
+    'policy',
+    'key-pair-id',
+    'hmac',
+    'hash',
+    'ttl',
+    'auth',
+    'st',
+    'se',
+})
+
+_VOLATILE_PATH_TOKEN_RE = re.compile(
+    r'/(?:e|exp|expires|validto|validfrom|bcdn_token|hdnea|hdnts)=[^/]+',
+    re.IGNORECASE,
+)
+_UNIX_EPOCH_RE = re.compile(r'^\d{9,11}$')
+
+
+def _is_placeholder_video_url(u: str) -> bool:
+    """Detect known expired-link placeholder videos (e.g. Eporner /na.mp4)."""
+    raw = _unwrap_internal_proxy_url(u)
+    if not raw:
+        return False
+    path_low = (urlsplit(raw).path or '').lower()
+    return path_low.endswith('/na.mp4') or '/na.mp4' in path_low
+
+
+def _unwrap_internal_proxy_url(u: str, max_depth: int = 4) -> str:
+    """Unwrap /api/proxy-video-stream or /api/profile-hub/timeline/offline-mp4 wrapper URLs."""
+    current = (u or '').strip()
+    for _ in range(max_depth):
+        if ('/api/proxy-video-stream' not in current and '/api/profile-hub/timeline/offline-mp4' not in current) or 'url=' not in current:
+            break
+        parsed_q = parse_qs(urlsplit(current).query)
+        inner = (parsed_q.get('url') or [''])[0].strip()
+        if not inner or inner == current:
+            break
+        current = inner
+    return current
+
+
+def _is_volatile_cdn_url(u: str) -> bool:
+    """Return True for CDNs or signed URLs that expire, bind to IP/session, or return 403/470 without re-resolution."""
+    raw = _unwrap_internal_proxy_url(u)
+    if not raw or not raw.startswith(('http://', 'https://')):
+        return False
+    parts = urlsplit(raw)
+    host = (parts.hostname or '').lower().rstrip('.')
+    if any(host == dom or host.endswith('.' + dom) for dom in _VOLATILE_CDN_HOSTS):
+        return True
+    if _VOLATILE_PATH_TOKEN_RE.search(parts.path or ''):
+        return True
+    if parts.query:
+        parsed = parse_qs(parts.query, keep_blank_values=True)
+        q_map = {k.lower(): vals for k, vals in parsed.items()}
+        q_keys = set(q_map.keys())
+        if q_keys & _VOLATILE_QUERY_KEYS:
+            return True
+        e_vals = q_map.get('e') or []
+        if e_vals and any(_UNIX_EPOCH_RE.match(v.strip()) for v in e_vals):
+            if q_keys & {'h', 's', 'st', 'f'}:
+                return True
+        t_vals = q_map.get('t') or []
+        if 'md5' in q_keys and t_vals and any(_UNIX_EPOCH_RE.match(v.strip()) for v in t_vals):
+            return True
+    return False
+
+
 OFFLINE_MP4_CACHE_ENV_DIR = 'IMAGEX_OFFLINE_MP4_CACHE_DIR'
 OFFLINE_MP4_CACHE_ENV_TTL = 'IMAGEX_OFFLINE_MP4_CACHE_TTL_SECONDS'
 OFFLINE_MP4_CACHE_ENV_MAX_BYTES = 'IMAGEX_OFFLINE_MP4_CACHE_MAX_BYTES'
@@ -572,15 +677,32 @@ def _build_offline_ffmpeg_attempts(
             hdrs['Referer'] = ref_u
         return ''.join(f'{k}: {v}\r\n' for k, v in hdrs.items())
 
-    base = [ffmpeg_bin, '-hide_banner', '-loglevel', 'error', '-y']
-    base += ['-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '2']
+    is_hls = _is_hls_url(video_url)
+    base = [
+        ffmpeg_bin, '-hide_banner', '-loglevel', 'warning', '-nostats', '-progress', 'pipe:1', '-y',
+        '-rw_timeout', '30000000',
+        '-reconnect', '1', '-reconnect_streamed', '1',
+        '-reconnect_on_network_error', '1',
+        '-reconnect_on_http_error', '408,429,500,502,503,504',
+        '-reconnect_delay_max', '5',
+    ]
+    if is_hls:
+        base += ['-http_persistent', '0', '-http_multiple', '0', '-max_reload', '10', '-m3u8_hold_counters', '10']
+        if _ffmpeg_demuxer_supports_flag(ffmpeg_bin, 'hls', 'seg_max_retry'):
+            base += ['-seg_max_retry', '5']
     h_vid = _ffmpeg_headers_str(video_url, referer)
     if h_vid:
         base += ['-headers', h_vid]
     base += ['-i', video_url]
 
     if audio_url:
-        base += ['-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '2']
+        base += [
+            '-rw_timeout', '30000000',
+            '-reconnect', '1', '-reconnect_streamed', '1',
+            '-reconnect_on_network_error', '1',
+            '-reconnect_on_http_error', '408,429,500,502,503,504',
+            '-reconnect_delay_max', '5',
+        ]
         h_aud = _ffmpeg_headers_str(audio_url, referer)
         if h_aud:
             base += ['-headers', h_aud]
@@ -590,19 +712,389 @@ def _build_offline_ffmpeg_attempts(
             [*base, '-c:v', 'copy', '-c:a', 'aac', '-b:a', '128k', '-shortest', '-movflags', '+faststart', '-f', 'mp4', str(output_path)],
         ]
 
-    if _is_hls_url(video_url):
+    if is_hls:
         return [
+            # 1) ADTS->ASC filter first (existing contract for MPEG-TS HLS; falls back cleanly to plain copy for fMP4)
             [*base, '-c', 'copy', '-bsf:a', 'aac_adtstoasc', '-movflags', '+faststart', '-f', 'mp4', str(output_path)],
+            # 2) Plain copy fallback for fMP4 HLS (init + .m4s) where AAC is already MP4 ASC
             [*base, '-c', 'copy', '-movflags', '+faststart', '-f', 'mp4', str(output_path)],
+            # 3) Last-resort audio re-encode
             [*base, '-c:v', 'copy', '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', '-f', 'mp4', str(output_path)],
         ]
 
-    # Direct progressive MP4 / WebM / MOV / M4V or generic extractor URL:
-    # do NOT apply aac_adtstoasc by default (breaks non-ADTS streams).
     return [
         [*base, '-c', 'copy', '-movflags', '+faststart', '-f', 'mp4', str(output_path)],
         [*base, '-c:v', 'copy', '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', '-f', 'mp4', str(output_path)],
     ]
+
+
+_EXTINF_RE = re.compile(r'#EXTINF:\s*([0-9]+(?:\.[0-9]+)?)', re.IGNORECASE)
+_BANDWIDTH_RE = re.compile(r'BANDWIDTH=(\d+)', re.IGNORECASE)
+_OUT_TIME_RE = re.compile(r'^(?P<h>\d+):(?P<m>\d+):(?P<s>\d+(?:\.\d+)?)$')
+
+_OFFLINE_PROGRESS_LOCK = threading.Lock()
+_OFFLINE_PROGRESS: dict[str, dict[str, object]] = {}
+_OFFLINE_PROGRESS_TERMINAL_TTL_S = 300.0
+_OFFLINE_PROGRESS_STALE_TTL_S = 1800.0
+_OFFLINE_PROGRESS_MAX_ENTRIES = 512
+
+
+@functools.lru_cache(maxsize=4)
+def _ffmpeg_demuxer_supports_flag(ffmpeg_bin: str, demuxer: str, flag: str) -> bool:
+    try:
+        res = subprocess.run(
+            [ffmpeg_bin, '-hide_banner', '-h', f'demuxer={demuxer}'],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        return flag in (res.stdout + '\n' + res.stderr)
+    except Exception:
+        return False
+
+
+def _collect_offline_headers_dict(video_url: str, referer: str, headers_fn=None) -> dict[str, str]:
+    hdrs: dict[str, str] = {}
+    if callable(headers_fn):
+        try:
+            raw_h = headers_fn(video_url, referer or video_url) or {}
+            for k, v in raw_h.items():
+                if k.lower() in ('user-agent', 'referer', 'cookie', 'origin', 'accept', 'accept-language') and v:
+                    hdrs[k] = str(v)
+        except Exception:
+            pass
+    if referer and referer.startswith(('http://', 'https://')) and not any(k.lower() == 'referer' for k in hdrs):
+        hdrs['Referer'] = referer
+    return hdrs
+
+
+def parse_hls_playlist_duration_text(text: str) -> float | None:
+    """Return summed #EXTINF durations for a VOD media playlist (must have #EXT-X-ENDLIST)."""
+    if not text or '#EXT-X-ENDLIST' not in text.upper():
+        return None
+    vals = [float(v) for v in _EXTINF_RE.findall(text)]
+    total = sum(vals)
+    return round(total, 3) if total > 0 else None
+
+
+def parse_hls_expected_duration(
+    playlist_url: str,
+    headers: dict[str, str] | None = None,
+    timeout: float = 12.0,
+) -> float | None:
+    """Fetch HLS master/media playlist and sum VOD #EXTINF durations in seconds."""
+    def _get(u: str) -> str:
+        req = urllib.request.Request(u, headers=headers or {})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.read(2 * 1024 * 1024).decode('utf-8', errors='replace')
+
+    try:
+        text = _get(playlist_url)
+    except Exception:
+        return None
+
+    if '#EXT-X-STREAM-INF' in text:
+        lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+        best_bw = -1
+        best_url: str | None = None
+        for idx, line in enumerate(lines):
+            if line.upper().startswith('#EXT-X-STREAM-INF'):
+                m = _BANDWIDTH_RE.search(line)
+                bw = int(m.group(1)) if m else 0
+                for j in range(idx + 1, len(lines)):
+                    if not lines[j].startswith('#'):
+                        if bw >= best_bw:
+                            best_bw = bw
+                            best_url = urljoin(playlist_url, lines[j])
+                        break
+        if best_url:
+            try:
+                text = _get(best_url)
+            except Exception:
+                return None
+    return parse_hls_playlist_duration_text(text)
+
+
+def probe_media_duration(ffprobe_bin: str | None, media_path: Path, timeout: float = 15.0) -> float | None:
+    """Measure actual media duration in seconds via ffprobe."""
+    if not ffprobe_bin or not media_path.is_file():
+        return None
+    try:
+        if media_path.stat().st_size <= 0:
+            return None
+        res = subprocess.run(
+            [
+                ffprobe_bin, '-v', 'error',
+                '-show_entries', 'format=duration:stream=duration',
+                '-of', 'default=noprint_wrappers=1:nokey=1',
+                str(media_path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+        if res.returncode != 0:
+            return None
+        vals: list[float] = []
+        for line in res.stdout.splitlines():
+            s = line.strip()
+            if not s or s.upper() == 'N/A':
+                continue
+            try:
+                v = float(s)
+                if v > 0:
+                    vals.append(v)
+            except ValueError:
+                continue
+        return max(vals) if vals else None
+    except Exception:
+        return None
+
+
+def is_output_complete(
+    actual_duration: float | None,
+    expected_duration: float | None,
+    *,
+    min_expected_to_enforce: float = 20.0,
+    min_ratio: float = 0.90,
+) -> tuple[bool, str | None]:
+    """Reject truncated outputs when expected VOD duration is known (>= 20s) and actual < 90%."""
+    if expected_duration is None or expected_duration < min_expected_to_enforce:
+        return True, None
+    if actual_duration is None or actual_duration <= 0:
+        return False, f'ffmpeg_truncated_output: got 0.0s of expected {expected_duration:.1f}s'
+    if actual_duration < expected_duration * min_ratio:
+        return False, f'ffmpeg_truncated_output: got {actual_duration:.1f}s of expected {expected_duration:.1f}s'
+    return True, None
+
+
+def _build_ytdlp_hls_fallback_cmd(
+    ytdlp_bin: str,
+    ffmpeg_bin: str,
+    video_url: str,
+    output_path: Path,
+    headers: dict[str, str] | None = None,
+) -> list[str]:
+    cmd = [
+        ytdlp_bin,
+        '--no-playlist',
+        '--no-part',
+        '--abort-on-unavailable-fragments',
+        '--fragment-retries', '10',
+        '--file-access-retries', '5',
+        '--retries', '5',
+        '--concurrent-fragments', '4',
+        '--ffmpeg-location', str(Path(ffmpeg_bin).parent),
+        '--remux-video', 'mp4',
+        '-o', str(output_path),
+    ]
+    for k, v in (headers or {}).items():
+        if v:
+            cmd += ['--add-headers', f'{k}: {v}']
+    cmd.append(video_url)
+    return cmd
+
+
+def _offline_mp4_idle_payload() -> dict[str, object]:
+    return {
+        'status': 'idle',
+        'percent': 0,
+        'stage': 'idle',
+        'elapsed_seconds': 0.0,
+        'expected_duration': None,
+        'current_seconds': 0.0,
+        'detail': '',
+    }
+
+
+def _prune_offline_progress_locked(now: float) -> None:
+    expired = []
+    for key, entry in _OFFLINE_PROGRESS.items():
+        age = now - float(entry.get('_updated_mono', now))
+        ttl = _OFFLINE_PROGRESS_TERMINAL_TTL_S if entry.get('status') in ('ready', 'failed') else _OFFLINE_PROGRESS_STALE_TTL_S
+        if age > ttl:
+            expired.append(key)
+    for key in expired:
+        _OFFLINE_PROGRESS.pop(key, None)
+    if len(_OFFLINE_PROGRESS) > _OFFLINE_PROGRESS_MAX_ENTRIES:
+        oldest = sorted(_OFFLINE_PROGRESS.items(), key=lambda kv: float(kv[1].get('_updated_mono', 0.0)))
+        for key, _ in oldest[: len(_OFFLINE_PROGRESS) - _OFFLINE_PROGRESS_MAX_ENTRIES]:
+            _OFFLINE_PROGRESS.pop(key, None)
+
+
+def _set_offline_progress(
+    cache_key: str,
+    *,
+    status: str,
+    stage: str,
+    percent: int | None = None,
+    expected_duration: float | None = None,
+    current_seconds: float | None = None,
+    detail: str | None = None,
+    reset_clock: bool = False,
+) -> None:
+    now = time.monotonic()
+    with _OFFLINE_PROGRESS_LOCK:
+        _prune_offline_progress_locked(now)
+        prev = _OFFLINE_PROGRESS.get(cache_key)
+        started = now if (prev is None or reset_clock) else float(prev.get('_started_mono', now))
+        prev_pct = 0 if (prev is None or reset_clock) else int(prev.get('percent') or 0)
+        new_pct = prev_pct if percent is None else max(0, min(100, int(percent)))
+        if status == 'running' and not reset_clock:
+            new_pct = max(prev_pct, new_pct)
+        _OFFLINE_PROGRESS[cache_key] = {
+            'status': status,
+            'percent': new_pct,
+            'stage': stage,
+            'elapsed_seconds': round(max(0.0, now - started), 1),
+            'expected_duration': (
+                round(expected_duration, 2)
+                if expected_duration is not None and expected_duration > 0
+                else (None if reset_clock else (prev or {}).get('expected_duration'))
+            ),
+            'current_seconds': round(
+                max(0.0, current_seconds if current_seconds is not None else (0.0 if reset_clock else float((prev or {}).get('current_seconds') or 0.0))),
+                2,
+            ),
+            'detail': detail if detail is not None else ('' if reset_clock else str((prev or {}).get('detail') or '')),
+            '_started_mono': started,
+            '_updated_mono': now,
+        }
+
+
+def get_offline_mp4_progress(cache_key: str) -> dict[str, object]:
+    now = time.monotonic()
+    with _OFFLINE_PROGRESS_LOCK:
+        _prune_offline_progress_locked(now)
+        entry = _OFFLINE_PROGRESS.get(cache_key)
+        if not entry:
+            return _offline_mp4_idle_payload()
+        elapsed = (
+            round(max(0.0, now - float(entry.get('_started_mono', now))), 1)
+            if entry.get('status') == 'running'
+            else float(entry.get('elapsed_seconds') or 0.0)
+        )
+        return {
+            'status': entry['status'],
+            'percent': entry['percent'],
+            'stage': entry['stage'],
+            'elapsed_seconds': elapsed,
+            'expected_duration': entry['expected_duration'],
+            'current_seconds': entry['current_seconds'],
+            'detail': entry['detail'],
+        }
+
+
+def _parse_ffmpeg_time_us(key: str, raw_val: str) -> int | None:
+    val = raw_val.strip()
+    if not val or val == 'N/A':
+        return None
+    if key in ('out_time_us', 'out_time_ms'):
+        try:
+            us = int(val)
+            return us if us >= 0 else None
+        except ValueError:
+            return None
+    if key == 'out_time':
+        m = _OUT_TIME_RE.match(val)
+        if not m:
+            return None
+        total_s = int(m.group('h')) * 3600 + int(m.group('m')) * 60 + float(m.group('s'))
+        return int(total_s * 1_000_000)
+    return None
+
+
+async def _run_subprocess_with_progress(
+    cmd: list[str],
+    *,
+    cache_key: str,
+    expected_duration: float | None = None,
+    stderr_limit_bytes: int = 64 * 1024,
+) -> tuple[int, bytes]:
+    expected_us = int(expected_duration * 1_000_000) if expected_duration and expected_duration > 0 else None
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f'ffmpeg_start_failed: {exc}') from exc
+
+    stdout = getattr(proc, 'stdout', None)
+    stderr = getattr(proc, 'stderr', None)
+    # Graceful fallback for _FakeProc mocks in unit tests that only implement communicate()
+    if stdout is None or not callable(getattr(stdout, 'readline', None)):
+        try:
+            _, stderr_bytes = await proc.communicate()
+            return int(proc.returncode or 0), (stderr_bytes or b'')[-stderr_limit_bytes:]
+        except BaseException:
+            if proc.returncode is None:
+                proc.kill()
+                try:
+                    await proc.wait()
+                except Exception:
+                    pass
+            raise
+
+    async def _read_progress() -> None:
+        last_emit = 0.0
+        while True:
+            line_bytes = await stdout.readline()
+            if not line_bytes:
+                break
+            line = line_bytes.decode('utf-8', errors='ignore').strip()
+            if '=' not in line:
+                continue
+            key, raw_val = line.split('=', 1)
+            key = key.strip()
+            if key in ('out_time_us', 'out_time_ms', 'out_time'):
+                out_us = _parse_ffmpeg_time_us(key, raw_val)
+                if out_us is None:
+                    continue
+                now = time.monotonic()
+                if now - last_emit < 0.25:
+                    continue
+                last_emit = now
+                cur_s = out_us / 1_000_000.0
+                pct = max(1, min(99, int((out_us / expected_us) * 100))) if expected_us else None
+                _set_offline_progress(
+                    cache_key,
+                    status='running',
+                    stage='remuxing',
+                    percent=pct,
+                    current_seconds=cur_s,
+                )
+            elif key == 'progress' and raw_val.strip() == 'end':
+                _set_offline_progress(cache_key, status='running', stage='remuxing', percent=99)
+
+    async def _drain_stderr() -> bytes:
+        if stderr is None or not callable(getattr(stderr, 'read', None)):
+            return b''
+        buf = bytearray()
+        while True:
+            chunk = await stderr.read(4096)
+            if not chunk:
+                break
+            buf.extend(chunk)
+            if len(buf) > stderr_limit_bytes * 2:
+                del buf[: len(buf) - stderr_limit_bytes]
+        return bytes(buf[-stderr_limit_bytes:])
+
+    try:
+        _, err_bytes = await asyncio.gather(_read_progress(), _drain_stderr())
+        rc = await proc.wait()
+        return int(rc or 0), err_bytes
+    except BaseException:
+        if proc.returncode is None:
+            proc.kill()
+            try:
+                await proc.wait()
+            except Exception:
+                pass
+        raise
 
 
 async def _prepare_offline_mp4_cache_file(
@@ -612,6 +1104,7 @@ async def _prepare_offline_mp4_cache_file(
     referer: str,
     *,
     headers_fn=None,
+    expected_duration: float | None = None,
 ) -> Path:
     """Return path to a complete cached MP4, remuxing once per key via single-flight lock."""
     cache_dir = _get_offline_cache_dir()
@@ -624,13 +1117,37 @@ async def _prepare_offline_mp4_cache_file(
             cache_dir.mkdir(parents=True, exist_ok=True)
             now = time.time()
             ttl, _, _ = _get_offline_cache_limits()
+            ffprobe_bin = shutil.which('ffprobe')
+            headers_dict = _collect_offline_headers_dict(video_url, referer, headers_fn=headers_fn)
+
+            eff_expected: float | None = (
+                float(expected_duration)
+                if expected_duration is not None and expected_duration > 0
+                else None
+            )
+            if _is_hls_url(video_url) and (ffprobe_bin or eff_expected is None):
+                hls_dur = await asyncio.to_thread(parse_hls_expected_duration, video_url, headers_dict)
+                if hls_dur and hls_dur > 0:
+                    eff_expected = max(eff_expected, hls_dur) if eff_expected else hls_dur
+
             if final_path.is_file():
                 try:
                     st = final_path.stat()
                     if st.st_size > 0 and (ttl <= 0 or (now - st.st_mtime) < ttl):
-                        _touch_offline_atime(final_path, st, now)
-                        return final_path
-                    final_path.unlink(missing_ok=True)
+                        if ffprobe_bin and eff_expected and eff_expected >= 20.0:
+                            cached_dur = await asyncio.to_thread(probe_media_duration, ffprobe_bin, final_path)
+                            ok_cached, reason_cached = is_output_complete(cached_dur, eff_expected)
+                            if not ok_cached:
+                                _offline_logger.warning('Evicting truncated cached MP4 %s: %s', final_path.name, reason_cached)
+                                final_path.unlink(missing_ok=True)
+                            else:
+                                _touch_offline_atime(final_path, st, now)
+                                return final_path
+                        else:
+                            _touch_offline_atime(final_path, st, now)
+                            return final_path
+                    else:
+                        final_path.unlink(missing_ok=True)
                 except OSError:
                     pass
 
@@ -638,7 +1155,19 @@ async def _prepare_offline_mp4_cache_file(
 
             ffmpeg_bin = shutil.which('ffmpeg')
             if not ffmpeg_bin:
+                _set_offline_progress(cache_key, status='failed', stage='failed', detail='ffmpeg_unavailable', reset_clock=True)
                 raise HTTPException(status_code=503, detail='ffmpeg_unavailable')
+
+            _set_offline_progress(
+                cache_key,
+                status='running',
+                stage='remuxing',
+                percent=1,
+                expected_duration=eff_expected,
+                current_seconds=0.0,
+                detail='Remuxing stream to MP4',
+                reset_clock=True,
+            )
 
             part_path = cache_dir / f'{cache_key}.{uuid.uuid4().hex[:8]}.part'
             attempts = _build_offline_ffmpeg_attempts(
@@ -650,49 +1179,99 @@ async def _prepare_offline_mp4_cache_file(
                 headers_fn=headers_fn,
             )
             last_error = ''
+            truncated_detected = False
             try:
                 for cmd in attempts:
                     part_path.unlink(missing_ok=True)
-                    try:
-                        proc = await asyncio.create_subprocess_exec(
-                            *cmd,
-                            stdout=asyncio.subprocess.PIPE,
-                            stderr=asyncio.subprocess.PIPE,
-                        )
-                    except Exception as exc:
-                        raise HTTPException(status_code=500, detail=f'ffmpeg_start_failed: {exc}') from exc
-
-                    try:
-                        _, stderr_bytes = await proc.communicate()
-                    except BaseException:
-                        if proc.returncode is None:
-                            proc.kill()
-                            try:
-                                await proc.wait()
-                            except Exception:
-                                pass
-                        raise
-
-                    if proc.returncode == 0 and part_path.is_file():
+                    rc, stderr_bytes = await _run_subprocess_with_progress(
+                        cmd,
+                        cache_key=cache_key,
+                        expected_duration=eff_expected,
+                    )
+                    if rc == 0 and part_path.is_file():
                         try:
                             if part_path.stat().st_size > 0:
-                                os.replace(part_path, final_path)
-                                st_new = final_path.stat()
-                                _touch_offline_atime(final_path, st_new, time.time())
-                                _cleanup_offline_mp4_cache(cache_dir, protected_keys={cache_key})
-                                return final_path
+                                _set_offline_progress(cache_key, status='running', stage='verifying', percent=99, detail='Verifying MP4 integrity')
+                                actual_dur = await asyncio.to_thread(probe_media_duration, ffprobe_bin, part_path) if ffprobe_bin else None
+                                ok_out, trunc_reason = is_output_complete(actual_dur, eff_expected) if ffprobe_bin else (True, None)
+                                if ok_out:
+                                    os.replace(part_path, final_path)
+                                    st_new = final_path.stat()
+                                    _touch_offline_atime(final_path, st_new, time.time())
+                                    _cleanup_offline_mp4_cache(cache_dir, protected_keys={cache_key})
+                                    _set_offline_progress(
+                                        cache_key,
+                                        status='ready',
+                                        stage='ready',
+                                        percent=100,
+                                        current_seconds=actual_dur,
+                                        detail='Ready',
+                                    )
+                                    return final_path
+                                # Truncated output! Never cache; delete and break to yt-dlp fallback.
+                                part_path.unlink(missing_ok=True)
+                                last_error = trunc_reason or 'ffmpeg_truncated_output'
+                                truncated_detected = True
+                                _offline_logger.warning('Rejected truncated FFmpeg offline MP4 (%s): %s', cache_key[:12], last_error)
+                                break
                         except OSError as exc:
                             last_error = str(exc)
                     else:
                         stderr_text = ''
                         if isinstance(stderr_bytes, (bytes, bytearray)):
                             stderr_text = stderr_bytes.decode('utf-8', errors='replace').strip()
-                        last_error = stderr_text[:400] or f'exit_code_{proc.returncode}'
-                raise HTTPException(status_code=502, detail=f'ffmpeg_remux_failed: {last_error or "empty_output"}')
+                        last_error = stderr_text[-400:] or f'exit_code_{rc}'
+
+                # Secondary fallback: yt-dlp concurrent HLS fragment downloader with --abort-on-unavailable-fragments
+                ytdlp_bin = shutil.which('yt-dlp') if _is_hls_url(video_url) and not audio_url else None
+                if ytdlp_bin:
+                    part_path.unlink(missing_ok=True)
+                    _set_offline_progress(cache_key, status='running', stage='remuxing', percent=5, detail='Retrying HLS download via yt-dlp')
+                    ytdlp_cmd = _build_ytdlp_hls_fallback_cmd(ytdlp_bin, ffmpeg_bin, video_url, part_path, headers=headers_dict)
+                    rc_yt, stderr_yt = await _run_subprocess_with_progress(
+                        ytdlp_cmd,
+                        cache_key=cache_key,
+                        expected_duration=eff_expected,
+                    )
+                    # yt-dlp --remux-video mp4 may write part_path or part_path.mp4
+                    yt_out = part_path if part_path.is_file() else Path(f'{part_path}.mp4')
+                    if rc_yt == 0 and yt_out.is_file() and yt_out.stat().st_size > 0:
+                        _set_offline_progress(cache_key, status='running', stage='verifying', percent=99, detail='Verifying MP4 integrity')
+                        actual_dur = await asyncio.to_thread(probe_media_duration, ffprobe_bin, yt_out) if ffprobe_bin else None
+                        ok_out, trunc_reason = is_output_complete(actual_dur, eff_expected) if ffprobe_bin else (True, None)
+                        if ok_out:
+                            os.replace(yt_out, final_path)
+                            st_new = final_path.stat()
+                            _touch_offline_atime(final_path, st_new, time.time())
+                            _cleanup_offline_mp4_cache(cache_dir, protected_keys={cache_key})
+                            _set_offline_progress(
+                                cache_key,
+                                status='ready',
+                                stage='ready',
+                                percent=100,
+                                current_seconds=actual_dur,
+                                detail='Ready',
+                            )
+                            return final_path
+                        yt_out.unlink(missing_ok=True)
+                        last_error = trunc_reason or last_error
+                    else:
+                        yt_out.unlink(missing_ok=True)
+                        if not truncated_detected and isinstance(stderr_yt, (bytes, bytearray)):
+                            yt_err = stderr_yt.decode('utf-8', errors='replace').strip()
+                            if yt_err:
+                                last_error = yt_err[-400:]
+
+                detail_msg = last_error if 'ffmpeg_truncated_output' in last_error else f'ffmpeg_remux_failed: {last_error or "empty_output"}'
+                _set_offline_progress(cache_key, status='failed', stage='failed', detail=detail_msg[:200])
+                raise HTTPException(status_code=502, detail=detail_msg)
             finally:
                 try:
                     if part_path.exists():
                         part_path.unlink(missing_ok=True)
+                    alt_yt = Path(f'{part_path}.mp4')
+                    if alt_yt.exists():
+                        alt_yt.unlink(missing_ok=True)
                 except OSError:
                     pass
         finally:
@@ -975,15 +1554,8 @@ class TimelineVideoSaver:
         safety = get_content_safety_service()
         raw_page = (item.video_url or '').strip()
         raw_stream = (item.stream_url or '').strip()
-        # Unwrap relative /api/proxy-video-stream?url=... entries saved in playlists
-        unwrap_guard = 0
-        while raw_stream.startswith('/api/proxy-video-stream') and 'url=' in raw_stream and unwrap_guard < 4:
-            unwrap_guard += 1
-            parsed_q = parse_qs(urlsplit(raw_stream).query)
-            inner = parsed_q.get('url', [''])[0]
-            if not inner:
-                break
-            raw_stream = inner
+        # Unwrap /api/proxy-video-stream or /api/profile-hub/timeline/offline-mp4 wrapper URLs
+        raw_stream = _unwrap_internal_proxy_url(raw_stream, max_depth=4)
 
         if raw_page:
             safety.assert_url_allowed(raw_page, title=getattr(item, "title", "") or "", allow_safe_asset_rescue=True)
@@ -997,13 +1569,12 @@ class TimelineVideoSaver:
             return _has_mux_audio_url(u)
 
         def _is_volatile_cdn(u: str) -> bool:
-            host = (urlsplit(u).hostname or '').lower()
-            return 'googlevideo.com' in host or 'expire=' in u.lower()
+            return _is_volatile_cdn_url(u)
 
         def _is_direct_video(u: str) -> bool:
             if not u or not u.startswith(('http://', 'https://')):
                 return False
-            if _is_hls(u) or _has_mux_audio(u) or _is_volatile_cdn(u):
+            if _is_hls(u) or _has_mux_audio(u) or _is_volatile_cdn(u) or _is_placeholder_video_url(u):
                 return False
             path_low = urlsplit(u).path.lower()
             return path_low.endswith(('.mp4', '.m4v', '.webm', '.mov', '.gif'))
@@ -1018,9 +1589,12 @@ class TimelineVideoSaver:
                 return 'image/gif'
             return 'video/mp4'
 
-        def _build_proxy(stream_u: str, ref_u: str, needs_remux: bool) -> str:
+        def _build_proxy(stream_u: str, ref_u: str, needs_remux: bool, expected_dur: float | None = None) -> str:
             if needs_remux:
-                return f'/api/profile-hub/timeline/offline-mp4?url={quote(stream_u, safe="")}&referer={quote(ref_u, safe="")}'
+                base_u = f'/api/profile-hub/timeline/offline-mp4?url={quote(stream_u, safe="")}&referer={quote(ref_u, safe="")}'
+                if expected_dur is not None and expected_dur > 0:
+                    base_u += f'&expected_duration={round(float(expected_dur), 2)}'
+                return base_u
             return f'/api/proxy-video-stream?url={quote(stream_u, safe="")}&referer={quote(ref_u, safe="")}'
 
         referer = raw_page or raw_stream
@@ -1049,12 +1623,16 @@ class TimelineVideoSaver:
                 metadata = None
 
         resolved_stream = metadata.get('stream_url') if isinstance(metadata, dict) else None
+        if resolved_stream and _is_placeholder_video_url(resolved_stream):
+            resolved_stream = None
         if resolved_stream and resolved_stream.startswith(('http://', 'https://')):
             is_hls_flag = _is_hls(resolved_stream)
             needs_remux = is_hls_flag or _has_mux_audio(resolved_stream)
+            raw_dur = metadata.get('duration_seconds') if isinstance(metadata, dict) else None
+            dur_val = float(raw_dur) if isinstance(raw_dur, (int, float)) and not isinstance(raw_dur, bool) and raw_dur > 0 else None
             return {
                 'stream_url': resolved_stream,
-                'proxy_url': _build_proxy(resolved_stream, referer, needs_remux),
+                'proxy_url': _build_proxy(resolved_stream, referer, needs_remux, dur_val),
                 'is_hls': is_hls_flag,
                 'mime_type': 'video/mp4' if needs_remux else _mime_for(resolved_stream),
                 'duration_seconds': metadata.get('duration_seconds') if isinstance(metadata, dict) else None,
@@ -1074,15 +1652,18 @@ class TimelineVideoSaver:
                 'thumbnail_url': item.thumbnail_url,
             }
 
-        if raw_stream and raw_stream.startswith(('http://', 'https://')) and raw_stream != raw_page:
-            https_url(raw_stream)
-            return {
-                'stream_url': raw_stream,
-                'proxy_url': _build_proxy(raw_stream, referer, False),
-                'is_hls': False,
-                'mime_type': _mime_for(raw_stream),
-                'thumbnail_url': item.thumbnail_url,
-            }
+        if raw_stream and raw_stream.startswith(('http://', 'https://')):
+            if _is_volatile_cdn(raw_stream) and (not raw_page or raw_page == raw_stream):
+                raise ExecutionError('offline_volatile_url_expired')
+            if raw_stream != raw_page:
+                https_url(raw_stream)
+                return {
+                    'stream_url': raw_stream,
+                    'proxy_url': _build_proxy(raw_stream, referer, False),
+                    'is_hls': False,
+                    'mime_type': _mime_for(raw_stream),
+                    'thumbnail_url': item.thumbnail_url,
+                }
 
         raise ExecutionError('video_stream_unresolved')
 
@@ -1196,8 +1777,17 @@ def timeline_video_router(saver):
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    @router.get('/api/profile-hub/timeline/offline-mp4/progress')
+    async def offline_mp4_progress(url: str, referer: str = ''):
+        """Return live server-side remux progress for an in-flight /offline-mp4 job."""
+        cache_key = offline_mp4_cache_key(url, referer)
+        return JSONResponse(
+            content=get_offline_mp4_progress(cache_key),
+            headers={'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*'},
+        )
+
     @router.api_route('/api/profile-hub/timeline/offline-mp4', methods=['GET', 'HEAD'])
-    async def stream_offline_mp4(request: Request, url: str, referer: str = ''):
+    async def stream_offline_mp4(request: Request, url: str, referer: str = '', expected_duration: float | None = None):
         """Remux/cache HLS, DASH _mux_audio, or progressive streams to MP4 with full HTTP Range support."""
         from ..core.network_profiles import split_mux_audio_url
 
@@ -1234,6 +1824,7 @@ def timeline_video_router(saver):
                 audio_url,
                 referer,
                 headers_fn=getattr(saver, 'headers_fn', None),
+                expected_duration=expected_duration,
             )
             st = final_path.stat()
             total_size = st.st_size

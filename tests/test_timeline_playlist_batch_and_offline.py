@@ -170,3 +170,102 @@ def test_resolve_offline_direct_mp4_and_hls(monkeypatch: pytest.MonkeyPatch):
     tpl = asyncio.run(tpl_saver.resolve_offline(tpl_item))
     assert tpl["is_hls"] is True
     assert "/api/profile-hub/timeline/offline-mp4?" in tpl["proxy_url"]
+
+
+def test_resolve_offline_volatile_cdn_skips_fast_path_and_remuxes_hls(monkeypatch: pytest.MonkeyPatch):
+    """Regression: volatile/signed CDN .mp4 URLs must NOT hit the fast path and must re-resolve to offline-mp4."""
+    from src.server.timeline_video_save import _VOLATILE_CDN_HOSTS, _is_volatile_cdn_url
+
+    fake_safety = _FakeSafety()
+    monkeypatch.setattr(
+        "src.server.timeline_video_save.get_content_safety_service",
+        lambda: fake_safety,
+    )
+
+    service = MagicMock()
+    resolve_calls: list[str] = []
+
+    async def _fake_resolve(_vid, page):
+        resolve_calls.append(page)
+        return {
+            "stream_url": "https://cdn.example.com/hls/master.m3u8",
+            "duration_seconds": 600,
+        }
+
+    saver = TimelineVideoSaver(
+        service,
+        sanitize_folder=lambda s: s,
+        folder_db=Path(":memory:"),
+        resolve=_fake_resolve,
+    )
+
+    volatile_host_url = "https://" + "pix-fl." + _VOLATILE_CDN_HOSTS[1] + "/videos/original_72798275.mp4"
+    assert _is_volatile_cdn_url(volatile_host_url) is True
+    assert _is_volatile_cdn_url("https://cdn.example.com/media/video.mp4") is False
+
+    volatile_host_item = TimelineVideoInput(
+        video_id="volatile-host-1",
+        video_url="https://example.com/watch/123",
+        profile_url="https://example.com/u/alice",
+        profile_name="Alice",
+        title="Volatile CDN Host MP4",
+        stream_url=volatile_host_url,
+    )
+    res = asyncio.run(saver.resolve_offline(volatile_host_item))
+    assert len(resolve_calls) == 1
+    assert res["is_hls"] is True
+    assert res["mime_type"] == "video/mp4"
+    assert "/api/profile-hub/timeline/offline-mp4?" in res["proxy_url"]
+
+    # Signed token URL (hdnea= / e=&h=) on a generic CDN must also skip the fast path
+    signed_item = TimelineVideoInput(
+        video_id="signed-1",
+        video_url="https://example.com/watch/123",
+        profile_url="https://example.com/u/alice",
+        profile_name="Alice",
+        title="Signed MP4",
+        stream_url="https://cdn.example.com/media/video.mp4" + "?hdnea=st=100~exp=200~hmac=abc",
+    )
+    res_signed = asyncio.run(saver.resolve_offline(signed_item))
+    assert len(resolve_calls) == 2
+    assert res_signed["is_hls"] is True
+    assert "/api/profile-hub/timeline/offline-mp4?" in res_signed["proxy_url"]
+
+    eh_item = TimelineVideoInput(
+        video_id="eh-1",
+        video_url="https://example.com/watch/123",
+        profile_url="https://example.com/u/alice",
+        profile_name="Alice",
+        title="Signed E+H MP4",
+        stream_url="https://cdn.example.com/media/video.mp4" + "?e=1798244644&h=deadbeef",
+    )
+    res_eh = asyncio.run(saver.resolve_offline(eh_item))
+    assert len(resolve_calls) == 3
+    assert res_eh["is_hls"] is True
+    assert "/api/profile-hub/timeline/offline-mp4?" in res_eh["proxy_url"]
+
+    # False-positive guards & path-token / proxy-unwrap guards (Backend Auditor checks)
+    assert _is_volatile_cdn_url("https://cdn.example.com/media/video.mp4" + "?rehash=0") is False
+    assert _is_volatile_cdn_url("https://cdn.example.com/media/video.mp4" + "?regex_exp=1&export=true") is False
+    assert _is_volatile_cdn_url("https://cdn.example.com/media/video.mp4" + "?next_token=page1") is False
+    assert _is_volatile_cdn_url("https://cdn.example.com/media/video.mp4" + "?e=5&h=720") is False
+    assert _is_volatile_cdn_url("https://cdn.example.com/" + "e=1798244644/video.mp4") is True
+    assert _is_volatile_cdn_url("/api/profile-hub/timeline/offline-mp4?url=" + volatile_host_url) is True
+
+    # Regression: expired placeholder video (/na.mp4, e.g. Eporner) must NEVER hit fast path
+    from src.server.timeline_video_save import _is_placeholder_video_url
+    na_url = "https://cdn.example.com/media/" + "na.mp4"
+    assert _is_placeholder_video_url(na_url) is True
+    assert _is_placeholder_video_url("https://cdn.example.com/media/video.mp4") is False
+    na_item = TimelineVideoInput(
+        video_id="na-1",
+        video_url="https://example.com/watch/123",
+        profile_url="https://example.com/u/alice",
+        profile_name="Alice",
+        title="Expired Placeholder Video",
+        stream_url=na_url,
+    )
+    res_na = asyncio.run(saver.resolve_offline(na_item))
+    assert len(resolve_calls) == 4
+    assert res_na["is_hls"] is True
+    assert "/api/profile-hub/timeline/offline-mp4?" in res_na["proxy_url"]

@@ -23,6 +23,7 @@ SPA React 18 / TypeScript 5.6 / Vite 6 / Tailwind CSS v3.4 (`frontend-mobile-pre
 - **Não** usar utilitários ausentes do Tailwind v3.4 (`w-13`, `h-13`, `xs:`, `/12`).
 - **Não** ler `useContentSafetyStore.enabled` cru dentro do Music Hub (use `selectIsMusicLockedBySafeMode`).
 - **Não** alterar sem consentimento escrito: `frontend-mobile-preview/src/components/views/ShortsView.tsx`, `frontend-mobile-preview/src/components/common/VideoPlayerModal.tsx`, `frontend-mobile-preview/src/components/profile-hub/timeline/SourceComments.tsx`.
+- **Não** duplicar lógica de download offline, detecção de HLS/CDN volátil, fallback HTTP `470`/expiração ou formatação de erro fora de `frontend-mobile-preview/src/services/videoOfflineDb.ts`, nem mutar `video.streamUrl` in-place (ver `INV-019` em `docs/architecture/INVARIANTS_AND_ADRS.md`).
 
 ## Blast Radius (Quem Depende)
 - Todas as 23 views em `frontend-mobile-preview/src/App.tsx`, além da rota `#/overlay-notifications` (`OverlayNotificationsShell.tsx`).

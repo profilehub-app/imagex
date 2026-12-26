@@ -1561,6 +1561,15 @@
       "discovered_at": "2026-12-25"
     },
     {
+      "path": "scripts/test_video_offline_hls_fallback_unit.cjs",
+      "runner": "node_script",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 120,
+      "reason": "Deterministic offline video HLS/volatile-CDN fallback and error precision suite (INV-019)",
+      "discovered_at": "2026-12-25"
+    },
+    {
       "path": "scripts/test_music_offline_replace_unit.cjs",
       "runner": "node_test",
       "tier": "gate_fast",

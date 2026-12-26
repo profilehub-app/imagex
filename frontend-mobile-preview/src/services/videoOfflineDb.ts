@@ -382,6 +382,7 @@ interface VideoSaveTask {
   mimeType: string;
   etag?: string | null;
   lastModified?: string | null;
+  effectiveStreamUrl?: string;
   lastPercent: number;
   onProgress?: (percent: number) => void;
   waiters: Array<{ resolve: () => void; reject: (err: unknown) => void }>;
@@ -940,6 +941,466 @@ export function cancelOfflineVideoSave(videoId: string): void {
   });
 }
 
+const HLS_OR_MUX_URL_MARKERS = [
+  '.m3u8',
+  'media=hls',
+  '/hls/',
+  '/hls_variant/',
+  '/hls_playlist/',
+  'format=hls',
+  '_tpl_.',
+  '/multi=',
+  '_mux_audio=',
+];
+
+const VOLATILE_CDN_HOSTS = [
+  'googlevideo.com',
+  'phncdn.com',
+  'xhcdn.com',
+  'xvideos-cdn.com',
+  'xnxx-cdn.com',
+  'eporner.com',
+  'spankbang.com',
+  'redgifs.com',
+  'twimg.com',
+  'v.redd.it',
+  'akamaized.net',
+  'cloudfront.net',
+  'fastly.net',
+  'cdn77.org',
+  'b-cdn.net',
+];
+
+const VOLATILE_QUERY_KEYS = new Set([
+  'expire',
+  'expires',
+  'exp',
+  'hdnea',
+  'hdnts',
+  'validto',
+  'validfrom',
+  'token',
+  'bcdn_token',
+  'sig',
+  'signature',
+  'x-amz-signature',
+  'x-amz-expires',
+  'x-goog-signature',
+  'x-goog-expires',
+  'policy',
+  'key-pair-id',
+  'hmac',
+  'hash',
+  'ttl',
+  'auth',
+  'st',
+  'se',
+]);
+
+const VOLATILE_PATH_TOKEN_RE = /\/(?:e|exp|expires|validto|validfrom|bcdn_token|hdnea|hdnts)=[^/]+/i;
+const UNIX_EPOCH_RE = /^\d{9,11}$/;
+
+export function unwrapProxyVideoStreamUrl(rawUrl: string): {
+  url: string;
+  referer: string;
+  wasProxied: boolean;
+  wasOfflineMp4: boolean;
+} {
+  let current = (rawUrl || '').trim();
+  let referer = '';
+  let wasProxied = false;
+  let wasOfflineMp4 = false;
+  for (let i = 0; i < 4; i += 1) {
+    const isProxy = current.includes('/api/proxy-video-stream');
+    const isOfflineMp4 = current.includes('/api/profile-hub/timeline/offline-mp4');
+    if ((!isProxy && !isOfflineMp4) || !current.includes('url=')) break;
+    try {
+      const parsed = new URL(current, 'http://localhost');
+      const inner = parsed.searchParams.get('url');
+      const ref = parsed.searchParams.get('referer');
+      if (ref && !referer) referer = ref;
+      if (!inner || inner === current) break;
+      current = inner;
+      wasProxied = true;
+      if (isOfflineMp4) wasOfflineMp4 = true;
+    } catch {
+      break;
+    }
+  }
+  return { url: current, referer, wasProxied, wasOfflineMp4 };
+}
+
+export function isHlsOrMuxedStreamUrl(url: string): boolean {
+  const low = (url || '').toLowerCase();
+  return HLS_OR_MUX_URL_MARKERS.some((marker) => low.includes(marker));
+}
+
+export function isVolatileCdnStreamUrl(url: string): boolean {
+  const unwrapped = unwrapProxyVideoStreamUrl(url).url;
+  const clean = (unwrapped || '').trim();
+  if (!clean.startsWith('http://') && !clean.startsWith('https://')) return false;
+  try {
+    const parsed = new URL(clean);
+    const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
+    if (VOLATILE_CDN_HOSTS.some((dom) => host === dom || host.endsWith(`.${dom}`))) {
+      return true;
+    }
+    if (VOLATILE_PATH_TOKEN_RE.test(parsed.pathname || '')) {
+      return true;
+    }
+    const keys = new Set<string>();
+    for (const [k] of parsed.searchParams.entries()) {
+      const kl = k.toLowerCase();
+      keys.add(kl);
+      if (VOLATILE_QUERY_KEYS.has(kl)) return true;
+    }
+    const eVal = parsed.searchParams.get('e') || parsed.searchParams.get('E') || '';
+    if (UNIX_EPOCH_RE.test(eVal.trim()) && (keys.has('h') || keys.has('s') || keys.has('st') || keys.has('f'))) {
+      return true;
+    }
+    const tVal = parsed.searchParams.get('t') || parsed.searchParams.get('T') || '';
+    if (keys.has('md5') && UNIX_EPOCH_RE.test(tVal.trim())) {
+      return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+export function isInvalidOfflineMediaContentType(contentType: string): boolean {
+  const rawCt = (contentType || '').toLowerCase();
+  return (
+    rawCt.includes('mpegurl') ||
+    rawCt.includes('text/html') ||
+    rawCt.includes('application/json') ||
+    rawCt.includes('text/plain')
+  );
+}
+
+export async function readResponseErrorDetail(response: Response): Promise<string> {
+  const ct = (response.headers.get('Content-Type') || '').toLowerCase();
+  if (!ct.includes('application/json') && !ct.includes('text/plain')) {
+    await response.body?.cancel?.().catch(() => undefined);
+    return '';
+  }
+  try {
+    const raw = (await response.text()).slice(0, 512).trim();
+    if (!raw) return '';
+    if (ct.includes('application/json')) {
+      const parsed = JSON.parse(raw) as { detail?: unknown; error?: unknown; message?: unknown };
+      const candidate = parsed?.detail ?? parsed?.error ?? parsed?.message;
+      if (typeof candidate === 'string') return candidate.trim().slice(0, 200);
+    }
+    return raw.slice(0, 200);
+  } catch {
+    return '';
+  }
+}
+
+export function formatOfflineVideoError(err: unknown, isEn: boolean): string {
+  if (err instanceof DOMException && err.name === 'QuotaExceededError') {
+    return isEn ? 'Storage is full on this device.' : 'Espaço insuficiente neste aparelho.';
+  }
+  if ((err as { opfsWorkerFailed?: boolean })?.opfsWorkerFailed) {
+    return isEn
+      ? 'Failed to write video to browser offline storage.'
+      : 'Falha ao gravar o vídeo no armazenamento offline do navegador.';
+  }
+  const rawMsg = err instanceof Error ? err.message : String(err || '');
+  const msg = rawMsg.trim();
+  const low = msg.toLowerCase();
+  if (low.includes('safe_mode') || low.includes('safe mode') || low.includes('modo seguro')) {
+    return isEn
+      ? 'Blocked by Safe Mode. Unlock Safe Mode to save this video offline.'
+      : 'Bloqueado pelo Modo Seguro. Desbloqueie o Modo Seguro para salvar este vídeo offline.';
+  }
+  if (low.includes('offline_volatile_url_expired')) {
+    return isEn
+      ? 'Temporary link expired and no original page URL is available to renew it.'
+      : 'Link temporário expirado e sem URL da página original para renová-lo.';
+  }
+  if (low.includes('ffmpeg_truncated_output')) {
+    const durMatch = msg.match(/got\s+([0-9.]+)s\s+of\s+expected\s+([0-9.]+)s/i);
+    if (durMatch) {
+      const fmt = (secStr: string) => {
+        const s = Math.max(0, Math.round(Number(secStr) || 0));
+        const m = Math.floor(s / 60);
+        const r = s % 60;
+        return `${m}:${String(r).padStart(2, '0')}`;
+      };
+      const gotFmt = fmt(durMatch[1]);
+      const expFmt = fmt(durMatch[2]);
+      return isEn
+        ? `The downloaded video was incomplete (${gotFmt} of ${expFmt}). Please try saving offline again.`
+        : `O vídeo baixado ficou incompleto (${gotFmt} de ${expFmt}). Tente salvar offline novamente.`;
+    }
+    return isEn
+      ? 'The downloaded video was incomplete. Please try saving offline again.'
+      : 'O vídeo baixado ficou incompleto. Tente salvar offline novamente.';
+  }
+  if (low.includes('ffmpeg')) {
+    return isEn
+      ? 'Server failed to convert the video to MP4 (FFmpeg unavailable or error).'
+      : 'O servidor falhou ao converter o vídeo para MP4 (FFmpeg indisponível ou erro).';
+  }
+  if (/video_download_http_410/.test(msg)) {
+    return isEn
+      ? 'This video is no longer available on the original source.'
+      : 'Este vídeo não está mais disponível na fonte original.';
+  }
+  if (/video_download_http_(401|403|470)/.test(msg)) {
+    return isEn
+      ? 'Temporary video link expired or blocked by source. Open online and try again.'
+      : 'Link temporário expirado ou bloqueado pela fonte. Abra online e tente novamente.';
+  }
+  if (/video_download_http_404/.test(msg)) {
+    return isEn
+      ? 'Video file not found on the server or source.'
+      : 'Arquivo de vídeo não encontrado no servidor ou na fonte.';
+  }
+  if (/video_download_http_429/.test(msg)) {
+    return isEn
+      ? 'Source temporarily rate-limited downloads. Try again in a few minutes.'
+      : 'A fonte limitou temporariamente os downloads. Tente novamente em alguns minutos.';
+  }
+  if (/video_download_http_(408|504)/.test(msg) || low.includes('timeout')) {
+    return isEn
+      ? 'Timed out while downloading the video from the source. Try again.'
+      : 'Tempo esgotado ao baixar o vídeo da fonte original. Tente novamente.';
+  }
+  if (/video_download_http_(500|502|503)/.test(msg)) {
+    const code = msg.match(/video_download_http_(\d{3})/)?.[1] || '502';
+    return isEn
+      ? `Server could not fetch or convert the video from the source (HTTP ${code}).`
+      : `O servidor não conseguiu baixar ou converter o vídeo da fonte (HTTP ${code}).`;
+  }
+  if (/video_download_invalid_content_type:.*mpegurl/i.test(msg)) {
+    return isEn
+      ? 'This HLS stream could not be converted to an offline MP4.'
+      : 'Este stream HLS não pôde ser convertido para MP4 offline.';
+  }
+  if (/video_download_invalid_content_type:|video_download_not_media_payload/i.test(msg)) {
+    return isEn
+      ? 'Source returned a webpage instead of video (expired or protected link).'
+      : 'A fonte retornou uma página em vez do vídeo (link expirado ou protegido).';
+  }
+  if (/video_stream_unresolved|resolve_offline_http_/i.test(msg)) {
+    return isEn
+      ? 'Could not resolve a valid video stream from the source.'
+      : 'Não foi possível obter um link de vídeo válido na fonte.';
+  }
+  if (/video_download_too_small_|video_empty_response/i.test(msg)) {
+    return isEn
+      ? 'Server returned an empty or incomplete video file.'
+      : 'O servidor retornou um arquivo de vídeo vazio ou incompleto.';
+  }
+  if (/opfs_unavailable/i.test(msg)) {
+    return isEn
+      ? 'Offline storage became unavailable while resuming.'
+      : 'O armazenamento offline ficou indisponível ao retomar o download.';
+  }
+  if (
+    (err instanceof TypeError && /fetch|network|load failed/i.test(msg)) ||
+    /failed to fetch|load failed|networkerror/i.test(msg)
+  ) {
+    return isEn
+      ? 'Connection to the ImageX server failed during download.'
+      : 'Falha de conexão com o servidor ImageX durante o download.';
+  }
+  const httpMatch = msg.match(/video_download_http_(\d{3})/);
+  if (httpMatch) {
+    return isEn
+      ? `Could not save video offline (HTTP ${httpMatch[1]}).`
+      : `Não foi possível salvar o vídeo offline (HTTP ${httpMatch[1]}).`;
+  }
+  return isEn ? 'Could not save video offline.' : 'Não foi possível salvar o vídeo offline.';
+}
+
+export async function resolveOfflineFallbackSource(
+  video: VideoItem,
+  rawSource: string,
+  signal: AbortSignal,
+  alreadyTriedResolvedUrl?: string,
+): Promise<string | null> {
+  const unwrapped = unwrapProxyVideoStreamUrl(rawSource);
+  const candidateStream =
+    unwrapped.url.startsWith('http://') || unwrapped.url.startsWith('https://')
+      ? unwrapped.url
+      : '';
+  const pageUrl = (video.sourceUrl || video.url || unwrapped.referer || '').trim();
+  const referer = pageUrl || candidateStream;
+  const hasHttpPage = pageUrl.startsWith('http://') || pageUrl.startsWith('https://');
+
+  // 1) Prefer backend /resolve-offline-video so expired/volatile links (including an expired
+  //    inner HLS token inside an earlier /offline-mp4 URL) are freshly re-resolved from pageUrl.
+  if (hasHttpPage || (!unwrapped.wasOfflineMp4 && candidateStream)) {
+    try {
+      const res = await fetch(resolveApiUrl('/api/profile-hub/timeline/resolve-offline-video'), {
+        method: 'POST',
+        credentials: videoRequestCredentials(),
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          video_id: video.id,
+          video_url: hasHttpPage ? pageUrl : candidateStream,
+          profile_url: hasHttpPage ? pageUrl : candidateStream,
+          profile_name: video.uploader || video.performer || video.folder || 'Videos',
+          title: video.title || video.filename || 'Video',
+          thumbnail_url:
+            video.thumbnailUrl && video.thumbnailUrl.startsWith('http') ? video.thumbnailUrl : null,
+          stream_url: unwrapped.wasOfflineMp4 ? null : (candidateStream || null),
+        }),
+        signal,
+      });
+      if (res.ok) {
+        const data = await res.json().catch(() => null);
+        if (data && typeof data.proxy_url === 'string' && data.proxy_url.trim()) {
+          let rawProxy = data.proxy_url.trim();
+          if (
+            rawProxy.includes('/api/profile-hub/timeline/offline-mp4') &&
+            !rawProxy.includes('expected_duration=') &&
+            typeof video.durationSeconds === 'number' &&
+            Number.isFinite(video.durationSeconds) &&
+            video.durationSeconds > 0
+          ) {
+            const sep = rawProxy.includes('?') ? '&' : '?';
+            rawProxy = `${rawProxy}${sep}expected_duration=${Math.round(video.durationSeconds)}`;
+          }
+          const nextUrl = resolveApiUrl(rawProxy);
+          if (!alreadyTriedResolvedUrl || nextUrl !== alreadyTriedResolvedUrl) {
+            return nextUrl;
+          }
+        }
+      }
+    } catch (resolveErr) {
+      if (signal.aborted || (resolveErr as { name?: string })?.name === 'AbortError') {
+        throw resolveErr;
+      }
+      // Fall through to direct offline-mp4 remux fallback if we have an HLS/DASH URL.
+    }
+  }
+
+  // 2) Direct remux fallback when we already have an http(s) HLS or DASH _mux_audio URL
+  //    (only if it wasn't already the exact failing /offline-mp4 URL).
+  if (!unwrapped.wasOfflineMp4 && candidateStream && isHlsOrMuxedStreamUrl(candidateStream)) {
+    const params = new URLSearchParams({ url: candidateStream });
+    if (referer) params.set('referer', referer);
+    if (typeof video.durationSeconds === 'number' && Number.isFinite(video.durationSeconds) && video.durationSeconds > 0) {
+      params.set('expected_duration', String(Math.round(video.durationSeconds)));
+    }
+    const directRemux = resolveApiUrl(`/api/profile-hub/timeline/offline-mp4?${params.toString()}`);
+    if (!alreadyTriedResolvedUrl || directRemux !== alreadyTriedResolvedUrl) {
+      return directRemux;
+    }
+  }
+
+  return null;
+}
+
+export function mapOfflineRemuxProgress(
+  serverPct: number,
+  transferPct: number,
+  sawServerRemux: boolean,
+): number {
+  const clamp = (v: number) => Math.max(0, Math.min(100, Number.isFinite(v) ? v : 0));
+  if (!sawServerRemux) {
+    return Math.round(clamp(transferPct));
+  }
+  if (transferPct > 0) {
+    return Math.round(80 + clamp(transferPct) * 0.2);
+  }
+  return Math.round(clamp(serverPct) * 0.8);
+}
+
+async function fetchWithOfflineRemuxProgress(
+  url: string,
+  init: RequestInit,
+  task: VideoSaveTask,
+  isEn: boolean,
+): Promise<{ response: Response; sawServerRemux: boolean }> {
+  if (!url.includes('/api/profile-hub/timeline/offline-mp4')) {
+    const response = await fetch(url, init);
+    return { response, sawServerRemux: false };
+  }
+  let progressUrl = '';
+  try {
+    const parsed = new URL(url, typeof window !== 'undefined' ? window.location.origin : 'http://localhost');
+    const target = parsed.searchParams.get('url') || '';
+    const ref = parsed.searchParams.get('referer') || '';
+    if (target) {
+      const p = new URLSearchParams({ url: target });
+      if (ref) p.set('referer', ref);
+      progressUrl = resolveApiUrl(`/api/profile-hub/timeline/offline-mp4/progress?${p.toString()}`);
+    }
+  } catch {
+    progressUrl = '';
+  }
+  if (!progressUrl) {
+    const response = await fetch(url, init);
+    return { response, sawServerRemux: false };
+  }
+
+  const pollAbort = new AbortController();
+  let stopped = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let sawServerRemux = false;
+  const stopPolling = () => {
+    if (stopped) return;
+    stopped = true;
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    pollAbort.abort();
+  };
+  const scheduleNext = () => {
+    if (stopped || init.signal?.aborted) return;
+    timer = setTimeout(pollOnce, 700);
+  };
+  const pollOnce = async () => {
+    if (stopped || init.signal?.aborted) return;
+    try {
+      const res = await fetch(progressUrl, {
+        cache: 'no-store',
+        credentials: videoRequestCredentials(),
+        signal: pollAbort.signal,
+      });
+      if (res.ok && !stopped) {
+        const data = (await res.json().catch(() => null)) as {
+          status?: string;
+          percent?: number;
+          stage?: string;
+          current_seconds?: number;
+          elapsed_seconds?: number;
+          expected_duration?: number | null;
+        } | null;
+        if (data && (data.status === 'running' || (data.percent ?? 0) > 0)) {
+          sawServerRemux = true;
+          const srvPct = Math.max(0, Math.min(100, Number(data.percent) || 0));
+          const uiPct = Math.max(task.lastPercent, mapOfflineRemuxProgress(srvPct, 0, true));
+          task.lastPercent = uiPct;
+          const label = isEn
+            ? `Preparing offline MP4 (${Math.round(srvPct)}%)...`
+            : `Preparando MP4 offline (${Math.round(srvPct)}%)...`;
+          pushVideoTaskActivity(task, label);
+          task.onProgress?.(uiPct);
+        }
+      }
+    } catch {
+      // Never fail the main download because a progress poll errored.
+    } finally {
+      scheduleNext();
+    }
+  };
+  void pollOnce();
+  try {
+    const response = await fetch(url, init);
+    return { response, sawServerRemux };
+  } finally {
+    stopPolling();
+  }
+}
+
 async function runVideoTaskLoop(task: VideoSaveTask): Promise<void> {
   if (task.running) return;
   const video = task.video;
@@ -960,10 +1421,14 @@ async function runVideoTaskLoop(task: VideoSaveTask): Promise<void> {
       throw new DOMException('Save cancelled', 'AbortError');
     }
   };
+  let sawServerRemux = false;
   const updateProgress = (pct: number) => {
-    task.lastPercent = pct;
+    const mapped = sawServerRemux
+      ? Math.max(task.lastPercent, mapOfflineRemuxProgress(100, pct, true))
+      : pct;
+    task.lastPercent = mapped;
     pushVideoTaskActivity(task, isEn ? 'Saving video offline' : 'Salvando vídeo offline');
-    task.onProgress?.(pct);
+    task.onProgress?.(mapped);
   };
 
   pushVideoTaskActivity(
@@ -987,13 +1452,51 @@ async function runVideoTaskLoop(task: VideoSaveTask): Promise<void> {
     }
 
     // Prefer Range-capable /stream over /download (which historically dropped Range/MIME).
+    // NEVER mutate video.streamUrl in-place — keep per-task resolved URL in task.effectiveStreamUrl.
     const rawSource =
+      task.effectiveStreamUrl ||
       video.streamUrl ||
       `/api/videos/${encodeURIComponent(video.id)}/stream`;
-    const resolvedSource = resolveApiUrl(rawSource);
+    let resolvedSource = resolveApiUrl(rawSource);
+    let fallbackAttemptedThisRun = false;
 
     let resumeAt = task.receivedBytes > 0 ? task.receivedBytes : 0;
     let skipDownload = false;
+
+    // Proactively route HLS/DASH streams and volatile remote CDNs through /resolve-offline-video
+    // or /offline-mp4 so BOTH Video Gallery and Timeline Playlists work uniformly.
+    const unwrappedInitial = unwrapProxyVideoStreamUrl(rawSource);
+    if (!unwrappedInitial.wasOfflineMp4 && resumeAt === 0) {
+      const isRemoteStream =
+        video.storageLocation !== 'local' && /^https?:\/\//i.test(unwrappedInitial.url);
+      // ANY stream_url video with a source page URL (including opaque /api/videos/{id}/stream
+      // entries from Eporner, Pornhub, xHamster, etc.) proactively renews a fresh link BEFORE
+      // downloading so expired/placeholder links (e.g. Eporner /na.mp4) are replaced automatically.
+      const isRemoteGalleryStream =
+        video.storageLocation === 'stream_url' &&
+        /^https?:\/\//i.test((video.sourceUrl || video.url || '').trim());
+      const needsProactiveResolve =
+        isRemoteGalleryStream ||
+        isHlsOrMuxedStreamUrl(unwrappedInitial.url) ||
+        (isRemoteStream && isVolatileCdnStreamUrl(unwrappedInitial.url));
+      if (needsProactiveResolve) {
+        pushVideoTaskActivity(
+          task,
+          isEn ? 'Preparing offline MP4...' : 'Preparando MP4 offline...',
+        );
+        const remuxUrl = await resolveOfflineFallbackSource(
+          video,
+          rawSource,
+          abortController.signal,
+          resolvedSource,
+        );
+        if (remuxUrl) {
+          resolvedSource = remuxUrl;
+          task.effectiveStreamUrl = remuxUrl;
+          fallbackAttemptedThisRun = true;
+        }
+      }
+    }
 
     const requestHeaders: Record<string, string> = {};
     if (resumeAt > 0) {
@@ -1005,12 +1508,19 @@ async function runVideoTaskLoop(task: VideoSaveTask): Promise<void> {
       }
     }
 
-    let response = await fetch(resolvedSource, {
-      cache: 'no-store',
-      credentials: videoRequestCredentials(),
-      headers: Object.keys(requestHeaders).length > 0 ? requestHeaders : undefined,
-      signal: abortController.signal,
-    });
+    const initialFetch = await fetchWithOfflineRemuxProgress(
+      resolvedSource,
+      {
+        cache: 'no-store',
+        credentials: videoRequestCredentials(),
+        headers: Object.keys(requestHeaders).length > 0 ? requestHeaders : undefined,
+        signal: abortController.signal,
+      },
+      task,
+      isEn,
+    );
+    let response = initialFetch.response;
+    sawServerRemux = initialFetch.sawServerRemux;
 
     if (resumeAt > 0 && response.status === 416) {
       const starTotal = parseContentRangeTotalStar(response.headers.get('Content-Range'));
@@ -1020,28 +1530,77 @@ async function runVideoTaskLoop(task: VideoSaveTask): Promise<void> {
       } else {
         await resetPartialVideoState(task);
         resumeAt = 0;
-        response = await fetch(resolvedSource, {
-          cache: 'no-store',
-          credentials: videoRequestCredentials(),
-          signal: abortController.signal,
-        });
+        const retry416 = await fetchWithOfflineRemuxProgress(
+          resolvedSource,
+          {
+            cache: 'no-store',
+            credentials: videoRequestCredentials(),
+            signal: abortController.signal,
+          },
+          task,
+          isEn,
+        );
+        response = retry416.response;
+        sawServerRemux = sawServerRemux || retry416.sawServerRemux;
+      }
+    }
+
+    // Reactive fallback (1 budget per run, including on Retry/Resume when an earlier token expired):
+    // if the server returned an HLS playlist (.m3u8), HTML page, or expired/upstream error,
+    // re-resolve from sourceUrl and remux through /api/profile-hub/timeline/offline-mp4 once.
+    if (!skipDownload && !fallbackAttemptedThisRun) {
+      const initialCt = response.headers.get('Content-Type') || '';
+      const isExpiredOrUpstreamErr =
+        !response.ok &&
+        ([401, 403, 404, 408, 410, 470, 502, 503, 504].includes(response.status) ||
+          (response.status === 400 && resumeAt === 0 && isVolatileCdnStreamUrl(unwrappedInitial.url)));
+      const isNonMediaCt = response.ok && isInvalidOfflineMediaContentType(initialCt);
+      if (isExpiredOrUpstreamErr || isNonMediaCt) {
+        const fallbackUrl = await resolveOfflineFallbackSource(
+          video,
+          rawSource,
+          abortController.signal,
+          resolvedSource,
+        );
+        if (fallbackUrl && fallbackUrl !== resolvedSource) {
+          await response.body?.cancel?.().catch(() => undefined);
+          if (resumeAt > 0) {
+            await resetPartialVideoState(task);
+            resumeAt = 0;
+          }
+          resolvedSource = fallbackUrl;
+          task.effectiveStreamUrl = fallbackUrl;
+          fallbackAttemptedThisRun = true;
+          pushVideoTaskActivity(
+            task,
+            isEn ? 'Converting stream to offline MP4...' : 'Convertendo vídeo para MP4 offline...',
+          );
+          const fbFetch = await fetchWithOfflineRemuxProgress(
+            resolvedSource,
+            {
+              cache: 'no-store',
+              credentials: videoRequestCredentials(),
+              signal: abortController.signal,
+            },
+            task,
+            isEn,
+          );
+          response = fbFetch.response;
+          sawServerRemux = fbFetch.sawServerRemux;
+        }
       }
     }
 
     if (!skipDownload && !response.ok) {
-      await response.body?.cancel?.().catch(() => undefined);
-      throw new Error(`video_download_http_${response.status}`);
+      const detail = await readResponseErrorDetail(response);
+      task.effectiveStreamUrl = undefined;
+      throw new Error(detail ? `video_download_http_${response.status}:${detail}` : `video_download_http_${response.status}`);
     }
 
     if (!skipDownload) {
       const rawCt = (response.headers.get('Content-Type') || '').toLowerCase();
       // Never save an HLS text playlist (.m3u8), HTML error page, or JSON response as an offline video!
-      if (
-        rawCt.includes('mpegurl') ||
-        rawCt.includes('text/html') ||
-        rawCt.includes('application/json') ||
-        rawCt.includes('text/plain')
-      ) {
+      if (isInvalidOfflineMediaContentType(rawCt)) {
         await response.body?.cancel?.().catch(() => undefined);
         throw new Error(`video_download_invalid_content_type:${rawCt.split(';')[0] || 'unknown'}`);
       }
@@ -1491,7 +2050,7 @@ async function runVideoTaskLoop(task: VideoSaveTask): Promise<void> {
       abortController.signal.aborted;
     const isQuota = err instanceof DOMException && err.name === 'QuotaExceededError';
     const errMsg = err instanceof Error ? err.message : String(err || '');
-    const isFatalHttp = /video_download_http_(401|403|404|410)/.test(errMsg);
+    const isFatalHttp = /video_download_http_(401|403|404|410|470)|video_download_invalid_content_type|video_download_not_media_payload/.test(errMsg);
     const isWorkerCrash = Boolean((err as { opfsWorkerFailed?: boolean })?.opfsWorkerFailed);
     const shouldPreservePartial = !aborted && !isQuota && !isFatalHttp && !isWorkerCrash && task.receivedBytes > 0;
     if (!shouldPreservePartial) {
@@ -1525,9 +2084,7 @@ async function runVideoTaskLoop(task: VideoSaveTask): Promise<void> {
         category: 'local',
       });
     } else {
-      const msg = isQuota
-        ? (isEn ? 'Storage is full on this device.' : 'Espaço insuficiente neste aparelho.')
-        : (isEn ? 'Could not save video offline.' : 'Não foi possível salvar o vídeo offline.');
+      const msg = formatOfflineVideoError(err, isEn);
       task.status = 'failed';
       pushVideoTaskActivity(task, msg, msg);
       emitBackgroundNotification({

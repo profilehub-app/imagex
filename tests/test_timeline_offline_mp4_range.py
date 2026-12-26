@@ -536,3 +536,109 @@ def test_safety_block_enforced_even_when_cached(isolated_cache: Path, monkeypatc
         params={"url": "https://cdn.example.com/ok/v.mp4", "referer": "https://example.com/blocked/page"},
     )
     assert r_ref.status_code == 403
+
+
+def test_truncated_ffmpeg_output_rejected_not_cached_and_returns_502(
+    isolated_cache: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Regression (INV-019): 32s truncated output of a 600s video MUST NOT be cached and MUST return 502."""
+    payload = _make_payload(256)
+    monkeypatch.setattr(
+        tvs.shutil,
+        "which",
+        lambda name: f"/usr/bin/{name}" if name in ("ffmpeg", "ffprobe") else None,
+    )
+    monkeypatch.setattr(tvs, "parse_hls_expected_duration", lambda *a, **kw: 600.0)
+    monkeypatch.setattr(tvs, "probe_media_duration", lambda *a, **kw: 32.032)
+
+    async def fake_exec(*cmd, **kwargs):
+        out_path = Path(cmd[-1])
+        return _FakeProc(0, write_fn=lambda: out_path.write_bytes(payload))
+
+    monkeypatch.setattr(tvs.asyncio, "create_subprocess_exec", fake_exec)
+    app, _saver, safety = _make_app()
+    monkeypatch.setattr(tvs, "get_content_safety_service", lambda: safety)
+    client = TestClient(app)
+
+    src = "https://cdn.example.com/hls/master.m3u8"
+    ref = "https://example.com/watch/1"
+    r = client.get("/api/profile-hub/timeline/offline-mp4", params={"url": src, "referer": ref, "expected_duration": 600})
+    assert r.status_code == 502
+    assert "ffmpeg_truncated_output" in r.text
+    assert "32.0s" in r.text and "600.0s" in r.text
+    # Must NEVER poison the cache
+    key = tvs.offline_mp4_cache_key(src, ref)
+    assert not (isolated_cache / f"{key}.mp4").exists()
+
+
+def test_stale_truncated_cache_evicted_and_reremuxed(
+    isolated_cache: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Regression (INV-019): pre-existing 32s truncated cached MP4 MUST be evicted and re-remuxed."""
+    stale_payload = _make_payload(128)
+    fresh_payload = _make_payload(512)
+    src = "https://cdn.example.com/hls/master.m3u8"
+    ref = "https://example.com/watch/1"
+    key = tvs.offline_mp4_cache_key(src, ref)
+    isolated_cache.mkdir(parents=True, exist_ok=True)
+    (isolated_cache / f"{key}.mp4").write_bytes(stale_payload)
+
+    monkeypatch.setattr(
+        tvs.shutil,
+        "which",
+        lambda name: f"/usr/bin/{name}" if name in ("ffmpeg", "ffprobe") else None,
+    )
+    monkeypatch.setattr(tvs, "parse_hls_expected_duration", lambda *a, **kw: 600.0)
+    # First probe (stale cache file) -> 32.032s; second probe (new remuxed .part) -> 598.5s
+    probe_results = iter([32.032, 598.5])
+    monkeypatch.setattr(tvs, "probe_media_duration", lambda *a, **kw: next(probe_results, 598.5))
+
+    ffmpeg_calls = 0
+
+    async def fake_exec(*cmd, **kwargs):
+        nonlocal ffmpeg_calls
+        ffmpeg_calls += 1
+        out_path = Path(cmd[-1])
+        return _FakeProc(0, write_fn=lambda: out_path.write_bytes(fresh_payload))
+
+    monkeypatch.setattr(tvs.asyncio, "create_subprocess_exec", fake_exec)
+    app, _saver, safety = _make_app()
+    monkeypatch.setattr(tvs, "get_content_safety_service", lambda: safety)
+    client = TestClient(app)
+
+    r = client.get("/api/profile-hub/timeline/offline-mp4", params={"url": src, "referer": ref, "expected_duration": 600})
+    assert r.status_code == 200
+    assert ffmpeg_calls == 1
+    assert r.content == fresh_payload
+
+
+def test_offline_mp4_progress_endpoint_and_hls_duration_parser(monkeypatch: pytest.MonkeyPatch):
+    app, _saver, safety = _make_app()
+    monkeypatch.setattr(tvs, "get_content_safety_service", lambda: safety)
+    client = TestClient(app)
+
+    src = "https://cdn.example.com/hls/master.m3u8"
+    ref = "https://example.com/watch/1"
+    key = tvs.offline_mp4_cache_key(src, ref)
+    with tvs._OFFLINE_PROGRESS_LOCK:
+        tvs._OFFLINE_PROGRESS.pop(key, None)
+    # Unknown key returns idle (never 404)
+    r_idle = client.get("/api/profile-hub/timeline/offline-mp4/progress", params={"url": src, "referer": ref})
+    assert r_idle.status_code == 200
+    assert r_idle.json()["status"] == "idle"
+
+    tvs._set_offline_progress(key, status="running", stage="remuxing", percent=47, expected_duration=600.0, current_seconds=282.0, reset_clock=True)
+    r_run = client.get("/api/profile-hub/timeline/offline-mp4/progress", params={"url": src, "referer": ref})
+    assert r_run.status_code == 200
+    body = r_run.json()
+    assert body["status"] == "running"
+    assert body["percent"] == 47
+    assert body["stage"] == "remuxing"
+
+    # HLS VOD playlist parser sums #EXTINF only when #EXT-X-ENDLIST is present
+    vod_m3u8 = "#EXTM3U\n#EXTINF:4.004,\nseg1.m4s\n#EXTINF:4.004,\nseg2.m4s\n#EXT-X-ENDLIST\n"
+    assert tvs.parse_hls_playlist_duration_text(vod_m3u8) == pytest.approx(8.008, rel=1e-3)
+    live_m3u8 = "#EXTM3U\n#EXTINF:4.004,\nseg1.m4s\n"
+    assert tvs.parse_hls_playlist_duration_text(live_m3u8) is None
