@@ -1068,6 +1068,7 @@ interface OpfsWriterSession {
   suspend: () => Promise<number>;
   close: () => Promise<number>;
   abort: () => Promise<void>;
+  release: () => void;
 }
 
 async function openOpfsWorkerSession(
@@ -1140,6 +1141,10 @@ async function openOpfsWorkerSession(
         return committed;
       },
       async suspend(): Promise<number> {
+        if (!sharedOpfsWorker || sharedOpfsWorkerBroken) {
+          markReleased();
+          return session.committedBytes;
+        }
         try {
           const res = await sendToOpfsWorker(
             {
@@ -1176,6 +1181,10 @@ async function openOpfsWorkerSession(
         }
       },
       async abort(): Promise<void> {
+        if (!sharedOpfsWorker || sharedOpfsWorkerBroken) {
+          markReleased();
+          return;
+        }
         try {
           await sendToOpfsWorker(
             {
@@ -1190,6 +1199,9 @@ async function openOpfsWorkerSession(
         } finally {
           markReleased();
         }
+      },
+      release(): void {
+        markReleased();
       },
     };
     return session;
@@ -1324,12 +1336,19 @@ async function streamResponseToOpfsViaWorker(
       throw err;
     }
     if (session) {
-      if (isLocked && received > 0) {
+      if (isWorkerCrash) {
+        session.release();
+        session = null;
+        if (!shouldPause() && !shouldSuspend?.() && !isLocked) {
+          await deleteOpfsFileQuietly(fileName);
+        }
+      } else if (isLocked && received > 0) {
         await session.suspend().catch(() => undefined);
+        session = null;
       } else {
         await session.abort().catch(() => undefined);
+        session = null;
       }
-      session = null;
     } else if (openAttempted && !shouldPause() && !shouldSuspend?.() && !preservePartial && !isLocked) {
       await deleteOpfsFileQuietly(fileName);
     }
@@ -3030,17 +3049,27 @@ async function runVideoTaskLoop(task: VideoSaveTask): Promise<void> {
               clearPersistedPausedOpfsTask(video.id);
             } else {
               if (opfsSessionRef.current) {
+                const isCrash = Boolean((err as { opfsWorkerFailed?: boolean })?.opfsWorkerFailed);
                 const preserve =
                   !isStaleOrCancelled() &&
-                  !Boolean((err as { opfsWorkerFailed?: boolean })?.opfsWorkerFailed) &&
+                  !isCrash &&
                   task.committedBytes > 0;
-                if (preserve) {
+                if (isCrash) {
+                  opfsSessionRef.current.release();
+                  opfsSessionRef.current = null;
+                  if (!shouldPause() && !shouldSuspend() && !isOpfsLockError(err)) {
+                    await deleteOpfsFileQuietly(targetFileName);
+                    task.opfsFileName = undefined;
+                    task.storageBackend = null;
+                  }
+                } else if (preserve) {
                   const committed = await opfsSessionRef.current.suspend().catch(() => task.committedBytes);
                   recordCommittedBytes(committed);
+                  opfsSessionRef.current = null;
                 } else {
                   await opfsSessionRef.current.abort().catch(() => undefined);
+                  opfsSessionRef.current = null;
                 }
-                opfsSessionRef.current = null;
               }
               throw err;
             }
@@ -3074,6 +3103,11 @@ async function runVideoTaskLoop(task: VideoSaveTask): Promise<void> {
             } catch (err) {
               if (isQuotaExceededError(err) || isOpfsLockError(err)) {
                 // NEVER fall back to IDB on QuotaExceededError or OPFS_LOCKED!
+                throw err;
+              }
+              if (Boolean((err as { opfsWorkerFailed?: boolean })?.opfsWorkerFailed) && !shouldPause() && !shouldSuspend()) {
+                task.opfsFileName = undefined;
+                task.storageBackend = null;
                 throw err;
               }
               if (
@@ -3427,9 +3461,19 @@ async function runVideoTaskLoop(task: VideoSaveTask): Promise<void> {
     void sweepOrphanOpfsVideoFiles();
   } catch (err) {
     if (opfsSessionRef.current) {
-      if (shouldPause() || shouldSuspend()) {
+      const isCrash = Boolean((err as { opfsWorkerFailed?: boolean })?.opfsWorkerFailed);
+      if (isCrash) {
+        opfsSessionRef.current.release();
+        opfsSessionRef.current = null;
+        if (!shouldPause() && !shouldSuspend() && !isOpfsLockError(err) && task.opfsFileName) {
+          await deleteOpfsFileQuietly(task.opfsFileName);
+          task.opfsFileName = undefined;
+          task.storageBackend = null;
+        }
+      } else if (shouldPause() || shouldSuspend()) {
         const committed = await opfsSessionRef.current.suspend().catch(() => task.committedBytes);
         recordCommittedBytes(committed);
+        opfsSessionRef.current = null;
       } else {
         const preserve =
           !isQuotaExceededError(err) &&
@@ -3441,8 +3485,8 @@ async function runVideoTaskLoop(task: VideoSaveTask): Promise<void> {
         } else {
           await opfsSessionRef.current.abort().catch(() => undefined);
         }
+        opfsSessionRef.current = null;
       }
-      opfsSessionRef.current = null;
     }
 
     if (shouldPause()) {
