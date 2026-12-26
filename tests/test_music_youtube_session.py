@@ -126,19 +126,18 @@ def test_connect_202_async_and_409_conflict_and_cancel(tmp_path: Path):
         interactive_login=_slow_login,
     )
     app = _make_app(tmp_path)
-    client = TestClient(app, base_url=_LOOPBACK_BASE, client=("127.0.0.1", 51000))
+    with TestClient(app, base_url=_LOOPBACK_BASE, client=("127.0.0.1", 51000)) as client:
+        r1 = client.post("/api/music/youtube/session/connect")
+        assert r1.status_code == 202
+        assert r1.json()["state"] == "connecting"
 
-    r1 = client.post("/api/music/youtube/session/connect")
-    assert r1.status_code == 202
-    assert r1.json()["state"] == "connecting"
+        r2 = client.post("/api/music/youtube/session/connect")
+        assert r2.status_code == 409
+        assert r2.json()["detail"] == "connect_already_in_progress"
 
-    r2 = client.post("/api/music/youtube/session/connect")
-    assert r2.status_code == 409
-    assert r2.json()["detail"] == "connect_already_in_progress"
-
-    r_cancel = client.post("/api/music/youtube/session/cancel")
-    assert r_cancel.status_code == 200
-    assert r_cancel.json()["connecting"] is False
+        r_cancel = client.post("/api/music/youtube/session/cancel")
+        assert r_cancel.status_code == 200
+        assert r_cancel.json()["connecting"] is False
 
 
 def test_tb1_tb2_stale_session_after_two_distinct_videos_and_anon_fallback(tmp_path: Path):

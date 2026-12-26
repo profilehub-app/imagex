@@ -215,6 +215,7 @@ def _check_ytdlp_ejs_available() -> bool:
 
 _JS_HEALTH_LOCK = threading.Lock()
 _JS_HEALTH_CACHE: dict[str, Any] | None = None
+_JS_HEALTH_CACHE_PATHS: tuple[str | None, str | None] | None = None
 
 
 def check_js_runtime_health(*, force: bool = False, log_result: bool = True) -> dict[str, Any]:
@@ -224,9 +225,12 @@ def check_js_runtime_health(*, force: bool = False, log_result: bool = True) -> 
     - Falls back to ``node >= 22.0.0`` with ``enabled_explicitly=True`` (``js_runtimes={"node": {}}``).
     - Emits 1 structured log without sensitive filesystem paths.
     """
-    global _JS_HEALTH_CACHE
+    global _JS_HEALTH_CACHE, _JS_HEALTH_CACHE_PATHS
+    deno_path = shutil.which("deno")
+    node_path = shutil.which("node")
+    current_paths = (deno_path, node_path)
     with _JS_HEALTH_LOCK:
-        if _JS_HEALTH_CACHE is not None and not force:
+        if _JS_HEALTH_CACHE is not None and not force and _JS_HEALTH_CACHE_PATHS == current_paths:
             return dict(_JS_HEALTH_CACHE)
 
     ejs_ok = _check_ytdlp_ejs_available()
@@ -235,7 +239,6 @@ def check_js_runtime_health(*, force: bool = False, log_result: bool = True) -> 
     enabled_explicitly = False
     ok = False
 
-    deno_path = shutil.which("deno")
     if deno_path and Path(deno_path).stem.lower() != "denort":
         ver_str, ver_tuple = _probe_binary_version(deno_path)
         if ver_tuple is not None and ver_tuple >= _MIN_DENO_VERSION:
@@ -250,7 +253,6 @@ def check_js_runtime_health(*, force: bool = False, log_result: bool = True) -> 
             ok = True
 
     if not ok:
-        node_path = shutil.which("node")
         if node_path:
             ver_str, ver_tuple = _probe_binary_version(node_path)
             if ver_tuple is not None and ver_tuple >= _MIN_NODE_VERSION:
@@ -278,6 +280,7 @@ def check_js_runtime_health(*, force: bool = False, log_result: bool = True) -> 
     }
     with _JS_HEALTH_LOCK:
         _JS_HEALTH_CACHE = dict(result)
+        _JS_HEALTH_CACHE_PATHS = current_paths
 
     if log_result:
         log.info(
