@@ -46,6 +46,7 @@ export const YoutubeSessionHint: React.FC<YoutubeSessionHintProps> = ({ inline =
 
   const [sessionConnected, setSessionConnected] = useState(false);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
+  const [musicPrefsOpen, setMusicPrefsOpen] = useState(false);
 
   const cardRef = useRef<HTMLDivElement | null>(null);
   const springRef = useRef<SpringController | null>(null);
@@ -72,15 +73,19 @@ export const YoutubeSessionHint: React.FC<YoutubeSessionHintProps> = ({ inline =
 
   const hasTrigger = hasEmbedFailure || hasOfflineBotFailure;
 
-  // Watch virtual keyboard attribute set by useMobileViewport.ts
+  // Watch virtual keyboard & active Music Hub screen attributes on <html>
   useEffect(() => {
     if (typeof document === 'undefined') return;
     const sync = () => {
       setKeyboardOpen(document.documentElement.getAttribute('data-keyboard-open') === 'true');
+      setMusicPrefsOpen(document.documentElement.getAttribute('data-music-screen') === 'preferences');
     };
     sync();
     const obs = new MutationObserver(sync);
-    obs.observe(document.documentElement, { attributes: true, attributeFilter: ['data-keyboard-open'] });
+    obs.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-keyboard-open', 'data-music-screen'],
+    });
     return () => obs.disconnect();
   }, []);
 
@@ -117,6 +122,7 @@ export const YoutubeSessionHint: React.FC<YoutubeSessionHintProps> = ({ inline =
   if (sessionConnected) return null;
   if (keyboardOpen) return null;
   if (currentView === 'settings') return null;
+  if (currentView === 'music-lab' && musicPrefsOpen) return null;
   // Mount location separation: fixed dock when nowPlayingOpen=false, inline when nowPlayingOpen=true.
   if (inline && !nowPlayingOpen) return null;
   if (!inline && nowPlayingOpen) return null;
@@ -147,7 +153,9 @@ export const YoutubeSessionHint: React.FC<YoutubeSessionHintProps> = ({ inline =
     triggerHaptic('tick');
     useMusicPlayerStore.getState().setNowPlayingOpen(false);
     useAppStore.getState().setSettingsFocusSection('youtube-session');
-    useAppStore.getState().navigateToView('settings');
+    if (useAppStore.getState().currentView !== 'music-lab') {
+      useAppStore.getState().navigateToView('music-lab');
+    }
   };
 
   const onTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {

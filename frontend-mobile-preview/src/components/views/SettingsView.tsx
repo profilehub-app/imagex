@@ -56,7 +56,6 @@ import { backendApi } from '../../services/realApi';
 import { translations } from '../../i18n/translations';
 import { IconBadge } from '../common/IconBadge';
 import { SafeModeSettingsSection } from '../settings/SafeModeSettingsSection';
-import { YouTubeSessionSettingsCard } from '../settings/YouTubeSessionSettingsCard';
 import { NotificationsSettingsSection } from '../settings/NotificationsSettingsSection';
 import { TailscaleRemoteAccessCard } from '../settings/TailscaleRemoteAccessCard';
 import { AndroidServerSettingsCard } from '../settings/AndroidServerSettingsCard';
@@ -463,9 +462,6 @@ export const SettingsView: React.FC = () => {
 
       {/* Private Mobile Remote Access (Tailscale HTTPS Serve) */}
       <TailscaleRemoteAccessCard variant="settings" />
-
-      {/* Optional Local YouTube Session (Music Hub — Strict Opt-In Desktop Host) */}
-      <YouTubeSessionSettingsCard />
 
       {/* Offline Video Quality Preference */}
       <div className="glass-panel p-4 sm:p-6 rounded-3xl border border-border space-y-4">

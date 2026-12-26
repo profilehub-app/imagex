@@ -105,4 +105,28 @@ for (const key of usedYtKeys) {
   );
 }
 
-console.log(`PASS: test_music_ui_i18n_unit.cjs (${expectedFiles.length} isolated components, ${ptKeys.length} bilingual keys + ${requiredRemotePlaylistKeys.length} remote playlist keys + ${usedYtKeys.length} ytSession keys verified)`);
+// 5. Verify YouTubeSessionSettingsCard lives in MusicPreferences (Music Hub), NOT global app SettingsView
+const settingsViewSrc = fs.readFileSync(
+  path.join(rootDir, 'frontend-mobile-preview', 'src', 'components', 'views', 'SettingsView.tsx'),
+  'utf8',
+);
+assert(
+  !/YouTubeSessionSettingsCard/.test(settingsViewSrc),
+  'SettingsView.tsx must NOT import or render YouTubeSessionSettingsCard (belongs in Music Hub Preferences)',
+);
+const musicPrefsSrc = fs.readFileSync(
+  path.join(rootDir, 'frontend-mobile-preview', 'src', 'components', 'music', 'hub', 'screens', 'MusicPreferences.tsx'),
+  'utf8',
+);
+assert(
+  /<YouTubeSessionSettingsCard\s*\/>/.test(musicPrefsSrc),
+  'MusicPreferences.tsx must render <YouTubeSessionSettingsCard />',
+);
+const navYtMatches = musicHubTrSrc.match(/^\s*navYouTubeSession:\s*'/gm) || [];
+assert.strictEqual(
+  navYtMatches.length,
+  2,
+  `musicHubTranslations.ts must define 'navYouTubeSession' in both pt-BR and en-US (found ${navYtMatches.length})`,
+);
+
+console.log(`PASS: test_music_ui_i18n_unit.cjs (${expectedFiles.length} isolated components, ${ptKeys.length} bilingual keys + ${requiredRemotePlaylistKeys.length} remote playlist keys + ${usedYtKeys.length} ytSession keys + MusicPreferences ownership verified)`);

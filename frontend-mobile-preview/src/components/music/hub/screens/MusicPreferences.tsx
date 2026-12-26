@@ -1,4 +1,5 @@
 import { TailscaleRemoteAccessCard } from '../../../settings/TailscaleRemoteAccessCard';
+import { YouTubeSessionSettingsCard } from '../../../settings/YouTubeSessionSettingsCard';
 /**
  * Complete Music Preferences Screen (`screen=preferences` — Phase 9 / U5 — Plan 3 §5.8).
  *
@@ -20,6 +21,7 @@ import {
   FolderPlus,
   HardDrive,
   Keyboard,
+  KeyRound,
   Link2,
   RefreshCw,
   SlidersHorizontal,
@@ -217,6 +219,7 @@ export const MusicPreferences: React.FC<MusicPreferencesProps> = ({
 
   const sections = [
     ['pref-audio', pr.navAudio, Volume2],
+    ['pref-youtube-session', pr.navYouTubeSession, KeyRound],
     ['pref-eq', pr.navEq, SlidersHorizontal],
     ['pref-library', pr.navLibrary, FolderPlus],
     ['pref-display', pr.navDisplay, Sparkles],
@@ -342,6 +345,9 @@ export const MusicPreferences: React.FC<MusicPreferencesProps> = ({
             />
           </div>
         </section>
+
+        {/* 1b. Optional Local YouTube Session (Music Hub — Strict Opt-In Desktop Host) */}
+        <YouTubeSessionSettingsCard />
 
         {/* 2. Equalizer INLINE (Plan 3 §5.8) */}
         <section id="pref-eq" className="space-y-2.5">

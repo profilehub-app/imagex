@@ -234,7 +234,7 @@ export const YouTubeSessionSettingsCard: React.FC = () => {
   return (
     <>
       <section
-        id="settings-youtube-session"
+        id="pref-youtube-session"
         ref={sectionRef}
         aria-labelledby="yt-session-card-title"
         className={`glass-panel yt-session-card rounded-2xl p-5 sm:p-6 space-y-4 scroll-mt-24 ${

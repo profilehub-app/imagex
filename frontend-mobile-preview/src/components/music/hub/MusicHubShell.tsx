@@ -548,6 +548,23 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
     [route],
   );
 
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    document.documentElement.dataset.musicScreen = route.screen;
+    return () => {
+      if (document.documentElement.dataset.musicScreen === route.screen) {
+        delete document.documentElement.dataset.musicScreen;
+      }
+    };
+  }, [route.screen]);
+
+  const settingsFocusSection = useAppStore((s) => s.settingsFocusSection);
+  useEffect(() => {
+    if (settingsFocusSection === 'youtube-session' && route.screen !== 'preferences') {
+      handleNavigate({ screen: 'preferences' });
+    }
+  }, [settingsFocusSection, route.screen, handleNavigate]);
+
   const handleBack = useCallback(() => {
     if (typeof window !== 'undefined' && window.history.length > 1) {
       window.history.back();
