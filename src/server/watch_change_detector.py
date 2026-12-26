@@ -125,6 +125,8 @@ def evaluate_target_changes(
     max_age_exact: timedelta = timedelta(hours=24),
     max_age_day: timedelta = timedelta(hours=48),
     enabled_grace: timedelta = timedelta(minutes=5),
+    allow_monotonic_id: bool = True,
+    is_truncated: bool = False,
 ) -> TargetChangeReport:
     """Evaluate new items across all sections independently using the 4-layer proof engine."""
     ref_now = _ensure_utc(now) if now is not None else datetime.now(timezone.utc)
@@ -165,7 +167,7 @@ def evaluate_target_changes(
 
     report = TargetChangeReport(
         updated_head_anchors=dict(prev_anchors_map),
-        updated_max_numeric_id=dict(prev_max_id_map),
+        updated_max_numeric_id=dict(prev_max_id_map) if allow_monotonic_id else {},
         updated_pending_candidates=dict(prev_pending_map),
     )
 
@@ -183,10 +185,12 @@ def evaluate_target_changes(
     for sec, sec_items in grouped.items():
         seen_set = set(seen_ids_by_section.get(sec) or set())
         prev_anchors = prev_anchors_map.get(sec, [])
-        prev_max_nid = prev_max_id_map.get(sec)
+        prev_max_nid = prev_max_id_map.get(sec) if allow_monotonic_id else None
         prev_pending = dict(prev_pending_map.get(sec, {}))
         seen_count = counts_map.get(sec, len(seen_set))
         order_mode = orders.get(sec, "verified_latest")
+        if not allow_monotonic_id:
+            report.updated_max_numeric_id.pop(sec, None)
 
         # Separate pinned/sticky items (record as seen, never treat as head anchors or new alerts)
         pinned_items = [it for it in sec_items if getattr(it, "is_pinned", False)]
@@ -233,12 +237,14 @@ def evaluate_target_changes(
                     report.fresh_items.append(it)
                     all_first = False
             sec_report.new_head_anchors = [str(it.item_id).strip() for it in regular_items[:_MAX_HEAD_ANCHORS]]
-            sec_report.new_max_numeric_id = _infer_monotonic_max_id(regular_items)
+            sec_report.new_max_numeric_id = _infer_monotonic_max_id(regular_items) if allow_monotonic_id else None
             sec_report.new_pending_map = {}
             report.section_reports[sec] = sec_report
             report.updated_head_anchors[sec] = sec_report.new_head_anchors
-            if sec_report.new_max_numeric_id is not None:
+            if allow_monotonic_id and sec_report.new_max_numeric_id is not None:
                 report.updated_max_numeric_id[sec] = sec_report.new_max_numeric_id
+            else:
+                report.updated_max_numeric_id.pop(sec, None)
             report.updated_pending_candidates[sec] = {}
             for it in sec_report.items_to_mark_seen:
                 pub = getattr(it, "published_at", None)
@@ -352,21 +358,24 @@ def evaluate_target_changes(
                 )
                 sec_report.new_head_anchors = list(prev_anchors)
                 sec_report.new_pending_map = {sig_key: now_iso}
-            # Advance high-water mark only if a confirmed strong-proof item pushed it higher
-            new_max_nid = prev_max_nid
-            for sit in strong_confirmed:
-                snid = getattr(sit, "numeric_id", None)
-                if isinstance(snid, int) and not isinstance(snid, bool) and snid > 0:
-                    if new_max_nid is None:
-                        new_max_nid = snid
-                    elif new_max_nid < snid <= (new_max_nid + _max_numeric_jump(new_max_nid)):
-                        new_max_nid = snid
+            # Advance high-water mark only if monotonic IDs are allowed and a confirmed strong-proof item pushed it higher
+            new_max_nid = prev_max_nid if allow_monotonic_id else None
+            if allow_monotonic_id:
+                for sit in strong_confirmed:
+                    snid = getattr(sit, "numeric_id", None)
+                    if isinstance(snid, int) and not isinstance(snid, bool) and snid > 0:
+                        if new_max_nid is None:
+                            new_max_nid = snid
+                        elif new_max_nid < snid <= (new_max_nid + _max_numeric_jump(new_max_nid)):
+                            new_max_nid = snid
             sec_report.new_max_numeric_id = new_max_nid
             report.section_reports[sec] = sec_report
             report.fresh_items.extend(sec_report.confirmed_new)
             report.updated_head_anchors[sec] = sec_report.new_head_anchors
-            if sec_report.new_max_numeric_id is not None:
+            if allow_monotonic_id and sec_report.new_max_numeric_id is not None:
                 report.updated_max_numeric_id[sec] = sec_report.new_max_numeric_id
+            else:
+                report.updated_max_numeric_id.pop(sec, None)
             report.updated_pending_candidates[sec] = sec_report.new_pending_map
             for it in sec_report.items_to_mark_seen:
                 pub = getattr(it, "published_at", None)
@@ -392,6 +401,9 @@ def evaluate_target_changes(
         new_pending: dict[str, str] = {}
         pending_id_set: set[str] = set()
         confirmed_seen_items: list[Any] = list(pinned_items)
+        undated_unseen_count = sum(
+            1 for x in unseen_regular if getattr(x, "published_at", None) is None
+        )
 
         for idx, it in enumerate(regular_items):
             iid = str(it.item_id).strip()
@@ -457,6 +469,11 @@ def evaluate_target_changes(
                 confirmed_seen_items.append(it)
                 continue
 
+            # Deferred by CDN probe cap: do NOT blindly confirm or mark seen (probe on next cycle)
+            if pub is None and str(getattr(it, "probe_status", "") or "").strip().lower() == "deferred":
+                sec_report.reasons[iid] = "cdn_probe_deferred"
+                continue
+
             # Layer 3: Structural Head-Diff Proof for undated items (or <=2d approx_relative on verified_latest)
             is_above_seen = idx < first_seen_idx
             if order_mode != "non_chronological" and is_above_seen and has_seen_continuity:
@@ -478,6 +495,22 @@ def evaluate_target_changes(
                         report.needs_fast_recheck = True
                 else:
                     confirmed_seen_items.append(it)
+            elif (
+                order_mode == "non_chronological"
+                and pub is None
+                and not is_truncated
+                and 1 <= undated_unseen_count <= 3
+            ):
+                # Conservative fallback for future gallery sites without /recent/ and without CDN Last-Modified
+                if iid in prev_pending:
+                    sec_report.confirmed_new.append(it)
+                    sec_report.reasons[iid] = "layer3_non_chrono_two_scan"
+                    confirmed_seen_items.append(it)
+                else:
+                    sec_report.pending_items.append(it)
+                    new_pending[iid] = now_iso
+                    pending_id_set.add(iid)
+                    report.needs_fast_recheck = True
             else:
                 # Below anchors (deletion shift) or non-chronological feed -> silently mark seen
                 confirmed_seen_items.append(it)
@@ -496,13 +529,14 @@ def evaluate_target_changes(
         new_anchors = stable_ids[:_MAX_HEAD_ANCHORS] if stable_ids else list(prev_anchors)
 
         # Update monotonic numeric high-water mark (only advance upward on confirmed items)
-        new_max_nid = prev_max_nid
-        inferred_now = _infer_monotonic_max_id([it for it in regular_items if str(it.item_id).strip() not in pending_id_set])
-        if inferred_now is not None:
-            if new_max_nid is None:
-                new_max_nid = inferred_now
-            elif inferred_now > new_max_nid and inferred_now <= (new_max_nid + _max_numeric_jump(new_max_nid)):
-                new_max_nid = inferred_now
+        new_max_nid = prev_max_nid if allow_monotonic_id else None
+        if allow_monotonic_id:
+            inferred_now = _infer_monotonic_max_id([it for it in regular_items if str(it.item_id).strip() not in pending_id_set])
+            if inferred_now is not None:
+                if new_max_nid is None:
+                    new_max_nid = inferred_now
+                elif inferred_now > new_max_nid and inferred_now <= (new_max_nid + _max_numeric_jump(new_max_nid)):
+                    new_max_nid = inferred_now
 
         sec_report.items_to_mark_seen = confirmed_seen_items
         sec_report.new_head_anchors = new_anchors
@@ -512,8 +546,10 @@ def evaluate_target_changes(
         report.section_reports[sec] = sec_report
         report.fresh_items.extend(sec_report.confirmed_new)
         report.updated_head_anchors[sec] = new_anchors
-        if new_max_nid is not None:
+        if allow_monotonic_id and new_max_nid is not None:
             report.updated_max_numeric_id[sec] = new_max_nid
+        else:
+            report.updated_max_numeric_id.pop(sec, None)
         report.updated_pending_candidates[sec] = new_pending
 
         for it in confirmed_seen_items:

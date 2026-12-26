@@ -1195,6 +1195,7 @@ async def _read_recent_visual_profile(
     has_more = False
     next_page: int | None = None
     next_page_url: str | None = None
+    total_albums: int | None = None
 
     def _add_album(entry: dict) -> None:
         u = entry.get('url') or ''
@@ -1227,6 +1228,9 @@ async def _read_recent_visual_profile(
             has_more = bool(cat_prof.get('hasMore'))
             next_page = cat_prof.get('nextPage')
             next_page_url = cat_prof.get('nextPageUrl')
+            raw_total = cat_prof.get('totalAlbums')
+            if isinstance(raw_total, int) and raw_total > 0:
+                total_albums = raw_total
             safe = cat_prof.get('source_url') or safe
             for a in cat_prof.get('albums') or []:
                 _add_album(a)
@@ -1346,6 +1350,15 @@ async def _read_recent_visual_profile(
         avatar_url = albums[0].get('thumbnailUrl') or ''
 
     handle = '@' + re.sub(r'[^a-zA-Z0-9_.-]+', '', urlsplit(safe).path.strip('/').split('/')[-1] or name.lower())
+    stats: dict[str, int] = {
+        'gifs': len(gifs),
+        'videos': 0,
+        'playlists': 0,
+    }
+    if isinstance(total_albums, int) and total_albums > 0:
+        stats['albums'] = total_albums
+    elif page == 1:
+        stats['albums'] = len(albums)
     profile_data = {
         'name': name,
         'handle': handle,
@@ -1356,12 +1369,7 @@ async def _read_recent_visual_profile(
         'avatarUrl': avatar_url,
         'bio': bio,
         'relatedEntities': related_entities,
-        'stats': {
-            'albums': len(albums),
-            'gifs': len(gifs),
-            'videos': 0,
-            'playlists': 0,
-        },
+        'stats': stats,
     }
     res_obj = {
         'success': True,

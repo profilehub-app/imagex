@@ -1213,8 +1213,13 @@ def synthesize_descriptor_from_html(
 
     has_srch_php_api = any(
         "/search/srch.php" in (s.text() or "").lower()
+        or ("pp_page_type" in (s.text() or "").lower() and "query" in (s.text() or "").lower())
         for t in trees
         for s in t.css("script")
+    )
+    has_offset_json_api = bool(
+        has_srch_php_api
+        or re.search(r"\bpp_page_type\s*=", combined_html, re.IGNORECASE)
     )
     has_thumb_upgrade = "/460/" in combined_html or "/300/" in combined_html
     has_wp_page_nav = any(re.search(r"/page/\d+/?(?:$|[?#])", h) for h in all_hrefs_low)
@@ -1247,6 +1252,9 @@ def synthesize_descriptor_from_html(
     if has_srch_php_api:
         browse_cfg["searchApiPath"] = "/search/srch.php"
         browse_cfg["rankingSubpaths"] = ["recent", "popular", "rating", "views"]
+    if has_offset_json_api:
+        browse_cfg["jsonOffsetPagination"] = True
+        browse_cfg["pageSize"] = 20
     if has_thumb_upgrade:
         browse_cfg["thumbUpgrade"] = ["/460/", "/1280/"]
     if has_wp_page_nav:

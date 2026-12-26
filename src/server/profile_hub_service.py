@@ -424,13 +424,21 @@ async def _scan_catalog_profile(source_url: str, descriptor: CatalogDescriptor, 
 
         page = root
         while True:
-            key = page["source_url"].rstrip("/")
+            page_num = int(page.get("page") or 1)
+            key = (page["source_url"].rstrip("/"), page_num)
             if key in visited_pages:
                 incomplete = True
                 break
             visited_pages.add(key)
+            prev_count = len(collections)
             for entry in (*page["albums"], *page["gifs"]):
                 collections.setdefault(entry["url"].rstrip("/"), entry)
+            if page is not root and len(collections) == prev_count:
+                incomplete = True
+                break
+            if len(visited_pages) >= 50 and page["hasMore"]:
+                incomplete = True
+                break
             if not page["hasMore"]:
                 break
             if page is root and on_profile is not None:
@@ -438,8 +446,11 @@ async def _scan_catalog_profile(source_url: str, descriptor: CatalogDescriptor, 
 
             next_url = page["nextPageUrl"]
             next_page = page["nextPage"]
-            if not next_page or next_page <= page["page"] or (
-                next_url and (next_url.rstrip("/") in visited_pages or find_connector_for_url(next_url) != descriptor)
+            if not next_page or next_page <= page_num or (
+                next_url and (
+                    (next_url.rstrip("/"), int(next_page)) in visited_pages
+                    or find_connector_for_url(next_url) != descriptor
+                )
             ):
                 incomplete = True
                 break

@@ -12,10 +12,11 @@ from __future__ import annotations
 import asyncio
 from collections import OrderedDict
 import hashlib
+import json
 import re
 import time
 from typing import Any, Literal
-from urllib.parse import quote_plus, urlencode, urljoin, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, quote_plus, unquote_plus, urlencode, urljoin, urlsplit, urlunsplit
 import weakref
 
 import httpx
@@ -33,6 +34,9 @@ _ENRICH_CACHE_MAX = 512
 _GALLERY_DETAIL_CACHE: OrderedDict[str, tuple[float, dict[str, Any]]] = OrderedDict()
 _GALLERY_DETAIL_CACHE_TTL_S = 600.0
 _GALLERY_DETAIL_CACHE_MAX = 128
+_CATALOG_PAGINATION_CACHE: OrderedDict[str, tuple[float, dict[str, Any]]] = OrderedDict()
+_CATALOG_PAGINATION_CACHE_TTL_S = 600.0
+_CATALOG_PAGINATION_CACHE_MAX = 256
 _ENRICH_SEMAPHORES: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore]" = weakref.WeakKeyDictionary()
 
 _IMAGE_URL_RE = re.compile(r"\.(?:jpe?g|png|webp|avif|gif)(?:\?|$)", re.IGNORECASE)
@@ -61,6 +65,23 @@ _LEGAL_LABEL_RE = re.compile(
 _STATIC_DOC_EXT_RE = re.compile(r"\.(?:shtml|html?|php|asp|aspx|xml|txt|pdf|svg)$", re.IGNORECASE)
 _PAGE_NUM_RE = re.compile(r"/(?:page/)?(\d+)/?$")
 _CARD_PHOTO_COUNT_RE = re.compile(r"\b(\d{1,4})\s*(?:pics?|photos?|images?|imgs?|files?)\b", re.IGNORECASE)
+_ENTITY_ALBUM_COUNT_RE = re.compile(r"\b(\d[\d,.]*)\s*(?:galleries|albums|sets)\b", re.IGNORECASE)
+_RELATED_CONTAINER_TOKENS = (
+    "related",
+    "recommended",
+    "similar",
+    "more-galleries",
+    "more_galleries",
+    "you-may-also-like",
+    "you_may_also_like",
+    "also-like",
+)
+_MAIN_GRID_IDS = frozenset({"tiles", "container", "gallery-list", "galleries", "main-grid"})
+_AJAX_QUERY_RE = re.compile(r"\bQUERY\s*=\s*['\"]([^'\"]*)['\"]")
+_AJAX_P_MAX_RE = re.compile(r"\bP_MAX\s*=\s*(\d+)")
+_AJAX_LANG_RE = re.compile(r"\bPP_LANG\s*=\s*['\"]([a-zA-Z_-]{2,10})['\"]")
+_AJAX_PAGE_TYPE_RE = re.compile(r"\bPP_PAGE_TYPE\s*=\s*['\"]([^'\"]+)['\"]")
+_AJAX_DESKTOP_LIMIT_RE = re.compile(r"\bdesktopLimit\s*:\s*(\d+)")
 _WP_RESIZE_SUFFIX_RE = re.compile(r"-\d{2,5}x\d{2,5}(?=\.(?:jpe?g|png|webp|avif|gif)(?:\?|$))", re.IGNORECASE)
 _DATE_ISO_RE = re.compile(r"\b(\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?)?)\b")
 _DATE_DMY_SLASH_RE = re.compile(r"\b(\d{1,2})/(\d{1,2})/(\d{4})\b")
@@ -168,6 +189,178 @@ def _is_inside_chrome_container(node: Any) -> bool:
     return False
 
 
+def _is_inside_related_container(node: Any) -> bool:
+    """Return True if a card node lives inside a related/recommended/similar section."""
+    curr = getattr(node, "parent", None)
+    depth = 0
+    while curr is not None and depth < 10:
+        attrs = getattr(curr, "attributes", None) or {}
+        el_id = str(attrs.get("id") or "").lower()
+        cls_id = f"{attrs.get('class', '')} {el_id}".lower()
+        if any(tok in cls_id for tok in _RELATED_CONTAINER_TOKENS):
+            return True
+        tag = (getattr(curr, "tag", "") or "").lower()
+        if tag in ("section", "aside"):
+            heading = curr.css_first("h1, h2, h3, h4, .section-title, .heading")
+            if heading is not None:
+                h_txt = (heading.text(separator=" ", strip=True) or "").lower()
+                if any(
+                    phrase in h_txt
+                    for phrase in ("related", "recommended", "similar", "more galleries", "you may also like")
+                ):
+                    return True
+        curr = getattr(curr, "parent", None)
+        depth += 1
+    return False
+
+
+def _parse_int_stat(raw: Any) -> int | None:
+    if isinstance(raw, bool) or raw is None:
+        return None
+    if isinstance(raw, int):
+        return raw if raw > 0 else None
+    text = str(raw).strip()
+    if not text or not re.fullmatch(r"\d+(?:,\d{3})*", text):
+        return None
+    val = int(text.replace(",", ""))
+    return val if val > 0 else None
+
+
+def _extract_catalog_total_count(html: str, tree: LexborHTMLParser) -> int | None:
+    """Extract real gallery/album total from JSON-LD additionalProperty or entity stats HTML."""
+    # 1. JSON-LD additionalProperty (strictly galleries/albums/sets — never photo count)
+    for script in tree.css('script[type="application/ld+json"]'):
+        raw_js = (script.text(strip=True) or "").strip()
+        if not raw_js:
+            continue
+        try:
+            payload = json.loads(raw_js)
+        except Exception:
+            continue
+        stack = [payload]
+        while stack:
+            cur = stack.pop()
+            if isinstance(cur, dict):
+                props = cur.get("additionalProperty")
+                prop_list = props if isinstance(props, list) else ([props] if isinstance(props, dict) else [])
+                for prop in prop_list:
+                    if not isinstance(prop, dict):
+                        continue
+                    pname = str(prop.get("name") or "").strip().lower()
+                    if pname in ("galleries", "albums", "sets"):
+                        parsed = _parse_int_stat(prop.get("value"))
+                        if parsed is not None:
+                            return parsed
+                for v in cur.values():
+                    if isinstance(v, (dict, list)):
+                        stack.append(v)
+            elif isinstance(cur, list):
+                stack.extend(cur)
+
+    # 2. Entity stats HTML fallback
+    for node in tree.css(".entity-card-stats__item, .model-info, .channel-info, .pornstar-info, .artist-info"):
+        txt = re.sub(r"\s+", " ", node.text(separator=" ", strip=True) or "").strip()
+        if not txt:
+            continue
+        m = _ENTITY_ALBUM_COUNT_RE.search(txt)
+        if m:
+            parsed = _parse_int_stat(m.group(1))
+            if parsed is not None:
+                return parsed
+    return None
+
+
+def _extract_catalog_ajax_meta(
+    html: str,
+    descriptor: CatalogDescriptor,
+    *,
+    total_albums: int | None = None,
+) -> dict[str, Any]:
+    """Detect AJAX/JSON offset pagination config from HTML script variables and descriptor."""
+    m_q = _AJAX_QUERY_RE.search(html or "")
+    raw_query = (m_q.group(1) or "").strip() if m_q else ""
+    query = unquote_plus(raw_query).strip() if raw_query else ""
+
+    m_pmax = _AJAX_P_MAX_RE.search(html or "")
+    p_max = int(m_pmax.group(1)) if m_pmax and int(m_pmax.group(1)) > 0 else None
+
+    m_lang = _AJAX_LANG_RE.search(html or "")
+    lang = m_lang.group(1).strip().lower() if m_lang else "en"
+
+    has_page_type = _AJAX_PAGE_TYPE_RE.search(html or "") is not None
+    m_limit = _AJAX_DESKTOP_LIMIT_RE.search(html or "")
+    desc_page_size = _parse_int_stat(descriptor.browse.get("pageSize"))
+    page_size = (
+        desc_page_size
+        or (int(m_limit.group(1)) if m_limit and 5 <= int(m_limit.group(1)) <= 100 else None)
+        or 20
+    )
+
+    search_api_path = str(descriptor.browse.get("searchApiPath") or "").strip()
+    if not search_api_path and (
+        "/search/srch.php" in (html or "").lower() or (has_page_type and bool(query))
+    ):
+        search_api_path = "/search/srch.php"
+
+    if query and search_api_path and (has_page_type or p_max is not None or bool(descriptor.browse.get("jsonOffsetPagination"))):
+        api_mode: Literal["search_api", "offset_json", "html"] = "search_api"
+    elif bool(descriptor.browse.get("jsonOffsetPagination")) or (has_page_type and not query):
+        api_mode = "offset_json"
+    else:
+        api_mode = "html"
+
+    return {
+        "query": query or None,
+        "p_max": p_max,
+        "lang": lang,
+        "total_albums": total_albums,
+        "api_mode": api_mode,
+        "search_api_path": search_api_path,
+        "page_size": page_size,
+    }
+
+
+def _pagination_cache_key(key: str) -> str:
+    norm_key = (key or "").rstrip("/")
+    if not norm_key:
+        return ""
+    try:
+        safety = get_content_safety_service()
+        return f"{int(safety.is_enabled())}:{safety.get_revision()}::{norm_key}"
+    except Exception:
+        return f"0:0::{norm_key}"
+
+
+def _put_pagination_cache(key: str, meta: dict[str, Any]) -> None:
+    cache_key = _pagination_cache_key(key)
+    if not cache_key:
+        return
+    now = time.monotonic()
+    _CATALOG_PAGINATION_CACHE[cache_key] = (now + _CATALOG_PAGINATION_CACHE_TTL_S, dict(meta))
+    _CATALOG_PAGINATION_CACHE.move_to_end(cache_key)
+    while len(_CATALOG_PAGINATION_CACHE) > _CATALOG_PAGINATION_CACHE_MAX:
+        _CATALOG_PAGINATION_CACHE.popitem(last=False)
+
+
+def _get_pagination_cache(key: str) -> dict[str, Any] | None:
+    cache_key = _pagination_cache_key(key)
+    if not cache_key:
+        return None
+    entry = _CATALOG_PAGINATION_CACHE.get(cache_key)
+    if not entry:
+        return None
+    expires_at, meta = entry
+    if expires_at <= time.monotonic():
+        _CATALOG_PAGINATION_CACHE.pop(cache_key, None)
+        return None
+    _CATALOG_PAGINATION_CACHE.move_to_end(cache_key)
+    return dict(meta)
+
+
+def clear_catalog_pagination_cache() -> None:
+    _CATALOG_PAGINATION_CACHE.clear()
+
+
 def _is_utility_or_legal_link(path_low: str, label: str) -> bool:
     if not path_low or path_low == "/":
         return True
@@ -188,6 +381,7 @@ def _is_utility_or_legal_link(path_low: str, label: str) -> bool:
 def clear_enrichment_cache() -> None:
     _ENRICH_CACHE.clear()
     _GALLERY_DETAIL_CACHE.clear()
+    _CATALOG_PAGINATION_CACHE.clear()
 
 
 def _get_enrich_semaphore() -> asyncio.Semaphore:
@@ -346,7 +540,8 @@ def parse_catalog_html_items(
     tree = LexborHTMLParser(html or "")
     upgrade = descriptor.browse.get("thumbUpgrade")
     album_seg = str(descriptor.browse.get("albumPathSegment") or "").lower()
-    tile_sel = str(descriptor.selectors.get("tile") or "")
+    tile_sel = str(descriptor.selectors.get("tile") or descriptor.selectors.get("cardSelector") or "")
+    root_host = (urlsplit(root_url).hostname or "").lower().removeprefix("www.")
     ignore_paths = set(str(p).lower() for p in (descriptor.selectors.get("tagIgnorePaths") or ()))
     artist_prefixes = tuple(str(p).lower() for p in (descriptor.selectors.get("artistPrefixes") or ("/pornstars/", "/pornstar/", "/models/", "/model/", "/artists/", "/artist/")))
     channel_prefixes = tuple(str(p).lower() for p in (descriptor.selectors.get("channelPrefixes") or ("/channels/", "/channel/", "/studios/", "/studio/", "/creators/")))
@@ -367,6 +562,17 @@ def parse_catalog_html_items(
     )
 
     nodes = tree.css(tile_sel) if tile_sel else []
+    # Expand container-level selectors (e.g. stale cardSelector="ul.container") to their item children
+    if nodes and all((getattr(n, "tag", "") or "").lower() in ("ul", "ol") for n in nodes):
+        expanded: list[Any] = []
+        for n in nodes:
+            expanded.extend(n.css("li"))
+        if expanded:
+            nodes = expanded
+    elif len(nodes) == 1 and (getattr(nodes[0], "tag", "") or "").lower() not in ("a", "li"):
+        li_children = nodes[0].css("li")
+        if len(li_children) >= 2:
+            nodes = li_children
     if not nodes:
         if album_seg:
             nodes = tree.css(f'a[href*="{album_seg}"]')
@@ -376,7 +582,7 @@ def parse_catalog_html_items(
     items: list[dict[str, Any]] = []
     seen: set[str] = set()
     for node in nodes:
-        if _is_inside_chrome_container(node):
+        if _is_inside_chrome_container(node) or _is_inside_related_container(node):
             continue
         a = node if node.tag == "a" else node.css_first("a[href]")
         if a is None:
@@ -384,7 +590,13 @@ def parse_catalog_html_items(
         item_url = _abs_http_url(root_url, a.attributes.get("href"))
         if not item_url or item_url in seen:
             continue
-        path_low = urlsplit(item_url).path.lower()
+        cand_parts = urlsplit(item_url)
+        cand_host = (cand_parts.hostname or "").lower().removeprefix("www.")
+        if cand_host and not descriptor.matches_host(cand_host) and root_host and cand_host != root_host and not cand_host.endswith("." + root_host):
+            continue
+        path_low = cand_parts.path.lower()
+        if path_low.startswith(("/to/", "/out/")):
+            continue
         if album_seg and album_seg not in path_low:
             continue
         if path_low in ignore_paths or "/search/" in path_low:
@@ -1160,7 +1372,159 @@ async def read_catalog_entity_profile(
     safety.assert_source_allowed(descriptor.id, domains=tuple(descriptor.domains))
     safety.assert_url_allowed(url, source_id=descriptor.id, allow_safe_asset_rescue=True)
     parsed_in = urlsplit(url.strip())
-    clean_path = parsed_in.path.rstrip("/") + "/"
+    canonical_path = parsed_in.path.rstrip("/") + "/"
+    canonical_url = urlunsplit((parsed_in.scheme, parsed_in.netloc, canonical_path, parsed_in.query, ""))
+    if page_url:
+        safety.assert_url_allowed(page_url, source_id=descriptor.id, allow_safe_asset_rescue=True)
+    base_url = descriptor.effective_base_url()
+    headers = resolve_anti_hotlink_headers(canonical_url, referer=base_url)
+
+    def _build_records(raw_items: list[dict[str, Any]], entity_name: str, entity_url: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str]:
+        out_albums: list[dict[str, Any]] = []
+        out_gifs: list[dict[str, Any]] = []
+        first_thumb = ""
+        for it in raw_items:
+            if not first_thumb and it.get("thumbnail"):
+                first_thumb = it["thumbnail"]
+            rec = {
+                "url": it["albumUrl"],
+                "title": it["title"],
+                "thumbnailUrl": it["thumbnail"],
+                "previewHdUrl": it.get("previewHdUrl") or it["thumbnail"],
+                "type": it["type"],
+                "mediaType": it["mediaType"],
+                "sourceSite": descriptor.id,
+                "authorName": entity_name,
+                "authorUrl": entity_url,
+                "needsEnrichment": bool(it.get("needsEnrichment", True)),
+            }
+            if isinstance(it.get("photoCount"), int) and it["photoCount"] > 0:
+                rec["photoCount"] = it["photoCount"]
+            if it.get("publishedAt"):
+                rec["publishedAt"] = it["publishedAt"]
+                if it.get("publicationDatePrecision"):
+                    rec["publicationDatePrecision"] = it["publicationDatePrecision"]
+            if isinstance(it.get("photos"), list) and it["photos"]:
+                rec["photos"] = it["photos"]
+            if it["type"] == "gif":
+                out_gifs.append(rec)
+            else:
+                out_albums.append(rec)
+        return out_albums, out_gifs, first_thumb
+
+    def _has_more_json(
+        page_num: int,
+        fetched_count: int,
+        offset_val: int,
+        page_sz: int,
+        p_max_val: int | None,
+        total_val: int | None,
+    ) -> bool:
+        if fetched_count <= 0:
+            return False
+        if p_max_val is not None:
+            return page_num < p_max_val
+        if total_val is not None:
+            return (offset_val + fetched_count) < total_val
+        return fetched_count >= page_sz
+
+    async def _fetch_ajax_page(
+        meta: dict[str, Any],
+        page_num: int,
+        entity_url: str,
+        entity_name: str,
+    ) -> dict[str, Any]:
+        api_mode = str(meta.get("api_mode") or "html")
+        page_size = int(meta.get("page_size") or 20)
+        offset = (page_num - 1) * page_size
+        p_max_val = meta.get("p_max")
+        total_val = meta.get("total_albums")
+        ajax_headers = {
+            **resolve_anti_hotlink_headers(entity_url, referer=entity_url),
+            "X-Requested-With": "XMLHttpRequest",
+            "Accept": "application/json, */*",
+        }
+        if api_mode == "search_api":
+            search_api_path = str(meta.get("search_api_path") or "/search/srch.php").strip()
+            sp_api = urlsplit(search_api_path)
+            if (
+                not search_api_path.startswith("/")
+                or search_api_path.startswith("//")
+                or "@" in search_api_path
+                or any(ch.isspace() for ch in search_api_path)
+                or sp_api.scheme
+                or sp_api.netloc
+            ):
+                raise ValueError("invalid_search_api_path")
+            qs = urlencode({
+                "q": str(meta.get("query") or ""),
+                "lang": str(meta.get("lang") or "en"),
+                "limit": page_size,
+                "offset": offset,
+            })
+            req_url = f"{base_url}{search_api_path}?{qs}"
+        else:
+            ent_parts = urlsplit(entity_url)
+            ent_qs = [(k, v) for k, v in parse_qsl(ent_parts.query, keep_blank_values=False) if k.lower() not in ("limit", "offset")]
+            ent_qs.extend([("limit", str(page_size)), ("offset", str(offset))])
+            req_path = ent_parts.path.rstrip("/") + "/"
+            req_url = urlunsplit((ent_parts.scheme, ent_parts.netloc, req_path, urlencode(ent_qs), ""))
+
+        safety.assert_url_allowed(req_url, source_id=descriptor.id, allow_safe_asset_rescue=True)
+        api_resp = await client.get(req_url, headers=ajax_headers)
+        api_resp.raise_for_status()
+        rows = api_resp.json()
+        if not isinstance(rows, list):
+            raise ValueError("invalid_catalog_json")
+        items_json = parse_catalog_api_rows(rows, descriptor)
+
+        albums_j, gifs_j, _ = _build_records(items_json, entity_name, entity_url)
+        has_more_j = _has_more_json(page_num, len(items_json), offset, page_size, p_max_val, total_val)
+        result_j: dict[str, Any] = {
+            "source": descriptor.id,
+            "source_url": entity_url,
+            "name": entity_name,
+            "avatarUrl": "",
+            "entityKind": detect_catalog_entity_kind(entity_url, descriptor),
+            "albums": albums_j,
+            "gifs": gifs_j,
+            "relatedEntities": [],
+            "page": page_num,
+            "hasMore": has_more_j,
+            "nextPage": page_num + 1 if has_more_j else None,
+            "nextPageUrl": None,
+        }
+        if isinstance(total_val, int) and total_val > 0:
+            result_j["totalAlbums"] = total_val
+        return result_j
+
+    # Stateless-safe AJAX/JSON pagination for page >= 2 (no nextPageUrl)
+    if page > 1 and not page_url:
+        cached_meta = _get_pagination_cache(canonical_url)
+        if cached_meta is None:
+            # Cache miss (e.g., server restart or stale connectors.local.json): inspect page 1 once
+            try:
+                p1_resp = await client.get(canonical_url, headers=headers)
+                if p1_resp.status_code == 200 and p1_resp.text:
+                    p1_final = str(p1_resp.url or canonical_url)
+                    p1_tree = LexborHTMLParser(p1_resp.text)
+                    p1_total = _extract_catalog_total_count(p1_resp.text, p1_tree)
+                    p1_meta = _extract_catalog_ajax_meta(p1_resp.text, descriptor, total_albums=p1_total)
+                    h1_p1 = p1_tree.css_first("h1") or p1_tree.css_first("title")
+                    p1_name = (name_hint or (h1_p1.text(separator=" ", strip=True) if h1_p1 is not None else "") or humanize_slug_title(p1_final, descriptor.display_name)).strip()
+                    p1_meta["name"] = p1_name
+                    p1_meta["final_url"] = p1_final
+                    _put_pagination_cache(canonical_url, p1_meta)
+                    _put_pagination_cache(p1_final, p1_meta)
+                    cached_meta = p1_meta
+            except Exception:
+                cached_meta = None
+        if cached_meta and str(cached_meta.get("api_mode") or "html") in ("search_api", "offset_json"):
+            ent_url = str(cached_meta.get("final_url") or canonical_url)
+            ent_name = (name_hint or str(cached_meta.get("name") or "") or humanize_slug_title(ent_url, descriptor.display_name)).strip()
+            return await _fetch_ajax_page(cached_meta, page, ent_url, ent_name)
+
+    clean_path = canonical_path
     if page > 1 and not re.search(rf"/(?:page/)?{page}/?$", clean_path):
         paged_tpl = str(descriptor.browse.get("pagedPathTemplate") or "")
         if re.search(r"/page/\d+/?$", clean_path):
@@ -1173,10 +1537,7 @@ async def read_catalog_entity_profile(
         else:
             clean_path = f"{clean_path}{page}/"
     target_url = page_url or urlunsplit((parsed_in.scheme, parsed_in.netloc, clean_path, parsed_in.query, ""))
-    if page_url:
-        safety.assert_url_allowed(target_url, source_id=descriptor.id, allow_safe_asset_rescue=True)
-    base_url = descriptor.effective_base_url()
-    headers = resolve_anti_hotlink_headers(target_url, referer=base_url)
+    safety.assert_url_allowed(target_url, source_id=descriptor.id, allow_safe_asset_rescue=True)
     resp = await client.get(target_url, headers=headers)
     resp.raise_for_status()
     final_url = str(resp.url or target_url)
@@ -1190,54 +1551,47 @@ async def read_catalog_entity_profile(
     avatar_url = _pick_img_thumb(final_url, av_node.attributes) if av_node is not None else ""
 
     items, has_next = parse_catalog_html_items(html, descriptor, base_url=final_url, current_page=page)
-    # Optional script-driven search API supplement on page 1
-    search_api_path = str(descriptor.browse.get("searchApiPath") or "")
-    if page == 1 and search_api_path:
-        m_q = re.search(r"QUERY\s*=\s*['\"]([^'\"]+)['\"]", html)
-        if m_q and m_q.group(1).strip():
-            try:
-                qs = urlencode({"q": m_q.group(1).strip(), "lang": "en", "offset": "0", "limit": "24"})
-                srch_res = await client.get(f"{base_url}{search_api_path}?{qs}", headers=headers)
-                if srch_res.status_code == 200:
-                    rows = srch_res.json()
-                    extra = parse_catalog_api_rows(rows if isinstance(rows, list) else [], descriptor)
-                    seen_u = {it["albumUrl"] for it in items}
-                    for it in extra:
-                        if it["albumUrl"] not in seen_u:
-                            seen_u.add(it["albumUrl"])
-                            items.append(it)
-            except Exception:
-                pass
-
-    albums: list[dict[str, Any]] = []
-    gifs: list[dict[str, Any]] = []
-    for it in items:
-        if page == 1 and not avatar_url and it.get("thumbnail"):
-            avatar_url = it["thumbnail"]
-        rec = {
-            "url": it["albumUrl"],
-            "title": it["title"],
-            "thumbnailUrl": it["thumbnail"],
-            "previewHdUrl": it.get("previewHdUrl") or it["thumbnail"],
-            "type": it["type"],
-            "mediaType": it["mediaType"],
-            "sourceSite": descriptor.id,
-            "authorName": name,
-            "authorUrl": final_url,
-            "needsEnrichment": bool(it.get("needsEnrichment", True)),
-        }
-        if isinstance(it.get("photoCount"), int) and it["photoCount"] > 0:
-            rec["photoCount"] = it["photoCount"]
-        if it.get("publishedAt"):
-            rec["publishedAt"] = it["publishedAt"]
-            if it.get("publicationDatePrecision"):
-                rec["publicationDatePrecision"] = it["publicationDatePrecision"]
-        if isinstance(it.get("photos"), list) and it["photos"]:
-            rec["photos"] = it["photos"]
-        if it["type"] == "gif":
-            gifs.append(rec)
+    total_albums: int | None = None
+    ajax_meta: dict[str, Any] = {"api_mode": "html"}
+    if page == 1:
+        total_albums = _extract_catalog_total_count(html, tree)
+        ajax_meta = _extract_catalog_ajax_meta(html, descriptor, total_albums=total_albums)
+        ajax_meta["name"] = name
+        ajax_meta["final_url"] = final_url
+        _put_pagination_cache(canonical_url, ajax_meta)
+        _put_pagination_cache(final_url, ajax_meta)
+        api_mode = str(ajax_meta.get("api_mode") or "html")
+        if api_mode != "html":
+            p_max_val = ajax_meta.get("p_max")
+            page_size = int(ajax_meta.get("page_size") or 20)
+            has_next = _has_more_json(page, len(items), 0, page_size, p_max_val, total_albums)
         else:
-            albums.append(rec)
+            # Classic HTML pagination: keep optional page-1 searchApiPath supplement (with unquoted query)
+            search_api_path = str(ajax_meta.get("search_api_path") or "")
+            raw_q = str(ajax_meta.get("query") or "").strip()
+            if search_api_path and raw_q:
+                try:
+                    qs = urlencode({
+                        "q": raw_q,
+                        "lang": str(ajax_meta.get("lang") or "en"),
+                        "offset": "0",
+                        "limit": str(int(ajax_meta.get("page_size") or 24)),
+                    })
+                    srch_res = await client.get(f"{base_url}{search_api_path}?{qs}", headers=headers)
+                    if srch_res.status_code == 200:
+                        rows = srch_res.json()
+                        extra = parse_catalog_api_rows(rows if isinstance(rows, list) else [], descriptor)
+                        seen_u = {it["albumUrl"] for it in items}
+                        for it in extra:
+                            if it["albumUrl"] not in seen_u:
+                                seen_u.add(it["albumUrl"])
+                                items.append(it)
+                except Exception:
+                    pass
+
+    albums, gifs, first_thumb = _build_records(items, name, final_url)
+    if page == 1 and not avatar_url and first_thumb:
+        avatar_url = first_thumb
 
     meta = extract_gallery_entity_metadata(
         html,
@@ -1252,25 +1606,26 @@ async def read_catalog_entity_profile(
     entity_kind = detect_catalog_entity_kind(final_url, descriptor)
 
     next_page_url: str | None = None
-    for pg_a in tree.css(".pagination a[href], .pager a[href], .nav-links a[href], a[rel='next']"):
-        txt = (pg_a.text(strip=True) or "").lower()
-        cand_href = _abs_http_url(final_url, pg_a.attributes.get("href"))
-        if not cand_href:
-            continue
-        if "next" in txt or pg_a.attributes.get("rel") == "next":
-            next_page_url = cand_href
-            has_next = True
-            break
-        if txt.isdigit() and int(txt) == page + 1 and not next_page_url:
-            next_page_url = cand_href
-            has_next = True
-            continue
-        m_pg = _PAGE_NUM_RE.search(urlsplit(cand_href).path)
-        if m_pg and int(m_pg.group(1)) == page + 1 and not next_page_url:
-            next_page_url = cand_href
-            has_next = True
+    if str(ajax_meta.get("api_mode") or "html") == "html":
+        for pg_a in tree.css(".pagination a[href], .pager a[href], .nav-links a[href], a[rel='next']"):
+            txt = (pg_a.text(strip=True) or "").lower()
+            cand_href = _abs_http_url(final_url, pg_a.attributes.get("href"))
+            if not cand_href:
+                continue
+            if "next" in txt or pg_a.attributes.get("rel") == "next":
+                next_page_url = cand_href
+                has_next = True
+                break
+            if txt.isdigit() and int(txt) == page + 1 and not next_page_url:
+                next_page_url = cand_href
+                has_next = True
+                continue
+            m_pg = _PAGE_NUM_RE.search(urlsplit(cand_href).path)
+            if m_pg and int(m_pg.group(1)) == page + 1 and not next_page_url:
+                next_page_url = cand_href
+                has_next = True
 
-    return {
+    out: dict[str, Any] = {
         "source": descriptor.id,
         "source_url": final_url,
         "name": name,
@@ -1284,10 +1639,14 @@ async def read_catalog_entity_profile(
         "nextPage": page + 1 if has_next else None,
         "nextPageUrl": next_page_url,
     }
+    if isinstance(total_albums, int) and total_albums > 0:
+        out["totalAlbums"] = total_albums
+    return out
 
 
 def clear_gallery_detail_cache() -> None:
     _GALLERY_DETAIL_CACHE.clear()
+    _CATALOG_PAGINATION_CACHE.clear()
 
 
 async def read_catalog_gallery_detail(

@@ -25,6 +25,7 @@ from .creator_watch_adapters import (
     fetch_creator_recent_items,
     is_adapter_supported_url,
     parse_published_at,
+    probe_thumbnail_last_modified,
     verify_unknown_candidate_dates,
 )
 from .host_quota_governor import get_host_quota_governor
@@ -461,6 +462,7 @@ async def _default_creator_fetcher(url: str) -> list[str]:
 
 
 _WATCH_WINDOW = 40
+_CATALOG_WATCH_WINDOW = 250
 _BASELINE_LIMIT = 250
 
 
@@ -1244,15 +1246,19 @@ async def poll_creator_watch(
         if fetcher is None and http_status == 200:
             governor.record_success(raw_url, status_code=200)
 
-        # Apply _WATCH_WINDOW PER SECTION so >40 videos never truncate albums/shorts/gifs!
+        # Apply watch window PER SECTION (250 for catalog_entity so non-chronological grids are fully indexed)
+        win_limit = _CATALOG_WATCH_WINDOW if eff_adapter == "catalog_entity" else _WATCH_WINDOW
         per_section_buckets: dict[str, list[WatchedContentItem]] = {}
         recent_items: list[WatchedContentItem] = []
         for it in fetch_result.items:
             sec_k = it.effective_section()
             bucket = per_section_buckets.setdefault(sec_k, [])
-            if len(bucket) < _WATCH_WINDOW:
+            if len(bucket) < win_limit:
                 bucket.append(it)
                 recent_items.append(it)
+        is_catalog_truncated = eff_adapter == "catalog_entity" and any(
+            len(b) >= _CATALOG_WATCH_WINDOW for b in per_section_buckets.values()
+        )
 
         # Treat http_status == 0 (no not_modified and no items) as error/deferral, NEVER HTTP 200 / poll_ok!
         if not recent_items and http_status == 0:
@@ -1382,6 +1388,42 @@ async def poll_creator_watch(
         reseed_done = bool(has_get_meta and store.get_meta(reseed_meta_key))
         sort_marker_key = f"{norm_url}#sort_latest_v2"
         had_any_history = (norm_url in baselines and use_legacy_json) or any(c > 0 for c in section_seen_counts.values())
+        # One-time silent cleanup of spurious random 8-digit max_numeric_id on catalog_entity targets
+        if (
+            eff_adapter == "catalog_entity"
+            and store is not None
+            and hasattr(store, "get_meta")
+            and hasattr(store, "set_meta")
+            and not store.get_meta("cleanup_catalog_monotonic_v1")
+        ):
+            try:
+                if hasattr(store, "list_targets"):
+                    for c_row in store.list_targets(kind="creator"):
+                        if str(c_row.get("adapter") or "") == "catalog_entity" and c_row.get("max_numeric_id"):
+                            _safe_store_upsert_target(
+                                store,
+                                str(c_row.get("target_key") or ""),
+                                max_numeric_id={},
+                            )
+                store.set_meta("cleanup_catalog_monotonic_v1", ref_now_iso)
+            except Exception as exc:
+                logger.debug("cleanup_catalog_monotonic_v1 skipped: %s", exc)
+        if eff_adapter == "catalog_entity":
+            prev_max_nid = {}
+
+        # Guard first-time upgrade to /recent/ on existing catalog_entity targets against backfill bursts
+        recent_upgrade_reseed = (
+            eff_adapter == "catalog_entity"
+            and sqlite_has_target
+            and not prev_feed_url
+            and "/recent" in eff_feed_url.lower()
+            and "/recent" not in raw_url.lower()
+            and http_status == 200
+            and len(recent_items) >= 1
+        )
+        if recent_upgrade_reseed:
+            logger.info("[NOTIF-WATCH] target=%s action=reseed_recent reason=catalog_recent_feed_resolved", creator_name)
+
         force_reseed = (
             eff_adapter == "generic_portal"
             and http_status == 200
@@ -1390,9 +1432,38 @@ async def poll_creator_watch(
             and not prev_head_anchors
             and not reseed_done
             and (sort_marker_key not in baselines or not sqlite_has_target)
-        )
-        if force_reseed:
+        ) or recent_upgrade_reseed
+        if force_reseed and not recent_upgrade_reseed:
             logger.info("[NOTIF-WATCH] target=%s action=reseed_v5 reason=sort_mode_upgraded_to_latest", creator_name)
+
+        # Pre-evaluation CDN HEAD Last-Modified probe for unseen catalog_entity candidates (non-first-scan only)
+        has_prior_seen = any(bool(s) for s in seen_ids_by_section.values()) or any(c > 0 for c in section_seen_counts.values())
+        if eff_adapter == "catalog_entity" and fetcher is None and has_prior_seen and not force_reseed:
+            unseen_candidates = [
+                it
+                for it in recent_items
+                if str(it.item_id).strip() not in seen_ids_by_section.get(it.effective_section(), set())
+                and (it.published_at is None or str(it.date_precision or "").lower() not in ("exact", "day", "rss", "api"))
+                and bool(it.thumbnail_url)
+            ]
+            if unseen_candidates:
+                try:
+                    probed = await probe_thumbnail_last_modified(
+                        unseen_candidates,
+                        entity_url=eff_feed_url or raw_url,
+                        now=ref_now,
+                        max_checks=8,
+                    )
+                    probed_by_key = {
+                        (it.effective_section(), str(it.item_id).strip()): it
+                        for it in probed
+                    }
+                    recent_items = [
+                        probed_by_key.get((it.effective_section(), str(it.item_id).strip()), it)
+                        for it in recent_items
+                    ]
+                except Exception as exc:
+                    logger.debug("Catalog CDN HEAD Last-Modified probe skipped for %s: %s", creator_name, exc)
 
         report = evaluate_target_changes(
             recent_items,
@@ -1406,6 +1477,9 @@ async def poll_creator_watch(
             enabled_at=enabled_at_dt,
             now=ref_now,
             force_first_scan=force_reseed,
+            max_age_exact=timedelta(days=14) if eff_adapter == "catalog_entity" else timedelta(hours=24),
+            allow_monotonic_id=(eff_adapter != "catalog_entity"),
+            is_truncated=is_catalog_truncated,
         )
 
         if eff_adapter == "generic_portal" and use_legacy_json:

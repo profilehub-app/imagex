@@ -13,7 +13,7 @@ import logging
 import re
 import time
 from typing import Any, Sequence
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urljoin, urlsplit, urlunsplit
 import xml.etree.ElementTree as ET
 
 import httpx
@@ -71,7 +71,7 @@ _FORUM_SOURCES = frozenset({"viper", "vipergirls", "forum", "forums", "xenforo",
 _FORUM_THREAD_PATH_RE = re.compile(r"(?:/threads/[^/?#]+|showthread\.php)", re.IGNORECASE)
 _FORUM_SUBFORUM_PATH_RE = re.compile(r"(?:/forums/[^/?#]+|forumdisplay\.php)", re.IGNORECASE)
 _FORUM_MEMBER_PATH_RE = re.compile(
-    r"(?:/members/(?:[^/?#]*?\.(\d+)|(\d+)(?:[-/]|$))|member\.php\?(?:[^#]*&)?u=(\d+))",
+    r"(?:/members/(?:(\d+)(?:[-/]|$)|[^/?#]*?\.(\d+)(?:/|$))|member\.php\?(?:[^#]*&)?u=(\d+))",
     re.IGNORECASE,
 )
 _PORTAL_PROFILE_SUBTAB_RE = re.compile(
@@ -1810,11 +1810,170 @@ async def fetch_generic_portal_head(
     )
 
 
+async def probe_thumbnail_last_modified(
+    candidates: Sequence[WatchedContentItem],
+    *,
+    entity_url: str = "",
+    client: httpx.AsyncClient | None = None,
+    now: datetime | None = None,
+    max_checks: int = 8,
+) -> list[WatchedContentItem]:
+    """Probe CDN thumbnail HEAD Last-Modified for undated catalog candidates, cached by item.url."""
+    from ..core.network_profiles import resolve_anti_hotlink_headers
+    from .original_image_resolver import is_placeholder_media_url
+
+    ref_dt = _ensure_utc(now) if now is not None else datetime.now(timezone.utc)
+    trusted_prec = frozenset({"exact", "day", "rss", "api"})
+
+    def _needs_probe(it: WatchedContentItem) -> bool:
+        if not it.url.startswith(("http://", "https://")):
+            return False
+        if it.published_at is not None and str(it.date_precision or "").lower() in trusted_prec:
+            return False
+        thumb_u = (it.thumbnail_url or "").strip()
+        if not thumb_u.startswith("https://") or is_placeholder_media_url(thumb_u):
+            return False
+        return True
+
+    cache = None
+    cached_map: dict[str, dict[str, Any]] = {}
+    try:
+        cache = get_media_dates_cache()
+        probe_urls = [it.url for it in candidates if it.url.startswith(("http://", "https://"))]
+        if probe_urls:
+            cached_map = cache.get_cached_dates(probe_urls, now=now)
+    except Exception:
+        cache = None
+
+    owns_client = client is None
+    active_client = client
+    out: list[WatchedContentItem] = []
+    checked = 0
+    try:
+        for item in candidates:
+            if not _needs_probe(item):
+                out.append(item)
+                continue
+
+            cached_row = cached_map.get(item.url)
+            if cached_row is not None:
+                c_status = str(cached_row.get("status") or "")
+                if c_status == "ok" and cached_row.get("published_at"):
+                    cached_dt = parse_published_at(cached_row["published_at"], now=now)
+                    if cached_dt is not None:
+                        c_prec = str(cached_row.get("date_precision") or "exact")
+                        out.append(
+                            replace(
+                                item,
+                                published_at=cached_dt,
+                                date_precision="exact" if c_prec == "exact" else c_prec,
+                                probe_status="ok",
+                            )
+                        )
+                        continue
+                # Negative cache hit -> skip network HEAD
+                out.append(replace(item, probe_status=c_status or "not_found"))
+                continue
+
+            if checked >= max_checks:
+                out.append(replace(item, probe_status="deferred"))
+                continue
+            checked += 1
+
+            if active_client is None:
+                active_client = httpx.AsyncClient(
+                    timeout=httpx.Timeout(connect=5.0, read=6.0, write=5.0, pool=5.0),
+                    follow_redirects=True,
+                    max_redirects=5,
+                    transport=PublicHTTPSHttpxTransport(),
+                )
+
+            provider_host = (urlsplit(item.url).hostname or "unknown").lower()
+            headers = resolve_anti_hotlink_headers(
+                item.thumbnail_url,
+                referer=entity_url or item.url,
+            )
+            try:
+                resp = await active_client.head(item.thumbnail_url, headers=headers, timeout=6.0)
+            except Exception as exc:
+                logger.debug("CDN HEAD Last-Modified failed for %s: %s", item.thumbnail_url, exc)
+                if cache is not None:
+                    try:
+                        cache.upsert_media_date(
+                            url=item.url,
+                            provider=provider_host,
+                            published_at=None,
+                            date_precision="unknown",
+                            date_source="cdn_last_modified",
+                            status="transient_err",
+                            now=now,
+                        )
+                    except Exception:
+                        pass
+                out.append(replace(item, probe_status="transient_err"))
+                continue
+
+            lm_raw = (resp.headers.get("Last-Modified") or resp.headers.get("last-modified") or "").strip()
+            if resp.status_code == 200 and lm_raw:
+                try:
+                    parsed_lm = parsedate_to_datetime(lm_raw)
+                    lm_utc = _ensure_utc(parsed_lm)
+                except Exception:
+                    lm_utc = None
+                if lm_utc is not None and lm_utc <= ref_dt + timedelta(days=1):
+                    if cache is not None:
+                        try:
+                            cache.upsert_media_date(
+                                url=item.url,
+                                provider=provider_host,
+                                published_at=lm_utc.isoformat(),
+                                date_precision="exact",
+                                date_source="cdn_last_modified",
+                                status="ok",
+                                now=now,
+                            )
+                        except Exception:
+                            pass
+                    out.append(
+                        replace(
+                            item,
+                            published_at=lm_utc,
+                            date_precision="exact",
+                            probe_status="ok",
+                        )
+                    )
+                    continue
+
+            neg_status = "not_found" if resp.status_code in (200, 404, 410) else ("challenge_err" if resp.status_code in (403, 503) else "transient_err")
+            if cache is not None:
+                try:
+                    cache.upsert_media_date(
+                        url=item.url,
+                        provider=provider_host,
+                        published_at=None,
+                        date_precision="unknown",
+                        date_source="cdn_last_modified",
+                        status=neg_status,
+                        now=now,
+                    )
+                except Exception:
+                    pass
+            out.append(replace(item, probe_status=neg_status))
+    finally:
+        if owns_client and active_client is not None:
+            try:
+                await active_client.aclose()
+            except Exception:
+                pass
+    return out
+
+
 async def fetch_catalog_entity_head(
     url: str,
     *,
     etag: str = "",
     last_modified: str = "",
+    known_feed_url: str = "",
     client: httpx.AsyncClient | None = None,
     now: datetime | None = None,
 ) -> CreatorFetchResult:
@@ -1826,15 +1985,116 @@ async def fetch_catalog_entity_head(
     if not isinstance(conn, CatalogDescriptor):
         return await fetch_generic_portal_head(url, now=now)
 
-    response = await _conditional_get(
-        url,
-        client=client,
-        etag=etag,
-        last_modified=last_modified,
-        extra_headers={"Accept": "text/html,application/xhtml+xml", "Referer": conn.effective_base_url() + "/"},
-    )
+    base_clean_url = url.strip()
+    base_path_low = (urlsplit(base_clean_url).path or "").rstrip("/").lower()
+    known_clean = (known_feed_url or "").strip()
+    extra_hdrs = {"Accept": "text/html,application/xhtml+xml", "Referer": conn.effective_base_url() + "/"}
+
+    def _convert_rows(raw_rows: list[dict[str, Any]]) -> list[WatchedContentItem]:
+        _INVALID_CATALOG_NUM_IDS = frozenset({360, 480, 720, 1080, 1440, 2160, 4320})
+
+        def _extract_catalog_numeric_id(item_url_str: str) -> int | None:
+            path_str = urlsplit(item_url_str).path
+            for m in re.finditer(r"(\d{4,12})(?:[-/]|$)", path_str):
+                raw_num = m.group(1)
+                val = int(raw_num)
+                if val in _INVALID_CATALOG_NUM_IDS:
+                    continue
+                if len(raw_num) == 4 and 1990 <= val <= 2099:
+                    continue
+                return val
+            return None
+
+        converted: list[WatchedContentItem] = []
+        for row in raw_rows:
+            item_url = str(row.get("albumUrl") or row.get("originalUrl") or "").strip()
+            if not item_url:
+                continue
+            item_id = str(row.get("id") or item_url).strip()
+            is_gif = row.get("type") == "gif" or row.get("mediaType") == "gif"
+            num_id = _extract_catalog_numeric_id(item_url)
+            raw_cnt = row.get("photoCount")
+            pub = parse_published_at(row.get("publishedAt"), now=now)
+            date_prec = str(row.get("publicationDatePrecision") or ("exact" if pub is not None else "unknown"))
+            if pub is None:
+                date_prec = "unknown"
+            converted.append(
+                WatchedContentItem(
+                    item_id=item_id,
+                    title=str(row.get("title") or "").strip()[:180],
+                    url=item_url,
+                    published_at=pub,
+                    thumbnail_url=str(row.get("previewHdUrl") or row.get("thumbnail") or "").strip(),
+                    kind="gif" if is_gif else "album",
+                    section="gifs" if is_gif else "albums",
+                    date_precision=date_prec,
+                    numeric_id=num_id,
+                    author_name=str(row.get("creatorName") or "").strip(),
+                    media_count=int(raw_cnt) if isinstance(raw_cnt, int) and raw_cnt > 0 else None,
+                )
+            )
+        return converted
+
+    resolved_feed_url = known_clean or base_clean_url
+    fetch_url = resolved_feed_url
+    response = None
+    pre_parsed_items: list[WatchedContentItem] | None = None
+
+    already_explicit_recent = "/recent" in base_path_low or "/latest" in base_path_low
+    if not known_clean and not already_explicit_recent:
+        base_parts = urlsplit(base_clean_url)
+        base_host = (base_parts.hostname or "").lower().removeprefix("www.")
+        recent_cand = urlunsplit((base_parts.scheme, base_parts.netloc, base_parts.path.rstrip("/") + "/recent/", base_parts.query, ""))
+        probe_resp = await _conditional_get(
+            recent_cand,
+            client=client,
+            etag="",
+            last_modified="",
+            extra_headers=extra_hdrs,
+        )
+        if probe_resp is not None and probe_resp.status_code == 200:
+            probe_final = str(probe_resp.url or recent_cand)
+            probe_parts = urlsplit(probe_final)
+            probe_host = (probe_parts.hostname or "").lower().removeprefix("www.")
+            host_ok = bool(probe_host) and (conn.matches_host(probe_host) or (bool(base_host) and probe_host == base_host))
+            probe_path_low = (probe_parts.path or "").rstrip("/").lower()
+            prefix_ok = host_ok and ((not base_path_low) or probe_path_low.startswith(base_path_low + "/"))
+            not_listing = not any(tok in probe_path_low for tok in ("/search/", "/popular/"))
+            if prefix_ok and not_listing and ("/recent" in probe_path_low or "/latest" in probe_path_low):
+                probe_rows, _ = parse_catalog_html_items(
+                    probe_resp.text[:_MAX_BODY_BYTES],
+                    conn,
+                    base_url=probe_final,
+                    current_page=1,
+                )
+                probe_items = _convert_rows(probe_rows)
+                if probe_items:
+                    resolved_feed_url = probe_final
+                    fetch_url = probe_final
+                    response = probe_resp
+                    pre_parsed_items = probe_items
+        if response is None:
+            resolved_feed_url = base_clean_url
+            fetch_url = base_clean_url
+
     if response is None:
-        return CreatorFetchResult(items=[], etag=etag, last_modified=last_modified, adapter="catalog_entity", tier="tier_b", http_status=0)
+        response = await _conditional_get(
+            fetch_url,
+            client=client,
+            etag=etag,
+            last_modified=last_modified,
+            extra_headers=extra_hdrs,
+        )
+    if response is None:
+        return CreatorFetchResult(
+            items=[],
+            etag=etag,
+            last_modified=last_modified,
+            adapter="catalog_entity",
+            resolved_feed_url=resolved_feed_url,
+            tier="tier_b",
+            http_status=0,
+        )
 
     new_etag = response.headers.get("ETag") or response.headers.get("etag") or etag
     new_lm = response.headers.get("Last-Modified") or response.headers.get("last-modified") or last_modified
@@ -1845,88 +2105,58 @@ async def fetch_catalog_entity_head(
             last_modified=new_lm,
             not_modified=True,
             adapter="catalog_entity",
+            resolved_feed_url=resolved_feed_url,
             tier="tier_b",
             http_status=304,
         )
     if response.status_code != 200:
-        return CreatorFetchResult(items=[], etag=etag, last_modified=last_modified, adapter="catalog_entity", tier="tier_b", http_status=response.status_code)
-
-    final_url = str(response.url or url)
-    final_path_low = (urlsplit(final_url).path or "").lower()
-    req_path_low = (urlsplit(url).path or "").lower()
-    if any(tok in final_path_low for tok in ("/search/", "/popular/")) and not any(
-        tok in req_path_low for tok in ("/search/", "/popular/")
-    ):
-        logger.warning("[NOTIF-WATCH] catalog_entity redirected %s -> %s (rejecting)", url, final_url)
         return CreatorFetchResult(
             items=[],
             etag=etag,
             last_modified=last_modified,
             adapter="catalog_entity",
+            resolved_feed_url=resolved_feed_url,
+            tier="tier_b",
+            http_status=response.status_code,
+        )
+
+    final_url = str(response.url or fetch_url)
+    final_path_low = (urlsplit(final_url).path or "").lower()
+    req_path_low = (urlsplit(base_clean_url).path or "").lower()
+    if any(tok in final_path_low for tok in ("/search/", "/popular/")) and not any(
+        tok in req_path_low for tok in ("/search/", "/popular/")
+    ):
+        logger.warning("[NOTIF-WATCH] catalog_entity redirected %s -> %s (rejecting)", fetch_url, final_url)
+        return CreatorFetchResult(
+            items=[],
+            etag=etag,
+            last_modified=last_modified,
+            adapter="catalog_entity",
+            resolved_feed_url=base_clean_url,
             tier="tier_b",
             http_status=0,
             error_detail="redirected_to_listing",
         )
 
-    _INVALID_CATALOG_NUM_IDS = frozenset({360, 480, 720, 1080, 1440, 2160, 4320})
+    if pre_parsed_items is not None:
+        items = pre_parsed_items
+    else:
+        raw_items, _ = parse_catalog_html_items(response.text[:_MAX_BODY_BYTES], conn, base_url=final_url, current_page=1)
+        items = _convert_rows(raw_items)
 
-    def _extract_catalog_numeric_id(item_url_str: str) -> int | None:
-        path_str = urlsplit(item_url_str).path
-        for m in re.finditer(r"(\d{4,12})(?:[-/]|$)", path_str):
-            raw_num = m.group(1)
-            val = int(raw_num)
-            if val in _INVALID_CATALOG_NUM_IDS:
-                continue
-            if len(raw_num) == 4 and 1990 <= val <= 2099:
-                continue
-            return val
-        return None
-
-    raw_items, _ = parse_catalog_html_items(response.text[:_MAX_BODY_BYTES], conn, base_url=final_url, current_page=1)
-    items: list[WatchedContentItem] = []
-    for row in raw_items:
-        item_url = str(row.get("albumUrl") or row.get("originalUrl") or "").strip()
-        if not item_url:
-            continue
-        item_id = str(row.get("id") or item_url).strip()
-        is_gif = row.get("type") == "gif" or row.get("mediaType") == "gif"
-        num_id = _extract_catalog_numeric_id(item_url)
-        raw_cnt = row.get("photoCount")
-        pub = parse_published_at(row.get("publishedAt"), now=now)
-        date_prec = str(row.get("publicationDatePrecision") or ("exact" if pub is not None else "unknown"))
-        if pub is None:
-            date_prec = "unknown"
-        items.append(
-            WatchedContentItem(
-                item_id=item_id,
-                title=str(row.get("title") or "").strip()[:180],
-                url=item_url,
-                published_at=pub,
-                thumbnail_url=str(row.get("previewHdUrl") or row.get("thumbnail") or "").strip(),
-                kind="gif" if is_gif else "album",
-                section="gifs" if is_gif else "albums",
-                date_precision=date_prec,
-                numeric_id=num_id,
-                author_name=str(row.get("creatorName") or "").strip(),
-                media_count=int(raw_cnt) if isinstance(raw_cnt, int) and raw_cnt > 0 else None,
-            )
-        )
-
-    is_explicit_recent = "/recent" in urlsplit(url).path.lower() or "/latest" in urlsplit(url).path.lower()
-    has_verified_dates = any(it.published_at is not None for it in items)
-    order_mode = (
-        "verified_latest"
-        if (has_verified_dates or is_explicit_recent or conn.root_mode == "latest_feed")
-        else "unverified_top"
-    )
+    resolved_path_low = (urlsplit(resolved_feed_url).path or "").lower()
+    is_explicit_recent = "/recent" in resolved_path_low or "/latest" in resolved_path_low
+    has_verified_dates = bool(items) and sum(1 for it in items if it.published_at is not None) > (len(items) / 2)
+    order_mode = "verified_latest" if (has_verified_dates or is_explicit_recent) else "non_chronological"
     return CreatorFetchResult(
         items=items,
         etag=new_etag,
         last_modified=new_lm,
         not_modified=False,
         adapter="catalog_entity",
-        is_chronological=True,
+        is_chronological=(order_mode == "verified_latest"),
         section_orders={"albums": order_mode, "gifs": order_mode},
+        resolved_feed_url=resolved_feed_url,
         tier="tier_b",
         http_status=200,
     )
@@ -2827,7 +3057,8 @@ async def fetch_forum_member(
     uid = _extract_forum_member_uid(path_and_q)
     if not uid or not parts.scheme or not parts.netloc:
         return CreatorFetchResult(items=[], etag=etag, last_modified=last_modified, adapter="forum_member", tier="tier_b")
-    is_xf_member = "/members/" in parts.path.lower()
+    # XenForo uses /members/username.12345/; vBulletin (e.g. ViperGirls) uses /members/12345-username (even if username contains .digits) or member.php?u=12345
+    is_xf_member = bool(re.search(r"/members/(?!\d+-)[^/?#]+\.\d+(?:/|$)", parts.path, re.I))
     if is_xf_member:
         search_url = f"{parts.scheme}://{parts.netloc}/search/member?user_id={uid}&content=thread"
     else:
@@ -2930,7 +3161,14 @@ async def fetch_creator_recent_items(
     if adapter == "forum_member":
         return await fetch_forum_member(url, etag=etag, last_modified=last_modified, client=client, now=now)
     if adapter == "catalog_entity":
-        return await fetch_catalog_entity_head(url, etag=etag, last_modified=last_modified, client=client, now=now)
+        return await fetch_catalog_entity_head(
+            url,
+            etag=etag,
+            last_modified=last_modified,
+            known_feed_url=known_feed_url,
+            client=client,
+            now=now,
+        )
     return await fetch_generic_portal_head(
         url,
         etag=etag,

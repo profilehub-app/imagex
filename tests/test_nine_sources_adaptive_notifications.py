@@ -455,7 +455,7 @@ async def test_archetype_5_gallery_catalog_api_layer3_photo_count_and_detail():
         conn = connector_registry.find_connector_for_url(model_url)
         assert conn is not None and conn.root_mode == "api_list"
         assert r1.adapter == "catalog_entity"
-        assert r1.section_orders["albums"] == "unverified_top"
+        assert r1.section_orders["albums"] == "non_chronological"
 
         rep1 = evaluate_target_changes(r1.items, seen_ids_by_section={}, section_orders=r1.section_orders, now=NOW)
         assert rep1.is_first_scan is True
