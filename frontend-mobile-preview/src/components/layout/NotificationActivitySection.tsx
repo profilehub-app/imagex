@@ -19,6 +19,7 @@ import {
   type BackgroundActivityStatus,
 } from '../../services/backgroundActivityStore';
 import { useBackgroundActivities } from '../../hooks/useBackgroundActivities';
+import { isIosWebKit } from '../../services/musicAudioGraph';
 import { formatFileSize } from '../../utils/formatters';
 import { translations } from '../../i18n/translations';
 import type { ExtractionJob, ViewId } from '../../types';
@@ -248,6 +249,10 @@ export const NotificationActivitySection: React.FC<NotificationActivitySectionPr
   if (items.length === 0) return null;
 
   const activeCount = items.filter((item) => ACTIVE_SET.has(item.status)).length;
+  const hasActiveTransfer = items.some(
+    (item) => item.status === 'running' || item.status === 'queued',
+  );
+  const showIosKeepOpenHint = hasActiveTransfer && isIosWebKit();
   const finishedClientCount = clientItems.filter((item) => !ACTIVE_SET.has(item.status)).length;
   const finishedJobIds = jobs
     .filter(
@@ -311,6 +316,12 @@ export const NotificationActivitySection: React.FC<NotificationActivitySectionPr
         )}
       </div>
 
+      {showIosKeepOpenHint && (
+        <p className="text-[11px] leading-snug text-amber-300/90 px-0.5 truncate" title={t.activityIosKeepOpenHint}>
+          {t.activityIosKeepOpenHint}
+        </p>
+      )}
+
       <div className="space-y-2">
         {items.map((item) => {
           const kind = getKindMeta(item.kind, t);
@@ -332,7 +343,15 @@ export const NotificationActivitySection: React.FC<NotificationActivitySectionPr
             statsParts.push(`${item.percent}%`);
           }
           const canOpen = Boolean(item.onOpen || item.musicRoute || item.linkViewId);
-          const showControls = Boolean(item.onPause || item.onResume || item.onCancel || item.onRetry || canOpen || item.onDismiss);
+          const showControls = Boolean(
+            item.onPause ||
+              item.onResume ||
+              item.onCancel ||
+              item.onRetry ||
+              item.onRestartFromScratch ||
+              canOpen ||
+              item.onDismiss,
+          );
 
           return (
             <article
@@ -389,6 +408,15 @@ export const NotificationActivitySection: React.FC<NotificationActivitySectionPr
                 </div>
               )}
 
+              {item.status === 'failed' && item.errorMessage && (
+                <p
+                  data-testid="activity-error-message"
+                  className="text-[11.5px] leading-snug text-rose-300 bg-rose-500/10 border border-rose-500/25 rounded-xl px-2.5 py-2 break-words line-clamp-3"
+                >
+                  {item.errorMessage}
+                </p>
+              )}
+
               {showControls && (
                 <div className="flex flex-wrap items-center justify-between gap-1.5 pt-0.5">
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -420,6 +448,16 @@ export const NotificationActivitySection: React.FC<NotificationActivitySectionPr
                       >
                         <RotateCcw size={12} aria-hidden="true" />
                         <span>{t.activityRetry || 'Retry'}</span>
+                      </button>
+                    )}
+                    {item.onRestartFromScratch && (
+                      <button
+                        type="button"
+                        onClick={item.onRestartFromScratch}
+                        className="h-8 px-2.5 rounded-lg inline-flex items-center justify-center gap-1 border border-rose-500/35 bg-rose-500/10 hover:bg-rose-500/20 text-[11px] font-semibold text-rose-200 leading-tight transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        <RotateCcw size={12} aria-hidden="true" />
+                        <span>{t.activityRestartFromScratch}</span>
                       </button>
                     )}
                     {item.onCancel && (

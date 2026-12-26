@@ -19,6 +19,7 @@ import {
   Pencil,
   Play,
   Plus,
+  RotateCcw,
   Search,
   SkipBack,
   SkipForward,
@@ -60,8 +61,10 @@ import {
   type BatchOfflineProgress,
   getOfflineTimelineVideoIds,
   getOfflineTimelineWatchMeta,
+  getPendingPlaylistOfflineQueues,
   hydrateOfflineTimelineThumbnails,
   isTimelinePlaylistSaveableItem,
+  retryFailedPlaylistOffline,
   saveTimelinePlaylistOffline,
   TIMELINE_PLAYLIST_OFFLINE_CHANGED_EVENT,
   timelineOfflineVideoId,
@@ -170,6 +173,7 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
   const [offlineVideoIds, setOfflineVideoIds] = useState<Set<string>>(() => new Set());
   const [offlineThumbUrls, setOfflineThumbUrls] = useState<Record<string, string>>({});
   const [offlineBatchProgress, setOfflineBatchProgress] = useState<BatchOfflineProgress | null>(null);
+  const [failedQueueCounts, setFailedQueueCounts] = useState<Record<string, number>>({});
   const [offlineQualityPrompt, setOfflineQualityPrompt] = useState<{
     playlist: LibraryPlaylist;
     subsetItems?: LibraryMediaItem[];
@@ -207,6 +211,19 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
   const [moveNewPlaylistName, setMoveNewPlaylistName] = useState('');
   const [autoAdvancePlaylist, setAutoAdvancePlaylist] = useState(true);
 
+  const syncFailedQueueCounts = () => {
+    try {
+      const nextCounts: Record<string, number> = {};
+      for (const entry of getPendingPlaylistOfflineQueues()) {
+        const failedCount = entry.items.filter((it) => it.status === 'failed').length;
+        if (failedCount > 0) nextCounts[entry.playlistId] = failedCount;
+      }
+      setFailedQueueCounts(nextCounts);
+    } catch {
+      // Ignore storage read errors.
+    }
+  };
+
   useEffect(() => {
     let active = true;
     const refresh = () => {
@@ -215,6 +232,7 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
           if (active) setOfflineVideoIds(ids);
         })
         .catch(() => undefined);
+      if (active) syncFailedQueueCounts();
     };
     refresh();
     window.addEventListener(TIMELINE_PLAYLIST_OFFLINE_CHANGED_EVENT, refresh);
@@ -602,6 +620,42 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
     } catch {
       // ignore
     }
+    syncFailedQueueCounts();
+    if (result.savedIds.length > 0) {
+      addNotification({
+        type: 'success',
+        title: playlist.name,
+        message: t.offlineSavedToast.replace('{count}', String(result.savedIds.length)),
+      });
+    }
+    if (result.failedItems.length > 0) {
+      addNotification({
+        type: 'warning',
+        title: playlist.name,
+        message: t.offlineSaveFailedToast.replace('{failed}', String(result.failedItems.length)),
+      });
+    }
+    window.setTimeout(() => {
+      setOfflineBatchProgress((prev) => (prev?.done ? null : prev));
+    }, 2500);
+  };
+
+  const handleRetryFailedOffline = async (playlist: LibraryPlaylist) => {
+    if (offlineBatchProgress && !offlineBatchProgress.done) return;
+    const controller = new AbortController();
+    offlineAbortRef.current = controller;
+    const result = await retryFailedPlaylistOffline(playlist.id, {
+      onProgress: (progress) => setOfflineBatchProgress(progress),
+      signal: controller.signal,
+    });
+    offlineAbortRef.current = null;
+    try {
+      const refreshed = await getOfflineTimelineVideoIds();
+      setOfflineVideoIds(refreshed);
+    } catch {
+      // ignore
+    }
+    syncFailedQueueCounts();
     if (result.savedIds.length > 0) {
       addNotification({
         type: 'success',
@@ -889,6 +943,23 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
                               .replace('{completed}', String(offlineBatchProgress.completed))
                               .replace('{total}', String(offlineBatchProgress.total))
                           : t.saveAllOffline}
+                      </span>
+                    </button>
+                  )}
+                  {(failedQueueCounts[selectedPlaylist.id] ?? 0) > 0 && (
+                    <button
+                      type="button"
+                      data-playlist-retry-failed
+                      disabled={Boolean(offlineBatchProgress && !offlineBatchProgress.done)}
+                      onClick={() => void handleRetryFailedOffline(selectedPlaylist)}
+                      className="h-9 inline-flex items-center justify-center gap-1.5 px-3.5 rounded-full bg-rose-500/15 border border-rose-500/35 hover:bg-rose-500/25 text-xs font-semibold text-rose-200 disabled:opacity-60 leading-tight transition-colors"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>
+                        {(t.retryFailedOfflineCount || t.retryFailedOffline).replace(
+                          '{count}',
+                          String(failedQueueCounts[selectedPlaylist.id]),
+                        )}
                       </span>
                     </button>
                   )}

@@ -6,6 +6,86 @@ import {
   removeBackgroundActivity,
   upsertBackgroundActivity,
 } from './backgroundActivityStore';
+import {
+  hold as holdWakeLock,
+  reacquireIfHeld as reacquireWakeLockIfHeld,
+  release as releaseWakeLock,
+} from './screenWakeLock';
+
+export type OfflineVideoErrorCode =
+  | 'NO_PROGRESS_EXHAUSTED'
+  | 'OPFS_LOCKED'
+  | 'OPFS_CAPABILITY'
+  | 'CACHE_VERSION_MISMATCH'
+  | 'URL_EXPIRED'
+  | 'NETWORK_TRANSIENT';
+
+export class OfflineVideoPausedError extends Error {
+  constructor(message = 'offline_video_paused') {
+    super(message);
+    this.name = 'OfflineVideoPausedError';
+  }
+}
+
+export class OfflineVideoTypedError extends Error {
+  readonly errorCode: OfflineVideoErrorCode;
+  readonly causeError?: unknown;
+
+  constructor(errorCode: OfflineVideoErrorCode, message?: string, causeError?: unknown) {
+    super(message || errorCode);
+    this.name = 'OfflineVideoTypedError';
+    this.errorCode = errorCode;
+    this.causeError = causeError;
+  }
+}
+
+export function getOfflineVideoErrorCode(err: unknown): string | undefined {
+  if (!err || typeof err !== 'object') return undefined;
+  const code = (err as { errorCode?: unknown }).errorCode;
+  return typeof code === 'string' && code ? code : undefined;
+}
+
+export function isOpfsLockError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const name = (err as { name?: string }).name || '';
+  const code = getOfflineVideoErrorCode(err);
+  return name === 'InvalidStateError' || name === 'NoModificationAllowedError' || code === 'OPFS_LOCKED';
+}
+
+export function isQuotaExceededError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  return (err as { name?: string }).name === 'QuotaExceededError';
+}
+
+export function isCacheVersionMismatchError(err: unknown): boolean {
+  return getOfflineVideoErrorCode(err) === 'CACHE_VERSION_MISMATCH';
+}
+
+/**
+ * Formats an `If-Range` header using a strong ETag VERBATIM (never double-quoted
+ * and never weak `W/`). Falls back to `Last-Modified` if no strong ETag exists.
+ */
+export function buildIfRangeHeader(
+  etag?: string | null,
+  lastModified?: string | null,
+): string | undefined {
+  const cleanEtag = typeof etag === 'string' ? etag.trim() : '';
+  if (cleanEtag && !/^W\//i.test(cleanEtag)) {
+    return cleanEtag;
+  }
+  const cleanLastMod = typeof lastModified === 'string' ? lastModified.trim() : '';
+  return cleanLastMod || undefined;
+}
+
+export const MAX_NO_PROGRESS_RETRIES = 3;
+export const DEFAULT_CHUNK_BYTES = 4 * 1024 * 1024; // 4 MiB
+export const FALLBACK_CHUNK_BYTES = 2 * 1024 * 1024; // 2 MiB
+export const DEFAULT_CHUNK_TIMEOUT_MS = 15_000;
+export const FALLBACK_CHUNK_TIMEOUT_MS = 20_000;
+export const TIMEOUTS_BEFORE_CHUNK_DOWNGRADE = 2;
+export const RESUME_COALESCE_MS = 220;
+const OFFLINE_PREPARE_GLOBAL_TIMEOUT_MS = 10 * 60 * 1000; // 10 min global cap on /prepare polling
+const MAX_CHUNKS_PER_RUN_SAFETY = 500_000;
 
 export const VIDEO_OFFLINE_DB_NAME = 'imagex-offline-videos';
 export const VIDEO_OFFLINE_CHANGED_EVENT = 'imagex:video-offline-changed';
@@ -151,7 +231,27 @@ async function deleteOpfsFileQuietly(fileName?: string): Promise<void> {
   }
 }
 
+const activeOpfsWriters = new Set<string>();
+const activeOpfsWriterClosePromises = new Map<string, Promise<void>>();
+
+async function getOpfsFileSize(fileName: string): Promise<number | null> {
+  if (!fileName) return null;
+  try {
+    const dir = await getOpfsVideosDirHandle();
+    if (!dir) return null;
+    const handle = await dir.getFileHandle(fileName, { create: false });
+    const file = await handle.getFile();
+    return typeof file?.size === 'number' && Number.isFinite(file.size) ? file.size : null;
+  } catch {
+    return null;
+  }
+}
+
 async function readOpfsVideoFile(fileName: string, mimeType: string): Promise<Blob | undefined> {
+  const pendingClose = activeOpfsWriterClosePromises.get(fileName);
+  if (pendingClose) {
+    await pendingClose.catch(() => undefined);
+  }
   try {
     const dir = await getOpfsVideosDirHandle();
     if (!dir) return undefined;
@@ -256,12 +356,14 @@ export interface PersistedPausedOpfsTask {
   video: VideoItem;
   opfsFileName: string;
   receivedBytes: number;
+  committedBytes: number;
   expectedTotalBytes: number;
   mimeType: string;
   etag: string | null;
   lastModified: string | null;
   effectiveStreamUrl?: string;
   quality?: OfflineVideoQuality;
+  noProgressRetries?: number;
   savedAt: number;
   pausedByUser: boolean;
 }
@@ -278,8 +380,23 @@ function readPersistedPausedOpfsTasks(): Record<string, PersistedPausedOpfsTask>
       if (!value || typeof value !== 'object') continue;
       const entry = value as Partial<PersistedPausedOpfsTask>;
       if (!entry.id || !entry.video || !entry.opfsFileName) continue;
+      const hasCommittedField =
+        typeof entry.committedBytes === 'number' && Number.isFinite(entry.committedBytes);
+      const legacyReceived =
+        typeof entry.receivedBytes === 'number' && Number.isFinite(entry.receivedBytes)
+          ? Math.max(0, Math.floor(entry.receivedBytes))
+          : 0;
+      const committed = hasCommittedField
+        ? Math.max(0, Math.floor(entry.committedBytes!))
+        : legacyReceived;
       out[key] = {
         ...(entry as PersistedPausedOpfsTask),
+        receivedBytes: committed,
+        committedBytes: committed,
+        noProgressRetries:
+          typeof entry.noProgressRetries === 'number' && Number.isFinite(entry.noProgressRetries)
+            ? Math.max(0, Math.floor(entry.noProgressRetries))
+            : 0,
         // Legacy entries without pausedByUser default to false so interrupted downloads can auto-resume.
         pausedByUser: entry.pausedByUser === true,
       };
@@ -290,22 +407,67 @@ function readPersistedPausedOpfsTasks(): Record<string, PersistedPausedOpfsTask>
   }
 }
 
+function hasLegacyMissingCommittedBytes(videoId: string): boolean {
+  if (typeof localStorage === 'undefined') return false;
+  try {
+    const raw = localStorage.getItem(PAUSED_OPFS_TASKS_KEY);
+    if (!raw) return false;
+    const parsed = JSON.parse(raw);
+    const entry = parsed?.[videoId];
+    return Boolean(entry && typeof entry === 'object' && typeof entry.committedBytes !== 'number');
+  } catch {
+    return false;
+  }
+}
+
+async function reconcileLegacyPersistedTask(
+  entry: PersistedPausedOpfsTask,
+): Promise<PersistedPausedOpfsTask | null> {
+  if (!hasLegacyMissingCommittedBytes(entry.id)) {
+    return entry;
+  }
+  const actualSize = await getOpfsFileSize(entry.opfsFileName);
+  if (actualSize === null || actualSize <= 0) {
+    clearPersistedPausedOpfsTask(entry.id);
+    return null;
+  }
+  const reconciledBytes = entry.receivedBytes > 0 ? Math.min(entry.receivedBytes, actualSize) : actualSize;
+  const updated: PersistedPausedOpfsTask = {
+    ...entry,
+    receivedBytes: reconciledBytes,
+    committedBytes: reconciledBytes,
+  };
+  if (typeof localStorage !== 'undefined') {
+    try {
+      const all = readPersistedPausedOpfsTasks();
+      all[entry.id] = updated;
+      localStorage.setItem(PAUSED_OPFS_TASKS_KEY, JSON.stringify(all));
+    } catch {
+      // Ignore quota errors while migrating legacy metadata.
+    }
+  }
+  return updated;
+}
+
 function persistPausedOpfsTask(task: VideoSaveTask, pausedByUserOverride?: boolean): void {
   if (typeof localStorage === 'undefined') return;
-  if (task.storageBackend !== 'opfs' || !task.opfsFileName || task.receivedBytes <= 0) return;
+  const committed = Math.max(0, Math.floor(task.committedBytes || 0));
+  if (task.storageBackend !== 'opfs' || !task.opfsFileName || committed <= 0) return;
   try {
     const all = readPersistedPausedOpfsTasks();
     all[task.video.id] = {
       id: task.video.id,
       video: task.video,
       opfsFileName: task.opfsFileName,
-      receivedBytes: task.receivedBytes,
+      receivedBytes: committed,
+      committedBytes: committed,
       expectedTotalBytes: task.expectedTotalBytes,
       mimeType: task.mimeType,
       etag: task.etag ?? null,
       lastModified: task.lastModified ?? null,
       effectiveStreamUrl: task.effectiveStreamUrl,
       quality: task.quality,
+      noProgressRetries: task.noProgressRetries,
       savedAt: Date.now(),
       pausedByUser: pausedByUserOverride ?? task.pausedByUser,
     };
@@ -315,19 +477,35 @@ function persistPausedOpfsTask(task: VideoSaveTask, pausedByUserOverride?: boole
   }
 }
 
-function persistActiveOpfsTasksForSuspension(): void {
-  for (const task of videoTasks.values()) {
-    if (
-      task.running &&
-      !task.cancelledByUser &&
-      !task.pausedByUser &&
-      task.storageBackend === 'opfs' &&
-      task.opfsFileName &&
-      task.receivedBytes > 0
-    ) {
-      persistPausedOpfsTask(task, false);
+let suspendInFlight: Promise<void> | null = null;
+
+function suspendActiveOpfsTasks(): Promise<void> {
+  if (suspendInFlight) return suspendInFlight;
+  const tasksToSuspend = Array.from(videoTasks.values()).filter(
+    (task) => task.running && !task.cancelledByUser && !task.pausedByUser,
+  );
+  if (tasksToSuspend.length === 0) return Promise.resolve();
+
+  const work = Promise.all(
+    tasksToSuspend.map(async (task) => {
+      task.suspendedBySystem = true;
+      task.controller?.abort();
+      if (task.suspendPromise) {
+        await task.suspendPromise.catch(() => undefined);
+      }
+      if (task.storageBackend === 'opfs' && task.opfsFileName && task.committedBytes > 0) {
+        persistPausedOpfsTask(task, false);
+      }
+    }),
+  ).then(() => undefined);
+
+  suspendInFlight = work;
+  void work.finally(() => {
+    if (suspendInFlight === work) {
+      suspendInFlight = null;
     }
-  }
+  });
+  return work;
 }
 
 function clearPersistedPausedOpfsTask(videoId: string): void {
@@ -344,28 +522,41 @@ function clearPersistedPausedOpfsTask(videoId: string): void {
 
 export async function sweepOrphanOpfsVideoFiles(): Promise<number> {
   try {
+    // Snapshot live writers, tasks, and persisted metadata BEFORE awaiting any IDB read (prevents TOCTOU).
+    const snapshotKeep = new Set<string>();
+    const collectLiveKeep = (target: Set<string>) => {
+      for (const name of activeOpfsWriters) {
+        if (name) target.add(name);
+      }
+      for (const t of videoTasks.values()) {
+        if (t.opfsFileName && (t.running || t.status === 'paused' || t.status === 'running')) {
+          target.add(t.opfsFileName);
+        }
+      }
+      const persisted = readPersistedPausedOpfsTasks();
+      for (const p of Object.values(persisted)) {
+        if (p?.opfsFileName) target.add(p.opfsFileName);
+      }
+    };
+    collectLiveKeep(snapshotKeep);
+
     const dir = (await getOpfsVideosDirHandle()) as (FileSystemDirectoryHandle & {
       keys?: () => AsyncIterableIterator<string>;
     }) | null;
     if (!dir || typeof dir.keys !== 'function') return 0;
+
     const records = await listOfflineVideos();
-    const keep = new Set<string>();
     for (const r of records) {
-      if (r.opfsFileName) keep.add(r.opfsFileName);
+      if (r.opfsFileName) snapshotKeep.add(r.opfsFileName);
     }
-    for (const t of videoTasks.values()) {
-      if (t.opfsFileName && (t.running || t.status === 'paused' || t.status === 'running')) {
-        keep.add(t.opfsFileName);
-      }
-    }
-    const persisted = readPersistedPausedOpfsTasks();
-    for (const p of Object.values(persisted)) {
-      if (p?.opfsFileName) keep.add(p.opfsFileName);
-    }
+    // Re-collect live references after await so newly spawned writers are also protected.
+    collectLiveKeep(snapshotKeep);
+
     let removed = 0;
     for await (const name of dir.keys()) {
-      if (keep.has(name)) continue;
+      if (snapshotKeep.has(name)) continue;
       if (!name.startsWith('vid_')) continue;
+      if (activeOpfsWriters.has(name)) continue;
       try {
         await dir.removeEntry(name);
         removed += 1;
@@ -386,6 +577,17 @@ export async function listOfflineVideos(): Promise<OfflineVideoRecord[]> {
 export async function listOfflineVideoIds(): Promise<Set<string>> {
   const records = await listOfflineVideos();
   return new Set(records.map((item) => item.id));
+}
+
+export async function getOfflineVideoThumbnailBlob(id: string): Promise<Blob | undefined> {
+  try {
+    const rawBlobs = await readStore<StoredOfflineVideoBlobs | undefined>('blobs', (store) =>
+      store.get(id),
+    );
+    return blobFromStoredEntry(rawBlobs?.thumbnail, 'image/jpeg');
+  } catch {
+    return undefined;
+  }
 }
 
 export async function getOfflineVideoBlobs(id: string): Promise<OfflineVideoBlobs | undefined> {
@@ -448,19 +650,24 @@ interface VideoSaveTask {
   running: boolean;
   status: 'running' | 'paused' | 'completed' | 'failed' | 'cancelled';
   pausedByUser: boolean;
+  suspendedBySystem?: boolean;
   cancelledByUser: boolean;
   pendingResume?: boolean;
   controller: AbortController | null;
+  suspendPromise?: Promise<void> | null;
   storageBackend: 'opfs' | 'idb' | null;
   opfsFileName?: string;
   chunks: BlobPart[];
   receivedBytes: number;
+  committedBytes: number;
   expectedTotalBytes: number;
   mimeType: string;
   etag?: string | null;
   lastModified?: string | null;
   effectiveStreamUrl?: string;
   quality?: OfflineVideoQuality;
+  noProgressRetries: number;
+  versionMismatchRetried?: boolean;
   lastPercent: number;
   onProgress?: (percent: number) => void;
   waiters: Array<{ resolve: () => void; reject: (err: unknown) => void }>;
@@ -469,6 +676,9 @@ interface VideoSaveTask {
 const videoTasks = new Map<string, VideoSaveTask>();
 const saveEpochs = new Map<string, number>();
 const WORKER_ABORT_TIMEOUT_MS = 2500;
+const WORKER_OPEN_TIMEOUT_MS = 10_000;
+const WORKER_CHUNK_TIMEOUT_MS = 15_000;
+const WORKER_CLOSE_TIMEOUT_MS = 10_000;
 
 function parseContentRangeHeader(header: string | null): { start: number; end: number; total: number | null } | null {
   if (!header) return null;
@@ -654,128 +864,389 @@ async function streamResponseToOpfs(
   }
 }
 
-async function streamResponseToOpfsViaWorker(
-  response: Response,
-  fileName: string,
-  expectedTotal: number,
-  options: {
-    resumeAt: number;
-    shouldPause: () => boolean;
-    onBytes: (received: number) => void;
-    onProgress?: (percent: number) => void;
-    onBodyTouched?: () => void;
-    signal?: AbortSignal;
-  },
-): Promise<StreamResult> {
-  const { resumeAt, shouldPause, onBytes, onProgress, onBodyTouched, signal } = options;
-  if (typeof Worker === 'undefined') {
-    throw new Error('worker_unavailable');
-  }
-  const worker = new Worker(new URL('./videoOfflineOpfsWorker.ts', import.meta.url), {
-    type: 'module',
-  });
-  let nextId = 1;
-  let workerFailed = false;
-  let terminated = false;
-  const pending = new Map<number, {
-    resolve: (data: { type: string; received?: number }) => void;
+interface OpfsWorkerResponse {
+  type: string;
+  id: number;
+  downloadId?: string;
+  generation?: number;
+  committedBytes?: number;
+  received?: number;
+  message?: string;
+  errorName?: string;
+  errorCode?: string;
+}
+
+export interface OpfsWorkerLike {
+  postMessage: (message: unknown, transfer?: Transferable[]) => void;
+  terminate: () => void;
+  onmessage: ((event: MessageEvent<OpfsWorkerResponse>) => void) | null;
+  onerror: ((event: { message?: string } | ErrorEvent) => void) | null;
+  onmessageerror: ((event: MessageEvent) => void) | null;
+}
+
+type OpfsWorkerFactory = () => OpfsWorkerLike;
+
+let customOpfsWorkerFactory: OpfsWorkerFactory | null = null;
+let sharedOpfsWorker: OpfsWorkerLike | null = null;
+let sharedOpfsWorkerBroken = false;
+let sharedWorkerNextId = 1;
+let sharedWorkerNextGen = 1;
+const sharedWorkerPending = new Map<
+  number,
+  {
+    resolve: (data: OpfsWorkerResponse) => void;
     reject: (err: Error) => void;
-  }>();
+    cleanup: () => void;
+  }
+>();
 
-  const rejectAll = (err: Error) => {
-    for (const entry of pending.values()) {
-      entry.reject(err);
+export function setOpfsWorkerFactoryForTests(factory: OpfsWorkerFactory | null): void {
+  resetSharedOpfsWorker();
+  customOpfsWorkerFactory = factory;
+}
+
+function reconstructWorkerError(msg: OpfsWorkerResponse): Error {
+  const errMessage = msg.message || 'opfs_worker_error';
+  let err: Error & { errorCode?: string };
+  if (msg.errorName && typeof DOMException === 'function') {
+    try {
+      err = new DOMException(errMessage, msg.errorName) as unknown as Error & { errorCode?: string };
+    } catch {
+      err = new Error(errMessage) as Error & { errorCode?: string };
+      err.name = msg.errorName;
     }
-    pending.clear();
-  };
+  } else {
+    err = new Error(errMessage) as Error & { errorCode?: string };
+    if (msg.errorName) err.name = msg.errorName;
+  }
+  if (msg.errorCode) {
+    err.errorCode = msg.errorCode;
+  }
+  return err;
+}
 
-  const terminateWorker = () => {
-    if (terminated) return;
-    terminated = true;
-    rejectAll(new Error('opfs_worker_terminated'));
-    worker.terminate();
-  };
+function resetSharedOpfsWorker(reason?: Error): void {
+  const worker = sharedOpfsWorker;
+  sharedOpfsWorker = null;
+  sharedOpfsWorkerBroken = false;
+  const err = reason || new Error('opfs_worker_terminated');
+  for (const entry of sharedWorkerPending.values()) {
+    entry.cleanup();
+    entry.reject(err);
+  }
+  sharedWorkerPending.clear();
+  if (worker) {
+    try {
+      worker.terminate();
+    } catch {
+      // Ignore terminate errors.
+    }
+  }
+}
 
-  worker.onmessage = (event: MessageEvent<{ type: string; id: number; received?: number; message?: string }>) => {
+function canUseOpfsWorker(): boolean {
+  return Boolean(customOpfsWorkerFactory) || typeof Worker === 'function';
+}
+
+function getSharedOpfsWorker(): OpfsWorkerLike {
+  if (sharedOpfsWorker && !sharedOpfsWorkerBroken) {
+    return sharedOpfsWorker;
+  }
+  const factory =
+    customOpfsWorkerFactory ??
+    (() =>
+      new Worker(new URL('./videoOfflineOpfsWorker.ts', import.meta.url), {
+        type: 'module',
+      }) as unknown as OpfsWorkerLike);
+  const worker = factory();
+  sharedOpfsWorker = worker;
+  sharedOpfsWorkerBroken = false;
+
+  worker.onmessage = (event: MessageEvent<OpfsWorkerResponse>) => {
     const msg = event.data;
-    if (!msg) return;
-    const entry = pending.get(msg.id);
+    if (!msg || typeof msg !== 'object') return;
+    const entry = sharedWorkerPending.get(msg.id);
     if (!entry) return;
-    pending.delete(msg.id);
+    sharedWorkerPending.delete(msg.id);
+    entry.cleanup();
     if (msg.type === 'error') {
-      entry.reject(new Error(msg.message || 'opfs_worker_error'));
+      entry.reject(reconstructWorkerError(msg));
     } else {
       entry.resolve(msg);
     }
   };
   worker.onerror = (event) => {
-    workerFailed = true;
-    const err = new Error(event?.message || 'opfs_worker_load_failed') as Error & { opfsWorkerFailed?: boolean };
+    sharedOpfsWorkerBroken = true;
+    const err = new Error((event as { message?: string })?.message || 'opfs_worker_load_failed') as Error & {
+      opfsWorkerFailed?: boolean;
+      errorCode?: string;
+    };
     err.opfsWorkerFailed = true;
-    rejectAll(err);
+    err.errorCode = 'OPFS_CAPABILITY';
+    resetSharedOpfsWorker(err);
   };
   worker.onmessageerror = () => {
-    workerFailed = true;
-    const err = new Error('opfs_worker_message_error') as Error & { opfsWorkerFailed?: boolean };
+    sharedOpfsWorkerBroken = true;
+    const err = new Error('opfs_worker_message_error') as Error & {
+      opfsWorkerFailed?: boolean;
+      errorCode?: string;
+    };
     err.opfsWorkerFailed = true;
-    rejectAll(err);
+    err.errorCode = 'OPFS_CAPABILITY';
+    resetSharedOpfsWorker(err);
+  };
+  return worker;
+}
+
+function sendToOpfsWorker(
+  payload: Record<string, unknown>,
+  options?: {
+    transfer?: Transferable[];
+    timeoutMs?: number;
+    signal?: AbortSignal;
+  },
+): Promise<OpfsWorkerResponse> {
+  let worker: OpfsWorkerLike;
+  try {
+    worker = getSharedOpfsWorker();
+  } catch (err) {
+    const wrapped = (err instanceof Error ? err : new Error(String(err))) as Error & {
+      opfsWorkerFailed?: boolean;
+      errorCode?: string;
+    };
+    wrapped.opfsWorkerFailed = true;
+    if (!wrapped.errorCode) wrapped.errorCode = 'OPFS_CAPABILITY';
+    return Promise.reject(wrapped);
+  }
+
+  if (options?.signal?.aborted) {
+    return Promise.reject(new DOMException('OPFS request aborted', 'AbortError'));
+  }
+
+  return new Promise<OpfsWorkerResponse>((resolve, reject) => {
+    const id = sharedWorkerNextId++;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const onAbort = () => {
+      if (!sharedWorkerPending.has(id)) return;
+      sharedWorkerPending.delete(id);
+      cleanup();
+      reject(new DOMException('OPFS request aborted', 'AbortError'));
+    };
+    const cleanup = () => {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      options?.signal?.removeEventListener('abort', onAbort);
+    };
+    sharedWorkerPending.set(id, { resolve, reject, cleanup });
+    if (options?.timeoutMs && options.timeoutMs > 0) {
+      timer = setTimeout(() => {
+        if (!sharedWorkerPending.has(id)) return;
+        sharedWorkerPending.delete(id);
+        cleanup();
+        reject(new OfflineVideoTypedError('NETWORK_TRANSIENT', 'opfs_worker_timeout'));
+      }, options.timeoutMs);
+    }
+    options?.signal?.addEventListener('abort', onAbort, { once: true });
+    try {
+      worker.postMessage({ ...payload, id }, options?.transfer || []);
+    } catch (err) {
+      sharedWorkerPending.delete(id);
+      cleanup();
+      reject(err instanceof Error ? err : new Error(String(err)));
+    }
+  });
+}
+
+interface OpfsWriterSession {
+  downloadId: string;
+  generation: number;
+  fileName: string;
+  committedBytes: number;
+  writeChunk: (bytes: Uint8Array, signal?: AbortSignal) => Promise<number>;
+  suspend: () => Promise<number>;
+  close: () => Promise<number>;
+  abort: () => Promise<void>;
+}
+
+async function openOpfsWorkerSession(
+  downloadId: string,
+  fileName: string,
+  resumeAt: number,
+  signal?: AbortSignal,
+): Promise<OpfsWriterSession> {
+  const generation = sharedWorkerNextGen++;
+  activeOpfsWriters.add(fileName);
+  let resolveClosePromise: (() => void) | null = null;
+  const closeDone = new Promise<void>((resolve) => {
+    resolveClosePromise = resolve;
+  });
+  activeOpfsWriterClosePromises.set(fileName, closeDone);
+  let finalized = false;
+  const markReleased = () => {
+    if (finalized) return;
+    finalized = true;
+    activeOpfsWriters.delete(fileName);
+    if (activeOpfsWriterClosePromises.get(fileName) === closeDone) {
+      activeOpfsWriterClosePromises.delete(fileName);
+    }
+    resolveClosePromise?.();
   };
 
-  const send = (
-    payload: Record<string, unknown>,
-    transfer?: Transferable[],
-    timeoutMs?: number,
-  ) =>
-    new Promise<{ type: string; received?: number }>((resolve, reject) => {
-      if (workerFailed || terminated) {
-        reject(new Error('opfs_worker_failed'));
-        return;
-      }
-      const id = nextId++;
-      let timer: number | undefined;
-      const wrappedResolve = (data: { type: string; received?: number }) => {
-        if (timer !== undefined) window.clearTimeout(timer);
-        resolve(data);
-      };
-      const wrappedReject = (err: Error) => {
-        if (timer !== undefined) window.clearTimeout(timer);
-        reject(err);
-      };
-      pending.set(id, { resolve: wrappedResolve, reject: wrappedReject });
-      if (timeoutMs && timeoutMs > 0 && typeof window !== 'undefined') {
-        timer = window.setTimeout(() => {
-          if (pending.has(id)) {
-            pending.delete(id);
-            reject(new Error('opfs_worker_timeout'));
+  try {
+    const opened = await sendToOpfsWorker(
+      {
+        type: 'open',
+        downloadId,
+        generation,
+        dirName: OPFS_VIDEOS_DIR,
+        fileName,
+        resumeAt,
+      },
+      { timeoutMs: WORKER_OPEN_TIMEOUT_MS, signal },
+    );
+    const session: OpfsWriterSession = {
+      downloadId,
+      generation: typeof opened.generation === 'number' ? opened.generation : generation,
+      fileName,
+      committedBytes:
+        typeof opened.committedBytes === 'number' ? opened.committedBytes : resumeAt,
+      async writeChunk(bytes: Uint8Array, chunkSignal?: AbortSignal): Promise<number> {
+        const exactBuffer =
+          bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+            ? bytes.buffer
+            : bytes.slice().buffer;
+        const ack = await sendToOpfsWorker(
+          {
+            type: 'chunk',
+            downloadId: session.downloadId,
+            generation: session.generation,
+            buffer: exactBuffer,
+          },
+          {
+            transfer: [exactBuffer],
+            timeoutMs: WORKER_CHUNK_TIMEOUT_MS,
+            signal: chunkSignal,
+          },
+        );
+        const committed =
+          typeof ack.committedBytes === 'number'
+            ? ack.committedBytes
+            : typeof ack.received === 'number'
+              ? ack.received
+              : session.committedBytes + bytes.byteLength;
+        session.committedBytes = committed;
+        return committed;
+      },
+      async suspend(): Promise<number> {
+        try {
+          const res = await sendToOpfsWorker(
+            {
+              type: 'suspend',
+              downloadId: session.downloadId,
+              generation: session.generation,
+            },
+            { timeoutMs: WORKER_ABORT_TIMEOUT_MS },
+          );
+          if (typeof res.committedBytes === 'number') {
+            session.committedBytes = res.committedBytes;
           }
-        }, timeoutMs);
-      }
-      try {
-        worker.postMessage({ ...payload, id }, transfer || []);
-      } catch (err) {
-        if (timer !== undefined) window.clearTimeout(timer);
-        pending.delete(id);
-        reject(err instanceof Error ? err : new Error(String(err)));
-      }
-    });
+          return session.committedBytes;
+        } finally {
+          markReleased();
+        }
+      },
+      async close(): Promise<number> {
+        try {
+          const res = await sendToOpfsWorker(
+            {
+              type: 'close',
+              downloadId: session.downloadId,
+              generation: session.generation,
+            },
+            { timeoutMs: WORKER_CLOSE_TIMEOUT_MS },
+          );
+          if (typeof res.committedBytes === 'number') {
+            session.committedBytes = res.committedBytes;
+          }
+          return session.committedBytes;
+        } finally {
+          markReleased();
+        }
+      },
+      async abort(): Promise<void> {
+        try {
+          await sendToOpfsWorker(
+            {
+              type: 'abort',
+              downloadId: session.downloadId,
+              generation: session.generation,
+            },
+            { timeoutMs: WORKER_ABORT_TIMEOUT_MS },
+          );
+        } catch {
+          // Best-effort abort.
+        } finally {
+          markReleased();
+        }
+      },
+    };
+    return session;
+  } catch (err) {
+    markReleased();
+    throw err;
+  }
+}
 
-  let opened = false;
-  let openAttempted = false;
+async function streamResponseToOpfsViaWorker(
+  response: Response,
+  fileName: string,
+  expectedTotal: number,
+  options: {
+    downloadId: string;
+    resumeAt: number;
+    shouldPause: () => boolean;
+    shouldSuspend?: () => boolean;
+    onCommitted: (committedBytes: number) => void;
+    onProgress?: (percent: number) => void;
+    onBodyTouched?: () => void;
+    signal?: AbortSignal;
+    existingSession?: OpfsWriterSession | null;
+  },
+): Promise<StreamResult & { session?: OpfsWriterSession | null }> {
+  const {
+    downloadId,
+    resumeAt,
+    shouldPause,
+    shouldSuspend,
+    onCommitted,
+    onProgress,
+    onBodyTouched,
+    signal,
+  } = options;
+  if (!canUseOpfsWorker()) {
+    throw new OfflineVideoTypedError('OPFS_CAPABILITY', 'worker_unavailable');
+  }
+
+  let session: OpfsWriterSession | null = options.existingSession ?? null;
+  let openAttempted = Boolean(session);
   let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
-  let received = resumeAt;
+  let received = session ? session.committedBytes : resumeAt;
   let paused = false;
   try {
-    // Open SyncAccessHandle BEFORE touching response.body so failures fall back cleanly to IndexedDB.
-    openAttempted = true;
-    await send({ type: 'open', dirName: OPFS_VIDEOS_DIR, fileName, resumeAt });
-    opened = true;
+    if (!session) {
+      openAttempted = true;
+      session = await openOpfsWorkerSession(downloadId, fileName, resumeAt, signal);
+      received = session.committedBytes;
+    }
 
     let lastPct = expectedTotal > 0 ? Math.min(99, Math.round((received * 100) / expectedTotal)) : -1;
     if (response.body && typeof response.body.getReader === 'function') {
       onBodyTouched?.();
       reader = response.body.getReader();
       while (true) {
-        if (shouldPause()) {
+        if (shouldPause() || shouldSuspend?.()) {
           paused = true;
           break;
         }
@@ -784,7 +1255,7 @@ async function streamResponseToOpfsViaWorker(
         try {
           readRes = await readChunkWithTimeout(reader);
         } catch (readErr) {
-          if (shouldPause()) {
+          if (shouldPause() || shouldSuspend?.()) {
             paused = true;
             await reader.cancel().catch(() => undefined);
             break;
@@ -794,14 +1265,9 @@ async function streamResponseToOpfsViaWorker(
         if (readRes.done) break;
         const value = readRes.value;
         if (value && value.byteLength > 0) {
-          const chunkLen = value.byteLength;
-          const exactBuffer =
-            value.byteOffset === 0 && value.byteLength === value.buffer.byteLength
-              ? value.buffer
-              : value.slice().buffer;
-          const ack = await send({ type: 'chunk', buffer: exactBuffer }, [exactBuffer]);
-          received = ack.received ?? (received + chunkLen);
-          onBytes(received);
+          const committed = await session.writeChunk(value, signal);
+          received = committed;
+          onCommitted(committed);
           if (expectedTotal > 0 && onProgress) {
             const pct = Math.min(99, Math.round((received * 100) / expectedTotal));
             if (pct !== lastPct) {
@@ -816,51 +1282,55 @@ async function streamResponseToOpfsViaWorker(
       const blob = await response.blob();
       if (blob.size > 0) {
         const buffer = await blob.arrayBuffer();
-        const ack = await send({ type: 'chunk', buffer }, [buffer]);
-        received = ack.received ?? (received + blob.size);
-        onBytes(received);
+        const committed = await session.writeChunk(new Uint8Array(buffer), signal);
+        received = committed;
+        onCommitted(committed);
       }
     }
 
     if (!paused && received === 0) {
       throw new Error('video_empty_response');
     }
-    const closed = await send({ type: 'close' });
-    opened = false;
-    return { received: closed.received ?? received, paused };
+    if (paused && shouldSuspend?.()) {
+      const committed = await session.suspend();
+      session = null;
+      return { received: committed, paused: true, session: null };
+    }
+    const committed = await session.close();
+    session = null;
+    return { received: committed, paused, session: null };
   } catch (err) {
-    if (shouldPause() && opened && !workerFailed && !terminated) {
+    if ((shouldPause() || shouldSuspend?.()) && session) {
       try {
-        const closed = await send({ type: 'close' }, undefined, WORKER_ABORT_TIMEOUT_MS);
-        opened = false;
-        return { received: closed.received ?? received, paused: true };
+        const committed = await session.suspend();
+        session = null;
+        return { received: committed, paused: true, session: null };
       } catch {
-        // Fall through to abort + cleanup if flush failed.
+        // Fall through to abort/cleanup.
       }
     }
-    const isQuota = err instanceof DOMException && err.name === 'QuotaExceededError';
+    const isQuota = isQuotaExceededError(err);
+    const isLocked = isOpfsLockError(err);
     const isAborted = Boolean(signal?.aborted) || (err as { name?: string })?.name === 'AbortError';
     const isWorkerCrash = Boolean((err as { opfsWorkerFailed?: boolean })?.opfsWorkerFailed);
     const preservePartial = !isQuota && !isAborted && !isWorkerCrash && received > 0;
-    if (preservePartial && opened && !workerFailed && !terminated) {
+    if (preservePartial && session) {
       try {
-        await send({ type: 'close' }, undefined, WORKER_ABORT_TIMEOUT_MS);
-        opened = false;
+        await session.suspend();
       } catch {
-        // Best-effort flush; terminate below releases the lock so outer catch can resume or clean up.
+        // Best-effort flush on error.
       }
-      terminateWorker();
+      session = null;
       throw err;
     }
-    if (opened && !workerFailed && !terminated) {
-      try {
-        await send({ type: 'abort' }, undefined, WORKER_ABORT_TIMEOUT_MS);
-      } catch {
-        // Best-effort abort; terminate below releases any SyncAccessHandle lock before delete.
+    if (session) {
+      if (isLocked && received > 0) {
+        await session.suspend().catch(() => undefined);
+      } else {
+        await session.abort().catch(() => undefined);
       }
-    }
-    terminateWorker();
-    if (openAttempted && !shouldPause() && !preservePartial) {
+      session = null;
+    } else if (openAttempted && !shouldPause() && !shouldSuspend?.() && !preservePartial && !isLocked) {
       await deleteOpfsFileQuietly(fileName);
     }
     throw err;
@@ -870,7 +1340,6 @@ async function streamResponseToOpfsViaWorker(
     } catch {
       // Ignore already released lock.
     }
-    terminateWorker();
   }
 }
 
@@ -930,7 +1399,7 @@ function pushVideoTaskActivity(
     linkViewId: 'videos',
     updatedAt: Date.now(),
     onPause: task.status === 'running' ? () => pauseOfflineVideoSave(videoId) : undefined,
-    onResume: task.status === 'paused' ? () => resumeOfflineVideoSave(videoId) : undefined,
+    onResume: task.status === 'paused' ? () => resumeOfflineVideoSave(videoId, { manual: true }) : undefined,
     onCancel:
       task.status === 'running' || task.status === 'paused'
         ? () => cancelOfflineVideoSave(videoId)
@@ -938,7 +1407,16 @@ function pushVideoTaskActivity(
     onRetry:
       task.status === 'failed' || task.status === 'cancelled'
         ? () => {
-            void saveVideoOffline(task.video);
+            void saveVideoOffline(task.video, task.onProgress, {
+              quality: task.quality,
+              manual: true,
+            });
+          }
+        : undefined,
+    onRestartFromScratch:
+      (task.status === 'failed' || task.status === 'paused') && (task.committedBytes > 0 || task.receivedBytes > 0)
+        ? () => {
+            void restartOfflineVideoFromScratch(videoId);
           }
         : undefined,
     onDismiss:
@@ -961,6 +1439,7 @@ async function resetPartialVideoState(task: VideoSaveTask): Promise<void> {
   }
   task.chunks = [];
   task.receivedBytes = 0;
+  task.committedBytes = 0;
   task.lastPercent = 0;
   task.storageBackend = null;
   task.etag = null;
@@ -971,26 +1450,75 @@ export function pauseOfflineVideoSave(videoId: string): void {
   const task = videoTasks.get(videoId);
   if (!task || !task.running) return;
   task.pausedByUser = true;
+  task.suspendedBySystem = false;
   task.pendingResume = false;
   task.status = 'paused';
   persistPausedOpfsTask(task, true);
   task.controller?.abort();
   const isEn = getActivityLanguage() === 'en-US';
   pushVideoTaskActivity(task, isEn ? 'Paused' : 'Pausado');
+  // Settle callers immediately so playlists and Save buttons never deadlock on pause.
+  settleVideoWaiters(task, new OfflineVideoPausedError());
 }
 
-export function resumeOfflineVideoSave(videoId: string): void {
+export function resumeOfflineVideoSave(videoId: string, options?: { manual?: boolean }): void {
   const task = videoTasks.get(videoId);
   if (!task || task.status !== 'paused') return;
+  if (options?.manual) {
+    task.noProgressRetries = 0;
+  }
   if (task.running) {
     task.pendingResume = true;
     task.pausedByUser = false;
+    task.suspendedBySystem = false;
     task.status = 'running';
     return;
   }
   task.pausedByUser = false;
+  task.suspendedBySystem = false;
   task.pendingResume = false;
   void runVideoTaskLoop(task);
+}
+
+export async function restartOfflineVideoFromScratch(videoId: string): Promise<void> {
+  const existing = videoTasks.get(videoId);
+  if (!existing) {
+    const persisted = readPersistedPausedOpfsTasks()[videoId];
+    if (persisted?.opfsFileName) {
+      await deleteOpfsFileQuietly(persisted.opfsFileName);
+    }
+    clearPersistedPausedOpfsTask(videoId);
+    if (persisted?.video) {
+      await saveVideoOffline(persisted.video, undefined, {
+        quality: persisted.quality,
+        manual: true,
+        restart: true,
+      });
+    }
+    return;
+  }
+  if (existing.running) {
+    existing.cancelledByUser = true;
+    existing.controller?.abort();
+    if (existing.suspendPromise) {
+      await existing.suspendPromise.catch(() => undefined);
+    } else {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    }
+  }
+  await resetPartialVideoState(existing);
+  existing.noProgressRetries = 0;
+  existing.versionMismatchRetried = false;
+  existing.effectiveStreamUrl = undefined;
+  existing.pausedByUser = false;
+  existing.suspendedBySystem = false;
+  existing.cancelledByUser = false;
+  existing.status = 'running';
+  await saveVideoOffline(existing.video, existing.onProgress, {
+    quality: existing.quality,
+    manual: true,
+    restart: true,
+  });
 }
 
 export function cancelOfflineVideoSave(videoId: string): void {
@@ -1231,6 +1759,38 @@ export function isSafeOfflineFetchUrl(targetUrl: string): boolean {
 export function formatOfflineVideoError(err: unknown, isEn: boolean): string {
   if (err instanceof DOMException && err.name === 'QuotaExceededError') {
     return isEn ? 'Storage is full on this device.' : 'Espaço insuficiente neste aparelho.';
+  }
+  const typedCode =
+    err && typeof err === 'object' ? (err as { errorCode?: unknown }).errorCode : undefined;
+  if (typedCode === 'NO_PROGRESS_EXHAUSTED') {
+    return isEn
+      ? 'Download stopped after repeated attempts with no progress. Tap Retry or Restart from scratch.'
+      : 'Download interrompido após tentativas seguidas sem progresso. Toque em Tentar novamente ou Reiniciar do zero.';
+  }
+  if (typedCode === 'OPFS_LOCKED') {
+    return isEn
+      ? 'Offline storage file is locked by another tab or process. Wait a moment and retry.'
+      : 'Arquivo offline bloqueado por outra aba ou processo. Aguarde um instante e tente novamente.';
+  }
+  if (typedCode === 'OPFS_CAPABILITY') {
+    return isEn
+      ? 'This browser cannot open reliable offline file storage right now.'
+      : 'Este navegador não conseguiu abrir o armazenamento de arquivos offline agora.';
+  }
+  if (typedCode === 'CACHE_VERSION_MISMATCH') {
+    return isEn
+      ? 'The video changed on the server while resuming. Restarting from the beginning is required.'
+      : 'O vídeo mudou no servidor durante a retomada. É necessário reiniciar do início.';
+  }
+  if (typedCode === 'URL_EXPIRED') {
+    return isEn
+      ? 'Temporary video link expired. Open online and retry to renew the link.'
+      : 'Link temporário do vídeo expirado. Abra online e tente novamente para renovar.';
+  }
+  if (typedCode === 'NETWORK_TRANSIENT') {
+    return isEn
+      ? 'Connection timed out while downloading. Your progress was kept for resume.'
+      : 'Conexão expirou durante o download. O progresso foi mantido para retomada.';
   }
   if ((err as { opfsWorkerFailed?: boolean })?.opfsWorkerFailed) {
     return isEn
@@ -1578,11 +2138,16 @@ async function fetchWithOfflineRemuxProgress(
         return { response, sawServerRemux };
       }
       sawServerRemux = true;
+      const PREPARE_GLOBAL_TIMEOUT_MS = 10 * 60 * 1000;
+      const prepareDeadline = Date.now() + PREPARE_GLOBAL_TIMEOUT_MS;
       let idleCount = 0;
       let reprepared = false;
       while (true) {
         if (init.signal?.aborted) {
           throw new DOMException('Save cancelled', 'AbortError');
+        }
+        if (Date.now() > prepareDeadline) {
+          throw new Error('video_download_http_504:prepare_timeout');
         }
         await sleepWithSignal(800);
         const progRes = await fetch(progressUrl, {
@@ -1705,23 +2270,130 @@ async function fetchWithOfflineRemuxProgress(
   }
 }
 
+export async function fetchChunkWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+  parentSignal?: AbortSignal,
+): Promise<Response> {
+  const chunkController = new AbortController();
+  let timedOut = false;
+  const onParentAbort = () => chunkController.abort();
+  if (parentSignal?.aborted) {
+    throw new DOMException('Save cancelled', 'AbortError');
+  }
+  parentSignal?.addEventListener('abort', onParentAbort, { once: true });
+  const timer = setTimeout(() => {
+    timedOut = true;
+    chunkController.abort();
+  }, timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: chunkController.signal });
+  } catch (err) {
+    if (timedOut && !parentSignal?.aborted) {
+      throw new OfflineVideoTypedError('NETWORK_TRANSIENT', 'video_chunk_timeout', err);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    parentSignal?.removeEventListener('abort', onParentAbort);
+  }
+}
+
+async function readResponseBodyBytesWithTimeout(
+  response: Response,
+  timeoutMs: number,
+  parentSignal?: AbortSignal,
+): Promise<Uint8Array> {
+  if (!response.body || typeof response.body.getReader !== 'function') {
+    const ab = await response.arrayBuffer();
+    return new Uint8Array(ab);
+  }
+  const reader = response.body.getReader();
+  const parts: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      if (parentSignal?.aborted) {
+        await reader.cancel().catch(() => undefined);
+        throw new DOMException('Save cancelled', 'AbortError');
+      }
+      const res = await readChunkWithTimeout(reader, timeoutMs);
+      if (res.done) break;
+      if (res.value && res.value.byteLength > 0) {
+        parts.push(res.value);
+        total += res.value.byteLength;
+      }
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // Ignore released lock.
+    }
+  }
+  if (parts.length === 1) return parts[0];
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const part of parts) {
+    merged.set(part, offset);
+    offset += part.byteLength;
+  }
+  return merged;
+}
+
+function storeStrongEtag(raw: string | null | undefined): string | null {
+  const clean = typeof raw === 'string' ? raw.trim() : '';
+  if (!clean || /^W\//i.test(clean)) return null;
+  return clean;
+}
+
+function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException('Save cancelled', 'AbortError'));
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(t);
+      reject(new DOMException('Save cancelled', 'AbortError'));
+    };
+    const t = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 async function runVideoTaskLoop(task: VideoSaveTask): Promise<void> {
   if (task.running) return;
   const video = task.video;
   const isEn = getActivityLanguage() === 'en-US';
+  const wakeToken = `video-offline:${video.id}`;
   task.running = true;
   task.pausedByUser = false;
+  task.suspendedBySystem = false;
   task.cancelledByUser = false;
   task.status = 'running';
   const abortController = new AbortController();
   task.controller = abortController;
+  const resolveSuspendRef: { current: (() => void) | null } = { current: null };
+  task.suspendPromise = new Promise<void>((resolve) => {
+    resolveSuspendRef.current = resolve;
+  });
   const epoch = task.epoch;
+  const startingCommittedBytes = task.committedBytes;
+  const opfsSessionRef: { current: OpfsWriterSession | null } = { current: null };
+
+  holdWakeLock(wakeToken);
 
   const isStaleOrCancelled = () =>
     task.cancelledByUser || (saveEpochs.get(video.id) ?? 0) !== epoch;
   const shouldPause = () => task.pausedByUser && !isStaleOrCancelled();
+  const shouldSuspend = () => Boolean(task.suspendedBySystem) && !isStaleOrCancelled();
   const ensureNotCancelled = () => {
-    if (isStaleOrCancelled() || (abortController.signal.aborted && !task.pausedByUser)) {
+    if (isStaleOrCancelled() || (abortController.signal.aborted && !task.pausedByUser && !task.suspendedBySystem)) {
       throw new DOMException('Save cancelled', 'AbortError');
     }
   };
@@ -1734,10 +2406,21 @@ async function runVideoTaskLoop(task: VideoSaveTask): Promise<void> {
     pushVideoTaskActivity(task, isEn ? 'Saving video offline' : 'Salvando vídeo offline');
     task.onProgress?.(mapped);
   };
+  const recordCommittedBytes = (committed: number) => {
+    const prev = task.committedBytes;
+    task.committedBytes = committed;
+    task.receivedBytes = committed;
+    if (committed > prev) {
+      task.noProgressRetries = 0;
+    }
+    if (task.storageBackend === 'opfs' && task.opfsFileName && committed > 0) {
+      persistPausedOpfsTask(task, false);
+    }
+  };
 
   pushVideoTaskActivity(
     task,
-    task.receivedBytes > 0
+    task.committedBytes > 0
       ? (isEn ? 'Resuming...' : 'Retomando...')
       : (isEn ? 'Connecting...' : 'Conectando...'),
   );
@@ -1763,9 +2446,24 @@ async function runVideoTaskLoop(task: VideoSaveTask): Promise<void> {
       `/api/videos/${encodeURIComponent(video.id)}/stream`;
     let resolvedSource = resolveApiUrl(rawSource);
     let fallbackAttemptedThisRun = false;
+    let versionMismatchRetriedThisRun = Boolean(task.versionMismatchRetried);
 
-    let resumeAt = task.receivedBytes > 0 ? task.receivedBytes : 0;
+    let resumeAt = task.committedBytes > 0 ? task.committedBytes : 0;
     let skipDownload = false;
+
+    // Reconcile OPFS partial file size if resuming from disk
+    if (resumeAt > 0 && task.storageBackend === 'opfs' && task.opfsFileName) {
+      const realSize = await getOpfsFileSize(task.opfsFileName);
+      if (realSize === null || realSize === 0) {
+        await resetPartialVideoState(task);
+        resumeAt = 0;
+      } else if (realSize < resumeAt) {
+        task.committedBytes = realSize;
+        task.receivedBytes = realSize;
+        resumeAt = realSize;
+        persistPausedOpfsTask(task, false);
+      }
+    }
 
     // Proactively route HLS/DASH streams and volatile remote CDNs through /resolve-offline-video
     // or /offline-mp4 so BOTH Video Gallery and Timeline Playlists work uniformly.
@@ -1808,9 +2506,6 @@ async function runVideoTaskLoop(task: VideoSaveTask): Promise<void> {
         if (remuxUrl) {
           resolvedSource = remuxUrl;
           task.effectiveStreamUrl = remuxUrl;
-          // Only consume the fallback budget if proactive resolve already routed to /offline-mp4;
-          // if it returned /api/proxy-video-stream and that proxy auto-re-resolves to HLS (.m3u8),
-          // reactive fallback MUST still run to remux it into MP4.
           if (remuxUrl.includes('/api/profile-hub/timeline/offline-mp4')) {
             fallbackAttemptedThisRun = true;
           }
@@ -1823,22 +2518,35 @@ async function runVideoTaskLoop(task: VideoSaveTask): Promise<void> {
       throw new Error('video_stream_unresolved');
     }
 
-    const requestHeaders: Record<string, string> = {};
-    if (resumeAt > 0) {
-      requestHeaders.Range = `bytes=${resumeAt}-`;
-      if (task.etag) {
-        requestHeaders['If-Range'] = task.etag;
-      } else if (task.lastModified) {
-        requestHeaders['If-Range'] = task.lastModified;
-      }
-    }
+    const preferChunkedWorker = canUseOpfsWorker();
+    let chunkSizeBytes = DEFAULT_CHUNK_BYTES;
+    let chunkTimeoutMs = DEFAULT_CHUNK_TIMEOUT_MS;
+    let consecutiveChunkTimeouts = 0;
 
+    const buildInitialHeaders = (offset: number): Record<string, string> => {
+      const headers: Record<string, string> = {};
+      if (preferChunkedWorker) {
+        const end = offset + chunkSizeBytes - 1;
+        headers.Range = `bytes=${offset}-${end}`;
+        if (offset > 0) {
+          const ifRange = buildIfRangeHeader(task.etag, task.lastModified);
+          if (ifRange) headers['If-Range'] = ifRange;
+        }
+      } else if (offset > 0) {
+        headers.Range = `bytes=${offset}-`;
+        const ifRange = buildIfRangeHeader(task.etag, task.lastModified);
+        if (ifRange) headers['If-Range'] = ifRange;
+      }
+      return headers;
+    };
+
+    const initialHeaders = buildInitialHeaders(resumeAt);
     const initialFetch = await fetchWithOfflineRemuxProgress(
       resolvedSource,
       {
         cache: 'no-store',
         credentials: videoRequestCredentials(),
-        headers: Object.keys(requestHeaders).length > 0 ? requestHeaders : undefined,
+        headers: Object.keys(initialHeaders).length > 0 ? initialHeaders : undefined,
         signal: abortController.signal,
       },
       task,
@@ -1855,11 +2563,13 @@ async function runVideoTaskLoop(task: VideoSaveTask): Promise<void> {
       } else {
         await resetPartialVideoState(task);
         resumeAt = 0;
+        const retryHeaders = buildInitialHeaders(0);
         const retry416 = await fetchWithOfflineRemuxProgress(
           resolvedSource,
           {
             cache: 'no-store',
             credentials: videoRequestCredentials(),
+            headers: Object.keys(retryHeaders).length > 0 ? retryHeaders : undefined,
             signal: abortController.signal,
           },
           task,
@@ -1901,11 +2611,13 @@ async function runVideoTaskLoop(task: VideoSaveTask): Promise<void> {
             task,
             isEn ? 'Converting stream to offline MP4...' : 'Convertendo vídeo para MP4 offline...',
           );
+          const fbHeaders = buildInitialHeaders(0);
           const fbFetch = await fetchWithOfflineRemuxProgress(
             resolvedSource,
             {
               cache: 'no-store',
               credentials: videoRequestCredentials(),
+              headers: Object.keys(fbHeaders).length > 0 ? fbHeaders : undefined,
               signal: abortController.signal,
             },
             task,
@@ -1920,6 +2632,12 @@ async function runVideoTaskLoop(task: VideoSaveTask): Promise<void> {
     if (!skipDownload && !response.ok) {
       const detail = await readResponseErrorDetail(response);
       task.effectiveStreamUrl = undefined;
+      if (response.status === 401 || response.status === 403 || response.status === 470) {
+        throw new OfflineVideoTypedError(
+          'URL_EXPIRED',
+          detail ? `video_download_http_${response.status}:${detail}` : `video_download_http_${response.status}`,
+        );
+      }
       throw new Error(detail ? `video_download_http_${response.status}:${detail}` : `video_download_http_${response.status}`);
     }
 
@@ -1936,17 +2654,13 @@ async function runVideoTaskLoop(task: VideoSaveTask): Promise<void> {
       let parsedLength = contentLengthHeader ? Number(contentLengthHeader) : NaN;
 
       if (resumeAt > 0) {
-        const responseEtag = response.headers.get('ETag');
-        const etagMatches =
-          !task.etag ||
-          !responseEtag ||
-          responseEtag === task.etag;
+        const responseEtag = storeStrongEtag(response.headers.get('ETag'));
+        const etagMatches = !task.etag || !responseEtag || responseEtag === task.etag;
         const totalMatches =
           contentRange === null ||
           contentRange.total === null ||
           task.expectedTotalBytes <= 0 ||
-          contentRange.total === task.expectedTotalBytes ||
-          Boolean(task.etag && responseEtag && responseEtag === task.etag);
+          contentRange.total === task.expectedTotalBytes;
         const rangeValid =
           response.status === 206 &&
           contentRange !== null &&
@@ -1954,39 +2668,65 @@ async function runVideoTaskLoop(task: VideoSaveTask): Promise<void> {
           etagMatches &&
           totalMatches;
         if (!rangeValid) {
-          // Server ignored Range or returned a mismatched slice — safely restart from byte 0.
-          if (response.status === 200) {
+          if (!etagMatches || !totalMatches) {
+            await response.body?.cancel?.().catch(() => undefined);
+            await resetPartialVideoState(task);
+            resumeAt = 0;
+            if (versionMismatchRetriedThisRun) {
+              throw new OfflineVideoTypedError('CACHE_VERSION_MISMATCH', 'cache_version_mismatch');
+            }
+            versionMismatchRetriedThisRun = true;
+            task.versionMismatchRetried = true;
+            const retryHeaders = buildInitialHeaders(0);
+            const restartFetch = await fetchWithOfflineRemuxProgress(
+              resolvedSource,
+              {
+                cache: 'no-store',
+                credentials: videoRequestCredentials(),
+                headers: Object.keys(retryHeaders).length > 0 ? retryHeaders : undefined,
+                signal: abortController.signal,
+              },
+              task,
+              isEn,
+            );
+            response = restartFetch.response;
+            sawServerRemux = sawServerRemux || restartFetch.sawServerRemux;
+          } else if (response.status === 200) {
             await resetPartialVideoState(task);
             resumeAt = 0;
           } else {
             await response.body?.cancel?.().catch(() => undefined);
             await resetPartialVideoState(task);
             resumeAt = 0;
-            response = await fetch(resolvedSource, {
-              cache: 'no-store',
-              credentials: videoRequestCredentials(),
-              signal: abortController.signal,
-            });
-            if (!response.ok) {
-              await response.body?.cancel?.().catch(() => undefined);
-              throw new Error(`video_download_http_${response.status}`);
-            }
-            const retryCt = (response.headers.get('Content-Type') || '').toLowerCase();
-            if (
-              retryCt.includes('mpegurl') ||
-              retryCt.includes('text/html') ||
-              retryCt.includes('application/json') ||
-              retryCt.includes('text/plain')
-            ) {
-              await response.body?.cancel?.().catch(() => undefined);
-              throw new Error(`video_download_invalid_content_type:${retryCt.split(';')[0] || 'unknown'}`);
-            }
-            // Re-parse headers from the fresh byte-0 response instead of stale discarded headers.
-            mimeType = normalizeVideoMimeType(response.headers.get('Content-Type'), video, 'video/mp4');
-            contentRange = parseContentRangeHeader(response.headers.get('Content-Range'));
-            contentLengthHeader = response.headers.get('Content-Length');
-            parsedLength = contentLengthHeader ? Number(contentLengthHeader) : NaN;
+            const retryHeaders = buildInitialHeaders(0);
+            // Always route Range mismatch recovery through 2-phase /prepare when /offline-mp4.
+            const restartFetch = await fetchWithOfflineRemuxProgress(
+              resolvedSource,
+              {
+                cache: 'no-store',
+                credentials: videoRequestCredentials(),
+                headers: Object.keys(retryHeaders).length > 0 ? retryHeaders : undefined,
+                signal: abortController.signal,
+              },
+              task,
+              isEn,
+            );
+            response = restartFetch.response;
+            sawServerRemux = sawServerRemux || restartFetch.sawServerRemux;
           }
+          if (!response.ok) {
+            const detail = await readResponseErrorDetail(response);
+            throw new Error(detail ? `video_download_http_${response.status}:${detail}` : `video_download_http_${response.status}`);
+          }
+          const retryCt = (response.headers.get('Content-Type') || '').toLowerCase();
+          if (isInvalidOfflineMediaContentType(retryCt)) {
+            await response.body?.cancel?.().catch(() => undefined);
+            throw new Error(`video_download_invalid_content_type:${retryCt.split(';')[0] || 'unknown'}`);
+          }
+          mimeType = normalizeVideoMimeType(response.headers.get('Content-Type'), video, 'video/mp4');
+          contentRange = parseContentRangeHeader(response.headers.get('Content-Range'));
+          contentLengthHeader = response.headers.get('Content-Length');
+          parsedLength = contentLengthHeader ? Number(contentLengthHeader) : NaN;
         } else if (!task.etag && responseEtag) {
           task.etag = responseEtag;
         }
@@ -1994,7 +2734,7 @@ async function runVideoTaskLoop(task: VideoSaveTask): Promise<void> {
 
       task.mimeType = mimeType;
       if (resumeAt === 0) {
-        task.etag = response.headers.get('ETag');
+        task.etag = storeStrongEtag(response.headers.get('ETag'));
         task.lastModified = response.headers.get('Last-Modified');
         const estimatedHeader = Number(response.headers.get('X-ImageX-Estimated-Size') || '0');
         const total =
@@ -2014,71 +2754,361 @@ async function runVideoTaskLoop(task: VideoSaveTask): Promise<void> {
       let bodyTouched = false;
       let paused = false;
 
-      if (task.storageBackend === null) {
+      // Determine whether server honored chunked Range 206 so we can download in 4 MiB -> 2 MiB chunks
+      // via the multiplexed OPFS Worker (priority over Safari 26 createWritable()).
+      const isRange206Chunk =
+        preferChunkedWorker &&
+        response.status === 206 &&
+        contentRange !== null &&
+        contentRange.start === resumeAt;
+
+      if (isRange206Chunk) {
+        const opfsDir = await getOpfsVideosDirHandle();
+        if (opfsDir) {
+          const targetFileName =
+            task.storageBackend === 'opfs' && task.opfsFileName
+              ? task.opfsFileName
+              : safeOpfsFileName(video.id);
+          try {
+            task.storageBackend = 'opfs';
+            task.opfsFileName = targetFileName;
+            opfsSessionRef.current = await openOpfsWorkerSession(
+              video.id,
+              targetFileName,
+              resumeAt,
+              abortController.signal,
+            );
+            recordCommittedBytes(opfsSessionRef.current.committedBytes);
+
+            let chunkResponse: Response | null = response;
+            let chunkRange = contentRange;
+            let chunksExecuted = 0;
+
+            while (chunksExecuted < MAX_CHUNKS_PER_RUN_SAFETY) {
+              if (shouldPause() || shouldSuspend()) {
+                paused = true;
+                break;
+              }
+              ensureNotCancelled();
+              chunksExecuted += 1;
+
+              const offset = opfsSessionRef.current.committedBytes;
+              if (expectedTotal > 0 && offset >= expectedTotal) {
+                break;
+              }
+
+              if (!chunkResponse) {
+                const end =
+                  expectedTotal > 0
+                    ? Math.min(offset + chunkSizeBytes - 1, expectedTotal - 1)
+                    : offset + chunkSizeBytes - 1;
+                const headers: Record<string, string> = {
+                  Range: `bytes=${offset}-${end}`,
+                };
+                const ifRange = buildIfRangeHeader(task.etag, task.lastModified);
+                if (ifRange) headers['If-Range'] = ifRange;
+
+                let lastErr: unknown = null;
+                for (let attempt = 0; attempt <= 2; attempt += 1) {
+                  if (shouldPause() || shouldSuspend()) {
+                    paused = true;
+                    break;
+                  }
+                  ensureNotCancelled();
+                  try {
+                    const res = await fetchChunkWithTimeout(
+                      resolvedSource,
+                      {
+                        cache: 'no-store',
+                        credentials: videoRequestCredentials(),
+                        headers,
+                      },
+                      chunkTimeoutMs,
+                      abortController.signal,
+                    );
+                    chunkResponse = res;
+                    lastErr = null;
+                    break;
+                  } catch (chunkErr) {
+                    lastErr = chunkErr;
+                    if (shouldPause() || shouldSuspend()) {
+                      paused = true;
+                      break;
+                    }
+                    if (isStaleOrCancelled()) {
+                      throw chunkErr;
+                    }
+                    const isTimeout =
+                      chunkErr instanceof OfflineVideoTypedError &&
+                      chunkErr.errorCode === 'NETWORK_TRANSIENT';
+                    if (isTimeout) {
+                      consecutiveChunkTimeouts += 1;
+                      if (
+                        consecutiveChunkTimeouts >= TIMEOUTS_BEFORE_CHUNK_DOWNGRADE &&
+                        chunkSizeBytes !== FALLBACK_CHUNK_BYTES
+                      ) {
+                        chunkSizeBytes = FALLBACK_CHUNK_BYTES;
+                        chunkTimeoutMs = FALLBACK_CHUNK_TIMEOUT_MS;
+                      }
+                    }
+                    if (attempt >= 2) {
+                      throw lastErr;
+                    }
+                    const backoffMs = Math.min(3000, 400 * Math.pow(2, attempt));
+                    await sleepWithAbort(backoffMs, abortController.signal);
+                  }
+                }
+                if (paused) break;
+                if (!chunkResponse) {
+                  throw lastErr ?? new OfflineVideoTypedError('NETWORK_TRANSIENT', 'video_chunk_failed');
+                }
+
+                if (chunkResponse.status === 416) {
+                  const starTotal = parseContentRangeTotalStar(chunkResponse.headers.get('Content-Range'));
+                  await chunkResponse.body?.cancel?.().catch(() => undefined);
+                  chunkResponse = null;
+                  if (starTotal !== null && offset >= starTotal) {
+                    task.expectedTotalBytes = starTotal;
+                    break;
+                  }
+                  throw new OfflineVideoTypedError('CACHE_VERSION_MISMATCH', 'cache_version_mismatch');
+                }
+                if (!chunkResponse.ok) {
+                  const detail = await readResponseErrorDetail(chunkResponse);
+                  const status = chunkResponse.status;
+                  chunkResponse = null;
+                  if (status === 401 || status === 403 || status === 470) {
+                    throw new OfflineVideoTypedError(
+                      'URL_EXPIRED',
+                      detail ? `video_download_http_${status}:${detail}` : `video_download_http_${status}`,
+                    );
+                  }
+                  throw new Error(detail ? `video_download_http_${status}:${detail}` : `video_download_http_${status}`);
+                }
+                const cType = (chunkResponse.headers.get('Content-Type') || '').toLowerCase();
+                if (isInvalidOfflineMediaContentType(cType)) {
+                  await chunkResponse.body?.cancel?.().catch(() => undefined);
+                  chunkResponse = null;
+                  throw new Error(`video_download_invalid_content_type:${cType.split(';')[0] || 'unknown'}`);
+                }
+                chunkRange = parseContentRangeHeader(chunkResponse.headers.get('Content-Range'));
+                const chunkEtag = storeStrongEtag(chunkResponse.headers.get('ETag'));
+                const etagOk = !task.etag || !chunkEtag || chunkEtag === task.etag;
+                const totalOk =
+                  chunkRange === null ||
+                  chunkRange.total === null ||
+                  task.expectedTotalBytes <= 0 ||
+                  chunkRange.total === task.expectedTotalBytes;
+                if (!etagOk || !totalOk) {
+                  await chunkResponse.body?.cancel?.().catch(() => undefined);
+                  chunkResponse = null;
+                  throw new OfflineVideoTypedError('CACHE_VERSION_MISMATCH', 'cache_version_mismatch');
+                }
+                if (chunkResponse.status !== 206 || !chunkRange || chunkRange.start !== offset) {
+                  await chunkResponse.body?.cancel?.().catch(() => undefined);
+                  chunkResponse = null;
+                  throw new OfflineVideoTypedError('CACHE_VERSION_MISMATCH', 'cache_version_mismatch');
+                }
+                if (!task.etag && chunkEtag) {
+                  task.etag = chunkEtag;
+                }
+                if (chunkRange.total && chunkRange.total > 0) {
+                  task.expectedTotalBytes = chunkRange.total;
+                }
+              }
+
+              bodyTouched = true;
+              let bytes: Uint8Array;
+              try {
+                bytes = await readResponseBodyBytesWithTimeout(
+                  chunkResponse,
+                  chunkTimeoutMs,
+                  abortController.signal,
+                );
+              } catch (readErr) {
+                if (shouldPause() || shouldSuspend()) {
+                  paused = true;
+                  chunkResponse = null;
+                  break;
+                }
+                const isTimeout =
+                  readErr instanceof Error && readErr.message === 'video_stream_timeout';
+                if (isTimeout) {
+                  consecutiveChunkTimeouts += 1;
+                  if (
+                    consecutiveChunkTimeouts >= TIMEOUTS_BEFORE_CHUNK_DOWNGRADE &&
+                    chunkSizeBytes !== FALLBACK_CHUNK_BYTES
+                  ) {
+                    chunkSizeBytes = FALLBACK_CHUNK_BYTES;
+                    chunkTimeoutMs = FALLBACK_CHUNK_TIMEOUT_MS;
+                  }
+                }
+                chunkResponse = null;
+                throw readErr;
+              }
+              chunkResponse = null;
+
+              if (bytes.byteLength === 0) {
+                if (expectedTotal > 0 && offset < expectedTotal) {
+                  throw new OfflineVideoTypedError('NETWORK_TRANSIENT', 'video_chunk_empty');
+                }
+                break;
+              }
+
+              consecutiveChunkTimeouts = 0;
+              const committed = await opfsSessionRef.current.writeChunk(bytes, abortController.signal);
+              recordCommittedBytes(committed);
+
+              const activeTotal = chunkRange?.total || task.expectedTotalBytes || expectedTotal;
+              if (activeTotal > 0) {
+                const pct = Math.min(99, Math.round((committed * 100) / activeTotal));
+                updateProgress(pct);
+                if (committed >= activeTotal) break;
+              } else {
+                // Unknown total length: stop if we received less than a full chunk
+                if (bytes.byteLength < chunkSizeBytes) break;
+              }
+            }
+
+            if (paused || shouldPause() || shouldSuspend()) {
+              const committed = await opfsSessionRef.current.suspend();
+              opfsSessionRef.current = null;
+              recordCommittedBytes(committed);
+            } else {
+              const committed = await opfsSessionRef.current.close();
+              opfsSessionRef.current = null;
+              recordCommittedBytes(committed);
+            }
+          } catch (err) {
+            if (isQuotaExceededError(err) || isOpfsLockError(err)) {
+              // NEVER fall back to IDB on QuotaExceededError or OPFS_LOCKED!
+              if (opfsSessionRef.current) {
+                if (isOpfsLockError(err) && task.committedBytes > 0) {
+                  await opfsSessionRef.current.suspend().catch(() => undefined);
+                } else {
+                  await opfsSessionRef.current.abort().catch(() => undefined);
+                }
+                opfsSessionRef.current = null;
+              }
+              throw err;
+            }
+            if (isCacheVersionMismatchError(err)) {
+              if (opfsSessionRef.current) {
+                await opfsSessionRef.current.abort().catch(() => undefined);
+                opfsSessionRef.current = null;
+              }
+              await resetPartialVideoState(task);
+              if (!versionMismatchRetriedThisRun) {
+                versionMismatchRetriedThisRun = true;
+                task.versionMismatchRetried = true;
+                task.pendingResume = true;
+                return;
+              }
+              throw err;
+            }
+            if (shouldPause() || shouldSuspend()) {
+              paused = true;
+              if (opfsSessionRef.current) {
+                const committed = await opfsSessionRef.current.suspend().catch(() => task.committedBytes);
+                opfsSessionRef.current = null;
+                recordCommittedBytes(committed);
+              }
+            } else if (
+              !bodyTouched &&
+              !response.bodyUsed &&
+              !response.body?.locked &&
+              !abortController.signal.aborted &&
+              resumeAt === 0
+            ) {
+              // Capability-only fallback to IDB when OPFS Worker could not open before touching bytes.
+              if (opfsSessionRef.current) {
+                await opfsSessionRef.current.abort().catch(() => undefined);
+                opfsSessionRef.current = null;
+              }
+              task.storageBackend = 'idb';
+              task.opfsFileName = undefined;
+              clearPersistedPausedOpfsTask(video.id);
+            } else {
+              if (opfsSessionRef.current) {
+                const preserve =
+                  !isStaleOrCancelled() &&
+                  !Boolean((err as { opfsWorkerFailed?: boolean })?.opfsWorkerFailed) &&
+                  task.committedBytes > 0;
+                if (preserve) {
+                  const committed = await opfsSessionRef.current.suspend().catch(() => task.committedBytes);
+                  recordCommittedBytes(committed);
+                } else {
+                  await opfsSessionRef.current.abort().catch(() => undefined);
+                }
+                opfsSessionRef.current = null;
+              }
+              throw err;
+            }
+          }
+        } else {
+          task.storageBackend = 'idb';
+        }
+      } else if (task.storageBackend === null) {
         const opfsDir = await getOpfsVideosDirHandle();
         if (opfsDir) {
           const candidateFileName = safeOpfsFileName(video.id);
-          if (supportsMainThreadOpfsWrite()) {
+          // ALWAYS prioritize OPFS Worker (createSyncAccessHandle) over createWritable() when Worker is available!
+          if (canUseOpfsWorker()) {
+            try {
+              task.storageBackend = 'opfs';
+              task.opfsFileName = candidateFileName;
+              const res = await streamResponseToOpfsViaWorker(response, candidateFileName, expectedTotal, {
+                downloadId: video.id,
+                resumeAt: 0,
+                shouldPause,
+                shouldSuspend,
+                onCommitted: recordCommittedBytes,
+                onProgress: updateProgress,
+                onBodyTouched: () => {
+                  bodyTouched = true;
+                },
+                signal: abortController.signal,
+              });
+              recordCommittedBytes(res.received);
+              paused = res.paused;
+            } catch (err) {
+              if (isQuotaExceededError(err) || isOpfsLockError(err)) {
+                // NEVER fall back to IDB on QuotaExceededError or OPFS_LOCKED!
+                throw err;
+              }
+              if (
+                !bodyTouched &&
+                !response.bodyUsed &&
+                !response.body?.locked &&
+                !abortController.signal.aborted
+              ) {
+                task.storageBackend = 'idb';
+                task.opfsFileName = undefined;
+                clearPersistedPausedOpfsTask(video.id);
+              } else {
+                throw err;
+              }
+            }
+          } else if (supportsMainThreadOpfsWrite()) {
             try {
               task.storageBackend = 'opfs';
               task.opfsFileName = candidateFileName;
               const res = await streamResponseToOpfs(response, opfsDir, candidateFileName, expectedTotal, {
                 resumeAt: 0,
-                shouldPause,
-                onBytes: (b) => {
-                  task.receivedBytes = b;
-                },
+                shouldPause: () => shouldPause() || shouldSuspend(),
+                onBytes: recordCommittedBytes,
                 onProgress: updateProgress,
                 onBodyTouched: () => {
                   bodyTouched = true;
                 },
                 signal: abortController.signal,
               });
-              task.receivedBytes = res.received;
+              recordCommittedBytes(res.received);
               paused = res.paused;
             } catch (err) {
-              if (
-                !bodyTouched &&
-                !response.bodyUsed &&
-                !response.body?.locked &&
-                !abortController.signal.aborted
-              ) {
-                task.storageBackend = 'idb';
-                task.opfsFileName = undefined;
-                clearPersistedPausedOpfsTask(video.id);
-              } else {
-                const innerAlreadyDeleted =
-                  (err instanceof DOMException && err.name === 'QuotaExceededError') ||
-                  abortController.signal.aborted ||
-                  (err as { name?: string })?.name === 'AbortError' ||
-                  Boolean((err as { opfsWorkerFailed?: boolean })?.opfsWorkerFailed) ||
-                  task.receivedBytes === 0;
-                if (innerAlreadyDeleted && !shouldPause()) {
-                  task.opfsFileName = undefined;
-                  task.storageBackend = null;
-                }
+              if (isQuotaExceededError(err) || isOpfsLockError(err)) {
                 throw err;
               }
-            }
-          } else if (typeof Worker !== 'undefined') {
-            try {
-              task.storageBackend = 'opfs';
-              task.opfsFileName = candidateFileName;
-              const res = await streamResponseToOpfsViaWorker(response, candidateFileName, expectedTotal, {
-                resumeAt: 0,
-                shouldPause,
-                onBytes: (b) => {
-                  task.receivedBytes = b;
-                },
-                onProgress: updateProgress,
-                onBodyTouched: () => {
-                  bodyTouched = true;
-                },
-                signal: abortController.signal,
-              });
-              task.receivedBytes = res.received;
-              paused = res.paused;
-            } catch (err) {
               if (
                 !bodyTouched &&
                 !response.bodyUsed &&
@@ -2089,16 +3119,6 @@ async function runVideoTaskLoop(task: VideoSaveTask): Promise<void> {
                 task.opfsFileName = undefined;
                 clearPersistedPausedOpfsTask(video.id);
               } else {
-                const innerAlreadyDeleted =
-                  (err instanceof DOMException && err.name === 'QuotaExceededError') ||
-                  abortController.signal.aborted ||
-                  (err as { name?: string })?.name === 'AbortError' ||
-                  Boolean((err as { opfsWorkerFailed?: boolean })?.opfsWorkerFailed) ||
-                  task.receivedBytes === 0;
-                if (innerAlreadyDeleted && !shouldPause()) {
-                  task.opfsFileName = undefined;
-                  task.storageBackend = null;
-                }
                 throw err;
               }
             }
@@ -2111,76 +3131,60 @@ async function runVideoTaskLoop(task: VideoSaveTask): Promise<void> {
       } else if (task.storageBackend === 'opfs' && task.opfsFileName) {
         const opfsDir = await getOpfsVideosDirHandle();
         if (!opfsDir) {
-          throw new Error('opfs_unavailable_on_resume');
+          throw new OfflineVideoTypedError('OPFS_CAPABILITY', 'opfs_unavailable_on_resume');
         }
-        try {
-          if (supportsMainThreadOpfsWrite()) {
-            const res = await streamResponseToOpfs(response, opfsDir, task.opfsFileName, expectedTotal, {
-              resumeAt,
-              shouldPause,
-              onBytes: (b) => {
-                task.receivedBytes = b;
-              },
-              onProgress: updateProgress,
-              onBodyTouched: () => {
-                bodyTouched = true;
-              },
-              signal: abortController.signal,
-            });
-            task.receivedBytes = res.received;
-            paused = res.paused;
-          } else if (typeof Worker !== 'undefined') {
-            const res = await streamResponseToOpfsViaWorker(response, task.opfsFileName, expectedTotal, {
-              resumeAt,
-              shouldPause,
-              onBytes: (b) => {
-                task.receivedBytes = b;
-              },
-              onProgress: updateProgress,
-              onBodyTouched: () => {
-                bodyTouched = true;
-              },
-              signal: abortController.signal,
-            });
-            task.receivedBytes = res.received;
-            paused = res.paused;
-          } else {
-            throw new Error('opfs_unavailable_on_resume');
-          }
-        } catch (err) {
-          const innerAlreadyDeleted =
-            (err instanceof DOMException && err.name === 'QuotaExceededError') ||
-            abortController.signal.aborted ||
-            (err as { name?: string })?.name === 'AbortError' ||
-            Boolean((err as { opfsWorkerFailed?: boolean })?.opfsWorkerFailed) ||
-            task.receivedBytes === 0;
-          if (innerAlreadyDeleted && !shouldPause()) {
-            task.opfsFileName = undefined;
-            task.storageBackend = null;
-          }
-          throw err;
+        if (canUseOpfsWorker()) {
+          const res = await streamResponseToOpfsViaWorker(response, task.opfsFileName, expectedTotal, {
+            downloadId: video.id,
+            resumeAt,
+            shouldPause,
+            shouldSuspend,
+            onCommitted: recordCommittedBytes,
+            onProgress: updateProgress,
+            onBodyTouched: () => {
+              bodyTouched = true;
+            },
+            signal: abortController.signal,
+          });
+          recordCommittedBytes(res.received);
+          paused = res.paused;
+        } else if (supportsMainThreadOpfsWrite()) {
+          const res = await streamResponseToOpfs(response, opfsDir, task.opfsFileName, expectedTotal, {
+            resumeAt,
+            shouldPause: () => shouldPause() || shouldSuspend(),
+            onBytes: recordCommittedBytes,
+            onProgress: updateProgress,
+            onBodyTouched: () => {
+              bodyTouched = true;
+            },
+            signal: abortController.signal,
+          });
+          recordCommittedBytes(res.received);
+          paused = res.paused;
+        } else {
+          throw new OfflineVideoTypedError('OPFS_CAPABILITY', 'opfs_unavailable_on_resume');
         }
       }
 
       if (task.storageBackend === 'idb') {
         ensureNotCancelled();
-        if (shouldPause()) {
+        if (shouldPause() || shouldSuspend()) {
           paused = true;
         } else if (response.body && typeof response.body.getReader === 'function') {
           const reader = response.body.getReader();
           let lastPct = expectedTotal > 0 ? Math.min(99, Math.round((task.receivedBytes * 100) / expectedTotal)) : -1;
           try {
             while (true) {
-              if (shouldPause()) {
+              if (shouldPause() || shouldSuspend()) {
                 paused = true;
                 break;
               }
               ensureNotCancelled();
               let readRes: ReadableStreamReadResult<Uint8Array>;
               try {
-                readRes = await reader.read();
+                readRes = await readChunkWithTimeout(reader);
               } catch (readErr) {
-                if (shouldPause()) {
+                if (shouldPause() || shouldSuspend()) {
                   paused = true;
                   break;
                 }
@@ -2190,6 +3194,7 @@ async function runVideoTaskLoop(task: VideoSaveTask): Promise<void> {
               if (readRes.value && readRes.value.byteLength > 0) {
                 task.chunks.push(readRes.value as Uint8Array<ArrayBuffer>);
                 task.receivedBytes += readRes.value.byteLength;
+                task.committedBytes = task.receivedBytes;
                 if (expectedTotal > 0) {
                   const pct = Math.min(99, Math.round((task.receivedBytes * 100) / expectedTotal));
                   if (pct !== lastPct) {
@@ -2212,24 +3217,36 @@ async function runVideoTaskLoop(task: VideoSaveTask): Promise<void> {
           if (!blob.size) throw new Error('video_empty_response');
           task.chunks.push(blob);
           task.receivedBytes += blob.size;
+          task.committedBytes = task.receivedBytes;
         }
       }
 
-      if (paused || shouldPause()) {
-        if (task.receivedBytes === 0) {
+      if (paused || shouldPause() || shouldSuspend()) {
+        if (task.committedBytes === 0 && task.receivedBytes === 0) {
           await resetPartialVideoState(task);
         }
+        const userPaused = shouldPause();
         task.status = 'paused';
-        persistPausedOpfsTask(task, true);
-        pushVideoTaskActivity(task, isEn ? 'Paused' : 'Pausado');
-        emitBackgroundNotification({
-          type: 'info',
-          title: isEn ? 'Video download paused' : 'Download de vídeo pausado',
-          message: video.title || video.filename || video.id,
-          isNsfw: Boolean(video.contentSafety?.isNsfw),
-          category: 'local',
-          silent: true,
-        });
+        task.pausedByUser = userPaused;
+        persistPausedOpfsTask(task, userPaused);
+        if (userPaused) {
+          pushVideoTaskActivity(task, isEn ? 'Paused' : 'Pausado');
+          emitBackgroundNotification({
+            type: 'info',
+            title: isEn ? 'Video download paused' : 'Download de vídeo pausado',
+            message: video.title || video.filename || video.id,
+            isNsfw: Boolean(video.contentSafety?.isNsfw),
+            category: 'local',
+            silent: true,
+          });
+          settleVideoWaiters(task, new OfflineVideoPausedError());
+        } else {
+          pushVideoTaskActivity(
+            task,
+            isEn ? 'Paused · resumes automatically' : 'Pausado · retomada automática',
+          );
+          settleVideoWaiters(task, new OfflineVideoPausedError());
+        }
         return;
       }
     }
@@ -2237,9 +3254,14 @@ async function runVideoTaskLoop(task: VideoSaveTask): Promise<void> {
     ensureNotCancelled();
     const storageBackend: 'opfs' | 'idb' = task.storageBackend === 'opfs' && task.opfsFileName ? 'opfs' : 'idb';
     const opfsFileName = storageBackend === 'opfs' ? task.opfsFileName : undefined;
-    const videoBlob = storageBackend === 'idb' ? new Blob(task.chunks, { type: task.mimeType }) : undefined;
+    let videoBlob: Blob | undefined;
+    if (storageBackend === 'idb') {
+      videoBlob = new Blob(task.chunks, { type: task.mimeType });
+      // Release chunk array reference BEFORE copying into ArrayBuffer to halve peak RAM.
+      task.chunks = [];
+    }
     // Guard against mislabeled HLS manifests / tiny HTML or JSON errors saved with video/mp4 Content-Type
-    const finalSize = storageBackend === 'idb' ? (videoBlob?.size || 0) : task.receivedBytes;
+    const finalSize = storageBackend === 'idb' ? (videoBlob?.size || 0) : task.committedBytes;
     if (finalSize < 16384 && video.format !== 'gif') {
       if (storageBackend === 'opfs') {
         await deleteOpfsFileQuietly(task.opfsFileName);
@@ -2252,7 +3274,7 @@ async function runVideoTaskLoop(task: VideoSaveTask): Promise<void> {
       }
       throw new Error(`video_download_too_small_${finalSize}`);
     }
-    const totalBytes = storageBackend === 'idb' ? (videoBlob?.size || task.receivedBytes) : task.receivedBytes;
+    const totalBytes = storageBackend === 'idb' ? (videoBlob?.size || task.receivedBytes) : task.committedBytes;
     if (totalBytes <= 0) throw new Error('video_empty_response');
 
     // Best-effort thumbnail download so offline cards look identical to online cards.
@@ -2298,6 +3320,7 @@ async function runVideoTaskLoop(task: VideoSaveTask): Promise<void> {
     let storedVideo: StoredMediaBytes | undefined;
     if (storageBackend === 'idb' && videoBlob && videoBlob.size > 0) {
       const videoBuf = await videoBlob.arrayBuffer();
+      videoBlob = undefined;
       storedVideo = {
         buffer: videoBuf,
         mimeType: task.mimeType,
@@ -2308,7 +3331,7 @@ async function runVideoTaskLoop(task: VideoSaveTask): Promise<void> {
       id: video.id,
       title: video.title,
       filename: video.filename,
-      folder: video.folder || 'Geral',
+      folder: video.folder || (getActivityLanguage() === 'en-US' ? 'General' : 'Geral'),
       fileSizeBytes: video.fileSizeBytes || totalBytes,
       format: video.format || 'MP4',
       isFavorite: Boolean(video.isFavorite),
@@ -2380,7 +3403,10 @@ async function runVideoTaskLoop(task: VideoSaveTask): Promise<void> {
 
     task.chunks = [];
     task.receivedBytes = totalBytes;
+    task.committedBytes = totalBytes;
     task.expectedTotalBytes = totalBytes;
+    task.noProgressRetries = 0;
+    task.versionMismatchRetried = false;
     task.lastPercent = 100;
     task.status = 'completed';
     clearPersistedPausedOpfsTask(video.id);
@@ -2400,6 +3426,25 @@ async function runVideoTaskLoop(task: VideoSaveTask): Promise<void> {
     settleVideoWaiters(task);
     void sweepOrphanOpfsVideoFiles();
   } catch (err) {
+    if (opfsSessionRef.current) {
+      if (shouldPause() || shouldSuspend()) {
+        const committed = await opfsSessionRef.current.suspend().catch(() => task.committedBytes);
+        recordCommittedBytes(committed);
+      } else {
+        const preserve =
+          !isQuotaExceededError(err) &&
+          !isStaleOrCancelled() &&
+          task.committedBytes > 0;
+        if (preserve) {
+          const committed = await opfsSessionRef.current.suspend().catch(() => task.committedBytes);
+          recordCommittedBytes(committed);
+        } else {
+          await opfsSessionRef.current.abort().catch(() => undefined);
+        }
+      }
+      opfsSessionRef.current = null;
+    }
+
     if (shouldPause()) {
       task.status = 'paused';
       persistPausedOpfsTask(task, true);
@@ -2412,29 +3457,58 @@ async function runVideoTaskLoop(task: VideoSaveTask): Promise<void> {
         category: 'local',
         silent: true,
       });
+      settleVideoWaiters(task, new OfflineVideoPausedError());
       return;
     }
+
+    if (shouldSuspend()) {
+      task.status = 'paused';
+      task.pausedByUser = false;
+      persistPausedOpfsTask(task, false);
+      pushVideoTaskActivity(
+        task,
+        isEn ? 'Paused · resumes automatically' : 'Pausado · retomada automática',
+      );
+      settleVideoWaiters(task, new OfflineVideoPausedError());
+      return;
+    }
+
     const aborted =
       task.cancelledByUser ||
       isStaleOrCancelled() ||
       (err as { name?: string })?.name === 'AbortError' ||
       abortController.signal.aborted;
-    const isQuota = err instanceof DOMException && err.name === 'QuotaExceededError';
+    const isQuota = isQuotaExceededError(err);
+    const isLocked = isOpfsLockError(err);
     const errMsg = err instanceof Error ? err.message : String(err || '');
-    const isFatalHttp = /video_download_http_(401|403|404|410|470)|resolve_offline_http_(401|403|404|409|410)|source_unavailable|video_download_invalid_content_type|video_download_not_media_payload/.test(errMsg);
-    const isStreamTimeout = /video_stream_timeout/i.test(errMsg);
+    const errCode = getOfflineVideoErrorCode(err);
+    const isFatalHttp =
+      errCode === 'URL_EXPIRED' ||
+      errCode === 'NO_PROGRESS_EXHAUSTED' ||
+      /video_download_http_(401|403|404|410|470)|resolve_offline_http_(401|403|404|409|410)|source_unavailable|video_download_invalid_content_type|video_download_not_media_payload/.test(errMsg);
     const isWorkerCrash = Boolean((err as { opfsWorkerFailed?: boolean })?.opfsWorkerFailed);
-    const shouldPreservePartial = !aborted && !isQuota && !isFatalHttp && !isWorkerCrash && task.receivedBytes > 0;
-    if (shouldPreservePartial && isStreamTimeout && !task.pendingResume && !(task as VideoSaveTask & { _retriedTimeoutOnce?: boolean })._retriedTimeoutOnce) {
-      (task as VideoSaveTask & { _retriedTimeoutOnce?: boolean })._retriedTimeoutOnce = true;
-      task.pendingResume = true;
-      task.status = 'running';
-      persistPausedOpfsTask(task, false);
-      return;
+    const madeProgress = task.committedBytes > startingCommittedBytes;
+
+    // Asymmetric noProgressRetries policy (MAX_NO_PROGRESS_RETRIES = 3)
+    const shouldCountNoProgress = !aborted && !isQuota && !isFatalHttp && !madeProgress;
+    if (shouldCountNoProgress) {
+      task.noProgressRetries += 1;
     }
-    if (!shouldPreservePartial) {
+    const exhaustedNoProgress =
+      shouldCountNoProgress && task.noProgressRetries >= MAX_NO_PROGRESS_RETRIES;
+
+    const shouldPreservePartial =
+      !aborted &&
+      !isQuota &&
+      !isFatalHttp &&
+      !isWorkerCrash &&
+      !exhaustedNoProgress &&
+      (task.committedBytes > 0 || isLocked);
+
+    if (!shouldPreservePartial && !exhaustedNoProgress && !isLocked) {
       await resetPartialVideoState(task);
     }
+
     if (aborted) {
       task.status = 'cancelled';
       pushVideoTaskActivity(task, isEn ? 'Cancelled' : 'Cancelado');
@@ -2446,10 +3520,32 @@ async function runVideoTaskLoop(task: VideoSaveTask): Promise<void> {
         category: 'local',
         silent: true,
       });
+      settleVideoWaiters(task, err);
+    } else if (exhaustedNoProgress) {
+      const exhaustedErr = new OfflineVideoTypedError(
+        'NO_PROGRESS_EXHAUSTED',
+        'no_progress_exhausted',
+        err,
+      );
+      const msg = formatOfflineVideoError(exhaustedErr, isEn);
+      task.status = 'failed';
+      persistPausedOpfsTask(task, true);
+      pushVideoTaskActivity(task, msg, msg);
+      emitBackgroundNotification({
+        type: 'error',
+        title: isEn ? 'Video offline save failed' : 'Falha ao salvar vídeo offline',
+        message: msg,
+        linkViewId: 'videos',
+        isNsfw: Boolean(video.contentSafety?.isNsfw),
+        category: 'local',
+      });
+      settleVideoWaiters(task, exhaustedErr);
     } else if (shouldPreservePartial) {
-      const msg = isEn
-        ? 'Connection interrupted · resumes automatically'
-        : 'Conexão interrompida · retomada automática';
+      const msg = isLocked
+        ? formatOfflineVideoError(new OfflineVideoTypedError('OPFS_LOCKED', 'opfs_locked', err), isEn)
+        : (isEn
+            ? 'Connection interrupted · resumes automatically'
+            : 'Conexão interrompida · retomada automática');
       task.status = 'paused';
       task.pausedByUser = false;
       persistPausedOpfsTask(task, false);
@@ -2462,6 +3558,7 @@ async function runVideoTaskLoop(task: VideoSaveTask): Promise<void> {
         isNsfw: Boolean(video.contentSafety?.isNsfw),
         category: 'local',
       });
+      settleVideoWaiters(task, err);
     } else {
       const msg = formatOfflineVideoError(err, isEn);
       task.status = 'failed';
@@ -2474,13 +3571,16 @@ async function runVideoTaskLoop(task: VideoSaveTask): Promise<void> {
         isNsfw: Boolean(video.contentSafety?.isNsfw),
         category: 'local',
       });
+      settleVideoWaiters(task, err);
     }
-    settleVideoWaiters(task, err);
   } finally {
+    releaseWakeLock(wakeToken);
     if (task.controller === abortController) {
       task.controller = null;
     }
     task.running = false;
+    resolveSuspendRef.current?.();
+    task.suspendPromise = null;
     if (task.pendingResume && !task.cancelledByUser && !isStaleOrCancelled()) {
       task.pendingResume = false;
       void runVideoTaskLoop(task);
@@ -2491,27 +3591,52 @@ async function runVideoTaskLoop(task: VideoSaveTask): Promise<void> {
 export function saveVideoOffline(
   video: VideoItem,
   onProgress?: (percent: number) => void,
-  options?: { quality?: OfflineVideoQuality },
+  options?: { quality?: OfflineVideoQuality; manual?: boolean; restart?: boolean },
 ): Promise<void> {
   const existing = videoTasks.get(video.id);
   if (existing && (existing.running || existing.status === 'paused')) {
     if (onProgress) existing.onProgress = onProgress;
-    if (options?.quality) existing.quality = normalizeOfflineVideoQuality(options.quality);
+    if (options?.manual) {
+      existing.noProgressRetries = 0;
+    }
+    const nextQuality = options?.quality
+      ? normalizeOfflineVideoQuality(options.quality)
+      : undefined;
+    const qualityChanged = Boolean(
+      nextQuality && existing.quality && nextQuality !== existing.quality,
+    );
+    if (nextQuality) {
+      existing.quality = nextQuality;
+    }
     return new Promise<void>((resolve, reject) => {
       existing.waiters.push({ resolve, reject });
       if (existing.status === 'paused' && !existing.running) {
-        void runVideoTaskLoop(existing);
+        if (qualityChanged || options?.restart) {
+          void resetPartialVideoState(existing).finally(() => {
+            existing.noProgressRetries = 0;
+            existing.effectiveStreamUrl = undefined;
+            void runVideoTaskLoop(existing);
+          });
+        } else {
+          void runVideoTaskLoop(existing);
+        }
       }
     });
   }
 
-  const persisted = readPersistedPausedOpfsTasks()[video.id];
-  const hasPersistedOpfs = Boolean(persisted?.opfsFileName && persisted.receivedBytes > 0);
+  const persisted = options?.restart ? undefined : readPersistedPausedOpfsTasks()[video.id];
+  const hasPersistedOpfs = Boolean(persisted?.opfsFileName && persisted.committedBytes > 0);
   const chosenQuality = options?.quality
     ? normalizeOfflineVideoQuality(options.quality)
-    : (hasPersistedOpfs && persisted.quality
+    : (hasPersistedOpfs && persisted?.quality
         ? normalizeOfflineVideoQuality(persisted.quality)
         : getDefaultOfflineVideoQuality());
+  const qualityMismatchWithPersisted = Boolean(
+    hasPersistedOpfs &&
+    persisted?.quality &&
+    normalizeOfflineVideoQuality(persisted.quality) !== chosenQuality,
+  );
+  const usePersisted = hasPersistedOpfs && !qualityMismatchWithPersisted;
   const epoch = saveEpochs.get(video.id) ?? 0;
   const task: VideoSaveTask = {
     video,
@@ -2519,20 +3644,24 @@ export function saveVideoOffline(
     running: false,
     status: 'running',
     pausedByUser: false,
+    suspendedBySystem: false,
     cancelledByUser: false,
     controller: null,
-    storageBackend: hasPersistedOpfs ? 'opfs' : null,
-    opfsFileName: hasPersistedOpfs ? persisted.opfsFileName : undefined,
+    suspendPromise: null,
+    storageBackend: usePersisted ? 'opfs' : null,
+    opfsFileName: usePersisted ? persisted!.opfsFileName : undefined,
     chunks: [],
-    receivedBytes: hasPersistedOpfs ? persisted.receivedBytes : 0,
-    expectedTotalBytes: (hasPersistedOpfs && persisted.expectedTotalBytes > 0) ? persisted.expectedTotalBytes : (video.fileSizeBytes || 0),
-    mimeType: (hasPersistedOpfs && persisted.mimeType) ? persisted.mimeType : 'video/mp4',
-    etag: hasPersistedOpfs ? persisted.etag : null,
-    lastModified: hasPersistedOpfs ? persisted.lastModified : null,
-    effectiveStreamUrl: hasPersistedOpfs ? persisted.effectiveStreamUrl : undefined,
+    receivedBytes: usePersisted ? persisted!.committedBytes : 0,
+    committedBytes: usePersisted ? persisted!.committedBytes : 0,
+    expectedTotalBytes: (usePersisted && persisted!.expectedTotalBytes > 0) ? persisted!.expectedTotalBytes : (video.fileSizeBytes || 0),
+    mimeType: (usePersisted && persisted!.mimeType) ? persisted!.mimeType : 'video/mp4',
+    etag: usePersisted ? persisted!.etag : null,
+    lastModified: usePersisted ? persisted!.lastModified : null,
+    effectiveStreamUrl: usePersisted ? persisted!.effectiveStreamUrl : undefined,
     quality: chosenQuality,
-    lastPercent: hasPersistedOpfs && persisted.expectedTotalBytes > 0
-      ? Math.min(99, Math.round((persisted.receivedBytes * 100) / persisted.expectedTotalBytes))
+    noProgressRetries: options?.manual ? 0 : (usePersisted ? (persisted!.noProgressRetries ?? 0) : 0),
+    lastPercent: usePersisted && persisted!.expectedTotalBytes > 0
+      ? Math.min(99, Math.round((persisted!.committedBytes * 100) / persisted!.expectedTotalBytes))
       : 0,
     onProgress,
     waiters: [],
@@ -2540,16 +3669,34 @@ export function saveVideoOffline(
   videoTasks.set(video.id, task);
   return new Promise<void>((resolve, reject) => {
     task.waiters.push({ resolve, reject });
-    void runVideoTaskLoop(task);
+    if (qualityMismatchWithPersisted && persisted?.opfsFileName) {
+      void deleteOpfsFileQuietly(persisted.opfsFileName)
+        .then(() => clearPersistedPausedOpfsTask(video.id))
+        .finally(() => void runVideoTaskLoop(task));
+    } else {
+      void runVideoTaskLoop(task);
+    }
   });
 }
 
-let resumeSystemPausedPromise: Promise<number> | null = null;
+let resumeInFlight: Promise<number> | null = null;
+let resumeCoalesceTimer: ReturnType<typeof setTimeout> | null = null;
 let offlineAutoResumeCleanup: (() => void) | null = null;
 
+function scheduleCoalescedResume(): void {
+  if (resumeCoalesceTimer !== null) {
+    clearTimeout(resumeCoalesceTimer);
+  }
+  resumeCoalesceTimer = setTimeout(() => {
+    resumeCoalesceTimer = null;
+    void reacquireWakeLockIfHeld();
+    void resumeSystemPausedOfflineVideos();
+  }, RESUME_COALESCE_MS);
+}
+
 export function resumeSystemPausedOfflineVideos(): Promise<number> {
-  if (resumeSystemPausedPromise) {
-    return resumeSystemPausedPromise;
+  if (resumeInFlight) {
+    return resumeInFlight;
   }
   const run = (async (): Promise<number> => {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -2564,27 +3711,29 @@ export function resumeSystemPausedOfflineVideos(): Promise<number> {
         !task.running &&
         !task.pausedByUser &&
         !task.cancelledByUser &&
-        task.receivedBytes > 0
+        task.committedBytes > 0 &&
+        task.noProgressRetries < MAX_NO_PROGRESS_RETRIES
       ) {
         handledIds.add(task.video.id);
         resumed += 1;
-        resumeOfflineVideoSave(task.video.id);
+        // Auto-resume preserves noProgressRetries (resets only when committedBytes advances).
+        resumeOfflineVideoSave(task.video.id, { manual: false });
       }
     }
 
     const persisted = readPersistedPausedOpfsTasks();
-    const persistedEntries = Object.values(persisted).filter(
+    const rawEntries = Object.values(persisted).filter(
       (entry) =>
         entry &&
         entry.id &&
         entry.video &&
         entry.opfsFileName &&
-        entry.receivedBytes > 0 &&
         entry.pausedByUser !== true &&
+        (entry.noProgressRetries ?? 0) < MAX_NO_PROGRESS_RETRIES &&
         !handledIds.has(entry.id),
     );
 
-    if (persistedEntries.length > 0) {
+    if (rawEntries.length > 0) {
       let existingIds = new Set<string>();
       try {
         existingIds = await listOfflineVideoIds();
@@ -2592,12 +3741,16 @@ export function resumeSystemPausedOfflineVideos(): Promise<number> {
         existingIds = new Set<string>();
       }
 
-      for (const entry of persistedEntries) {
+      for (const rawEntry of rawEntries) {
         if (typeof navigator !== 'undefined' && navigator.onLine === false) {
           break;
         }
-        if (existingIds.has(entry.id)) {
-          clearPersistedPausedOpfsTask(entry.id);
+        if (existingIds.has(rawEntry.id)) {
+          clearPersistedPausedOpfsTask(rawEntry.id);
+          continue;
+        }
+        const entry = await reconcileLegacyPersistedTask(rawEntry);
+        if (!entry || entry.committedBytes <= 0) {
           continue;
         }
         const live = videoTasks.get(entry.id);
@@ -2605,17 +3758,20 @@ export function resumeSystemPausedOfflineVideos(): Promise<number> {
           continue;
         }
         resumed += 1;
-        void saveVideoOffline(entry.video).catch(() => undefined);
+        void saveVideoOffline(entry.video, undefined, {
+          quality: entry.quality,
+          manual: false,
+        }).catch(() => undefined);
       }
     }
 
     return resumed;
   })();
 
-  resumeSystemPausedPromise = run;
+  resumeInFlight = run;
   void run.finally(() => {
-    if (resumeSystemPausedPromise === run) {
-      resumeSystemPausedPromise = null;
+    if (resumeInFlight === run) {
+      resumeInFlight = null;
     }
   });
   return run;
@@ -2632,16 +3788,16 @@ export function initOfflineAutoResume(): () => void {
   const onVisibilityChange = () => {
     if (typeof document === 'undefined') return;
     if (document.visibilityState === 'hidden') {
-      persistActiveOpfsTasksForSuspension();
+      void suspendActiveOpfsTasks();
     } else if (document.visibilityState === 'visible') {
-      void resumeSystemPausedOfflineVideos();
+      scheduleCoalescedResume();
     }
   };
   const onPageHide = () => {
-    persistActiveOpfsTasksForSuspension();
+    void suspendActiveOpfsTasks();
   };
   const onResumeTrigger = () => {
-    void resumeSystemPausedOfflineVideos();
+    scheduleCoalescedResume();
   };
 
   if (typeof document !== 'undefined') {
@@ -2653,6 +3809,10 @@ export function initOfflineAutoResume(): () => void {
   window.addEventListener('online', onResumeTrigger);
 
   const cleanup = () => {
+    if (resumeCoalesceTimer !== null) {
+      clearTimeout(resumeCoalesceTimer);
+      resumeCoalesceTimer = null;
+    }
     if (typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', onVisibilityChange);
     }
@@ -2670,7 +3830,7 @@ export function initOfflineAutoResume(): () => void {
     (typeof document === 'undefined' || document.visibilityState !== 'hidden') &&
     (typeof navigator === 'undefined' || navigator.onLine !== false)
   ) {
-    void resumeSystemPausedOfflineVideos();
+    scheduleCoalescedResume();
   }
 
   return cleanup;
@@ -2683,17 +3843,11 @@ export async function hydrateOfflineVideosAsVideoItems(): Promise<{
   const records = await listOfflineVideos();
   const createdUrls: string[] = [];
   const items: VideoItem[] = [];
+  const defaultFolder = getActivityLanguage() === 'en-US' ? 'General' : 'Geral';
 
   for (const record of records) {
     const blobs = await getOfflineVideoBlobs(record.id);
-    let mediaBlob: Blob | undefined;
-
-    if (record.storageBackend === 'opfs' && record.opfsFileName) {
-      mediaBlob = await readOpfsVideoFile(record.opfsFileName, record.mimeType || 'video/mp4');
-    }
-    if (!mediaBlob && blobs?.video && blobs.video.size > 0) {
-      mediaBlob = blobs.video;
-    }
+    const mediaBlob = blobs?.video;
     if (!mediaBlob || mediaBlob.size === 0) continue;
 
     const videoUrl = URL.createObjectURL(mediaBlob);
@@ -2709,7 +3863,7 @@ export async function hydrateOfflineVideosAsVideoItems(): Promise<{
       id: record.id,
       title: record.title,
       filename: record.filename,
-      folder: record.folder || 'Geral',
+      folder: record.folder || defaultFolder,
       fileSizeBytes: record.totalBytes || record.fileSizeBytes,
       format: record.format || 'MP4',
       isFavorite: record.isFavorite,

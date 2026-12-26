@@ -35,6 +35,7 @@ export interface BackgroundActivityItem {
   onResume?: () => void;
   onCancel?: () => void;
   onRetry?: () => void;
+  onRestartFromScratch?: () => void;
   onOpen?: () => void;
   onDismiss?: () => void;
 }

@@ -3,6 +3,8 @@ import { Check, Download, X } from 'lucide-react';
 import type { Language, OfflineVideoQuality } from '../../types';
 import { translations } from '../../i18n/translations';
 import { AppDialog } from './AppDialog';
+import { MusicToggleSwitch } from '../music/hub/parts/MusicToggleSwitch';
+import '../music/music-hub.css';
 
 export interface OfflineVideoQualityOption {
   id: OfflineVideoQuality;
@@ -46,6 +48,7 @@ export const OfflineVideoQualityDialog: React.FC<OfflineVideoQualityDialogProps>
 }) => {
   const titleId = useId();
   const descId = useId();
+  const defaultSwitchId = useId();
   const [selected, setSelected] = useState<OfflineVideoQuality>(() => normalizeDialogQuality(defaultQuality));
   const [saveAsDefault, setSaveAsDefault] = useState(false);
 
@@ -134,17 +137,20 @@ export const OfflineVideoQualityDialog: React.FC<OfflineVideoQualityDialogProps>
           })}
         </div>
 
-        <label className="flex items-center gap-2.5 cursor-pointer select-none px-1 py-0.5">
-          <input
-            type="checkbox"
-            checked={saveAsDefault}
-            onChange={(e) => setSaveAsDefault(e.target.checked)}
-            className="h-4 w-4 rounded border-[var(--border-color)] accent-[var(--accent-color)]"
-          />
-          <span className="text-xs text-[var(--text-secondary)]">
+        <div className="flex items-center justify-between gap-3 px-1 py-0.5">
+          <label
+            htmlFor={defaultSwitchId}
+            className="text-xs text-[var(--text-secondary)] cursor-pointer select-none leading-snug"
+          >
             {t.offlineQualitySaveDefault}
-          </span>
-        </label>
+          </label>
+          <MusicToggleSwitch
+            id={defaultSwitchId}
+            checked={saveAsDefault}
+            onChange={setSaveAsDefault}
+            ariaLabel={t.offlineQualitySaveDefault}
+          />
+        </div>
 
         <div className="flex items-center justify-end gap-2 pt-1">
           <button

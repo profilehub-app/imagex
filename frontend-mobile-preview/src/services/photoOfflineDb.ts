@@ -83,7 +83,20 @@ function openDb(): Promise<IDBDatabase> {
     };
     request.onerror = () => reject(request.error);
     request.onblocked = () => reject(new Error('photo_database_blocked'));
-    request.onsuccess = () => resolve(request.result);
+    request.onsuccess = () => {
+      const db = request.result;
+      db.onversionchange = () => {
+        try {
+          db.close();
+        } catch {
+          // Ignore close errors during version upgrade.
+        }
+      };
+      db.onclose = () => {
+        // Closed unexpectedly by iOS WebKit; next openDb() opens a fresh connection.
+      };
+      resolve(db);
+    };
   });
 }
 
