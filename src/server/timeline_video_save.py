@@ -7,6 +7,7 @@ import inspect
 import json
 import logging
 import os
+import random
 import shutil
 import sqlite3
 import subprocess
@@ -160,6 +161,7 @@ def select_playable_format(
 
     best = _pick_quality_entry(ranked, preferred_height=preferred_height, quality_mode=quality_mode)
     return {'stream_url': best['url'], 'width': best.get('width'), 'height': best.get('height'),
+            'vcodec': best.get('vcodec'), 'acodec': best.get('acodec'),
             'duration_seconds': info.get('duration'), 'thumbnail_url': info.get('thumbnail')}
 
 
@@ -642,36 +644,49 @@ def _kill_process_tree(proc: object) -> None:
         pass
 
 
-def _safe_replace_mp4(part_path: Path, final_path: Path, cache_key: str) -> Path:
-    """Atomically replace final_path, tolerating transient Windows PermissionError locks."""
-    delays = (0.0, 0.05, 0.15)
+def _atomic_replace_with_retry(
+    src: Path,
+    dst: Path,
+    *,
+    retries: int = 6,
+    base_delay: float = 0.15,
+) -> Path:
+    """Atomically replace dst with src, retrying transient Windows sharing violations (WinError 5/32)."""
     last_exc: PermissionError | None = None
-    for delay in delays:
-        if delay > 0:
-            time.sleep(delay)
+    for attempt in range(max(1, retries)):
         try:
-            os.replace(part_path, final_path)
-            return final_path
+            os.replace(src, dst)
+            return dst
         except PermissionError as exc:
             last_exc = exc
-            # Keep existing readable file intact instead of failing with HTTP 500.
-            try:
-                if final_path.is_file() and final_path.stat().st_size > 0:
-                    _offline_logger.warning(
-                        '[OFFLINE-MP4] replace_locked_fallback key=%s err=%s',
-                        cache_key[:12], exc,
-                    )
-                    return final_path
-            except OSError:
-                pass
-    try:
-        if final_path.is_file() and final_path.stat().st_size > 0:
-            return final_path
-    except OSError:
-        pass
+            winerr = getattr(exc, 'winerror', None)
+            if winerr is not None and winerr not in (5, 32):
+                raise
+            if attempt >= retries - 1:
+                break
+            delay = base_delay * (2 ** attempt) + random.uniform(0.02, 0.08)
+            time.sleep(delay)
     if last_exc is not None:
         raise last_exc
-    return final_path
+    return dst
+
+
+def _safe_replace_mp4(part_path: Path, final_path: Path, cache_key: str) -> Path:
+    """Atomically replace final_path, tolerating transient Windows PermissionError locks."""
+    try:
+        return _atomic_replace_with_retry(part_path, final_path, retries=6, base_delay=0.15)
+    except PermissionError as exc:
+        # Keep existing readable file intact instead of failing with HTTP 500.
+        try:
+            if final_path.is_file() and final_path.stat().st_size > 0:
+                _offline_logger.warning(
+                    '[OFFLINE-MP4] replace_locked_fallback key=%s err=%s',
+                    cache_key[:12], exc,
+                )
+                return final_path
+        except OSError:
+            pass
+        raise
 
 
 def _is_entry_nsfw(urls: tuple[str, ...], title: str = '', explicit_flag: bool = False) -> bool:
@@ -1008,6 +1023,21 @@ def _is_fmp4_hls_url(u: str) -> bool:
     ))
 
 
+def _is_hevc_codec_hint(codec: str | None) -> bool:
+    low = (codec or '').strip().lower()
+    return any(tok in low for tok in ('hevc', 'h265', 'x265', 'hvc1', 'hev1'))
+
+
+def _is_opus_or_vorbis_hint(codec: str | None) -> bool:
+    low = (codec or '').strip().lower()
+    return low in ('opus', 'vorbis') or low.startswith(('opus', 'vorbis'))
+
+
+def _is_ac3_or_eac3_hint(codec: str | None) -> bool:
+    low = (codec or '').strip().lower()
+    return low in ('ac3', 'eac3', 'ec-3', 'ac-3') or low.startswith(('ac3', 'eac3'))
+
+
 def _build_offline_ffmpeg_attempts(
     ffmpeg_bin: str,
     video_url: str,
@@ -1015,8 +1045,15 @@ def _build_offline_ffmpeg_attempts(
     referer: str,
     output_path: Path,
     headers_fn=None,
+    *,
+    video_codec_hint: str | None = None,
+    audio_codec_hint: str | None = None,
 ) -> list[list[str]]:
-    """Build ordered ffmpeg command candidates tailored to HLS, DASH _mux_audio, or progressive inputs."""
+    """Build ordered ffmpeg command candidates tailored to HLS, DASH _mux_audio, or progressive inputs.
+
+    Never emits -tag:v hvc1 unless the video codec hint confirms HEVC.
+    Preserves INV-019 ordering for fMP4 HLS (plain copy before aac_adtstoasc).
+    """
 
     def _ffmpeg_headers_str(target_u: str, ref_u: str) -> str:
         hdrs: dict[str, str] = {}
@@ -1033,6 +1070,10 @@ def _build_offline_ffmpeg_attempts(
         return ''.join(f'{k}: {v}\r\n' for k, v in hdrs.items())
 
     is_hls = _is_hls_url(video_url)
+    v_tag_args = ['-tag:v', 'hvc1'] if _is_hevc_codec_hint(video_codec_hint) else []
+    need_aac_audio = _is_opus_or_vorbis_hint(audio_codec_hint)
+    skip_adtstoasc = _is_ac3_or_eac3_hint(audio_codec_hint) or need_aac_audio
+
     base = [
         ffmpeg_bin, '-hide_banner', '-loglevel', 'warning', '-nostats', '-progress', 'pipe:1', '-y',
         '-rw_timeout', '30000000',
@@ -1066,34 +1107,57 @@ def _build_offline_ffmpeg_attempts(
         if h_aud:
             base += ['-headers', h_aud]
         base += ['-i', audio_url]
-        return [
-            [*base, '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'copy', '-c:a', 'copy', '-shortest', '-movflags', '+faststart', '-f', 'mp4', str(output_path)],
-            [*base, '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '128k', '-shortest', '-movflags', '+faststart', '-f', 'mp4', str(output_path)],
+        aac_cmd = [
+            *base, '-fflags', '+genpts', '-map', '0:v:0', '-map', '1:a:0',
+            '-c:v', 'copy', *v_tag_args, '-c:a', 'aac', '-b:a', '192k', '-ac', '2',
+            '-shortest', '-movflags', '+faststart', '-f', 'mp4', str(output_path),
         ]
+        if need_aac_audio:
+            return [aac_cmd]
+        return [
+            [
+                *base, '-fflags', '+genpts', '-map', '0:v:0', '-map', '1:a:0',
+                '-c:v', 'copy', *v_tag_args, '-c:a', 'copy',
+                '-shortest', '-movflags', '+faststart', '-f', 'mp4', str(output_path),
+            ],
+            aac_cmd,
+        ]
+
+    map_args = ['-fflags', '+genpts', '-map', '0:v:0', '-map', '0:a:0?']
+    aac_single_cmd = [
+        *base, *map_args, '-c:v', 'copy', *v_tag_args,
+        '-c:a', 'aac', '-b:a', '192k', '-ac', '2',
+        '-movflags', '+faststart', '-f', 'mp4', str(output_path),
+    ]
+    plain_copy_cmd = [
+        *base, *map_args, '-c', 'copy', *v_tag_args,
+        '-movflags', '+faststart', '-f', 'mp4', str(output_path),
+    ]
+    adts_copy_cmd = [
+        *base, *map_args, '-c', 'copy', *v_tag_args,
+        '-bsf:a', 'aac_adtstoasc', '-movflags', '+faststart', '-f', 'mp4', str(output_path),
+    ]
+
+    if need_aac_audio:
+        return [aac_single_cmd]
 
     if is_hls:
         if _is_fmp4_hls_url(video_url):
-            return [
-                # 1) Plain copy FIRST for fMP4 HLS (init + .m4s) per INV-019 (AAC is already MP4 ASC)
-                [*base, '-c', 'copy', '-movflags', '+faststart', '-f', 'mp4', str(output_path)],
-                # 2) ADTS->ASC fallback if stream turns out to carry ADTS audio
-                [*base, '-c', 'copy', '-bsf:a', 'aac_adtstoasc', '-movflags', '+faststart', '-f', 'mp4', str(output_path)],
-                # 3) Last-resort audio re-encode
-                [*base, '-c:v', 'copy', '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', '-f', 'mp4', str(output_path)],
-            ]
-        return [
+            # 1) Plain copy FIRST for fMP4 HLS (init + .m4s) per INV-019
+            attempts = [plain_copy_cmd]
+            if not skip_adtstoasc:
+                attempts.append(adts_copy_cmd)
+            attempts.append(aac_single_cmd)
+            return attempts
+        attempts = []
+        if not skip_adtstoasc:
             # 1) ADTS->ASC filter first for classic MPEG-TS HLS
-            [*base, '-c', 'copy', '-bsf:a', 'aac_adtstoasc', '-movflags', '+faststart', '-f', 'mp4', str(output_path)],
-            # 2) Plain copy fallback for fMP4 HLS (init + .m4s) where AAC is already MP4 ASC
-            [*base, '-c', 'copy', '-movflags', '+faststart', '-f', 'mp4', str(output_path)],
-            # 3) Last-resort audio re-encode
-            [*base, '-c:v', 'copy', '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', '-f', 'mp4', str(output_path)],
-        ]
+            attempts.append(adts_copy_cmd)
+        attempts.append(plain_copy_cmd)
+        attempts.append(aac_single_cmd)
+        return attempts
 
-    return [
-        [*base, '-c', 'copy', '-movflags', '+faststart', '-f', 'mp4', str(output_path)],
-        [*base, '-c:v', 'copy', '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', '-f', 'mp4', str(output_path)],
-    ]
+    return [plain_copy_cmd, aac_single_cmd]
 
 
 _EXTINF_RE = re.compile(r'#EXTINF:\s*([0-9]+(?:\.[0-9]+)?)', re.IGNORECASE)
@@ -1245,7 +1309,47 @@ def select_hls_variant_for_quality(
                 if grp not in audio_groups or 'DEFAULT=YES' in line.upper():
                     audio_groups[grp] = urljoin(base_url, um.group(1))
 
-    variants: list[tuple[int, int, int, tuple[str, str | None]]] = []
+def _split_hls_codecs(codecs_attr: str | None) -> tuple[str | None, str | None]:
+    """Split an RFC 8216 CODECS attribute into (video_codec_token, audio_codec_token)."""
+    if not codecs_attr:
+        return (None, None)
+    v_tok: str | None = None
+    a_tok: str | None = None
+    for raw in codecs_attr.split(','):
+        tok = raw.strip().lower()
+        if not tok:
+            continue
+        if a_tok is None and tok.startswith(('mp4a', 'aac', 'ac-3', 'ac3', 'ec-3', 'eac3', 'opus', 'vorbis', 'flac', 'mp3')):
+            a_tok = tok
+        elif v_tok is None and tok.startswith(('avc1', 'avc3', 'h264', 'hvc1', 'hev1', 'hevc', 'h265', 'vp09', 'vp9', 'vp08', 'vp8', 'av01', 'av1')):
+            v_tok = tok
+    return (v_tok, a_tok)
+
+
+def select_hls_variant_for_quality_with_codecs(
+    master_text: str,
+    base_url: str,
+    *,
+    preferred_height: int | None = None,
+    quality_mode: str = 'auto',
+) -> tuple[str | None, str | None, str | None, str | None]:
+    """Pick an HLS variant matching quality policy and return (video_url, audio_url, vcodec, acodec)."""
+    if not master_text or '#EXT-X-STREAM-INF' not in master_text:
+        return (None, None, None, None)
+
+    lines = [ln.strip() for ln in master_text.splitlines() if ln.strip()]
+    audio_groups: dict[str, str] = {}
+    for line in lines:
+        if not line.upper().startswith('#EXT-X-MEDIA:'):
+            continue
+        if 'TYPE=AUDIO' not in line.upper():
+            continue
+        gid_m = _GROUP_ID_RE.search(line)
+        uri_m = _URI_ATTR_RE.search(line)
+        if gid_m and uri_m:
+            audio_groups.setdefault(gid_m.group(1), urljoin(base_url, uri_m.group(1)))
+
+    variants: list[tuple[int, int, int, tuple[str, str | None, str | None, str | None]]] = []
     for idx, line in enumerate(lines):
         if not line.upper().startswith('#EXT-X-STREAM-INF'):
             continue
@@ -1266,19 +1370,36 @@ def select_hls_variant_for_quality(
             if hm and 144 <= int(hm.group(1)) <= 4320:
                 height = int(hm.group(1))
         codecs_m = _CODECS_ATTR_RE.search(line)
-        vcodec_hint = codecs_m.group(1) if codecs_m else ''
+        codecs_attr = codecs_m.group(1) if codecs_m else ''
+        v_tok, a_tok = _split_hls_codecs(codecs_attr)
         # iOS/Safari offline ranking: avc1/h264 (4) > unknown (3) > hevc/hvc1 (2) > vp9 (1) > av1 (0)
-        c_rank = _offline_ios_codec_rank(vcodec_hint, variant_url)
+        c_rank = _offline_ios_codec_rank(codecs_attr, variant_url)
 
         aud_m = _AUDIO_GROUP_RE.search(line)
         aud_url = audio_groups.get(aud_m.group(1)) if aud_m else None
-        variants.append((height, c_rank, bw, (variant_url, aud_url)))
+        variants.append((height, c_rank, bw, (variant_url, aud_url, v_tok, a_tok)))
 
     if not variants:
-        return (None, None)
+        return (None, None, None, None)
 
     chosen = _pick_quality_entry(variants, preferred_height=preferred_height, quality_mode=quality_mode)
     return chosen  # type: ignore[return-value]
+
+
+def select_hls_variant_for_quality(
+    master_text: str,
+    base_url: str,
+    *,
+    preferred_height: int | None = None,
+    quality_mode: str = 'auto',
+) -> tuple[str | None, str | None]:
+    v_url, a_url, _vc, _ac = select_hls_variant_for_quality_with_codecs(
+        master_text,
+        base_url,
+        preferred_height=preferred_height,
+        quality_mode=quality_mode,
+    )
+    return (v_url, a_url)
 
 
 def parse_hls_expected_duration(
@@ -1299,6 +1420,201 @@ def parse_hls_expected_duration(
                 return None
             text = child_text
     return parse_hls_playlist_duration_text(text)
+
+
+def _probe_media_streams(
+    ffprobe_bin: str | None,
+    media_path: Path,
+    timeout: float = 15.0,
+) -> dict[str, object] | None:
+    """Inspect video/audio codecs, tags, pixel format, level and duration via ffprobe JSON."""
+    if not ffprobe_bin or not media_path.is_file():
+        return None
+    try:
+        if media_path.stat().st_size <= 0:
+            return None
+        res = subprocess.run(
+            [
+                ffprobe_bin, '-v', 'error',
+                '-print_format', 'json',
+                '-show_format',
+                '-show_streams',
+                str(media_path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+        if res.returncode != 0 or not res.stdout.strip():
+            _offline_logger.warning(
+                '[OFFLINE-MP4] ffprobe_streams_failed path=%s rc=%s',
+                media_path.name, res.returncode,
+            )
+            return None
+        data = json.loads(res.stdout)
+        streams = data.get('streams') if isinstance(data, dict) else None
+        fmt = data.get('format') if isinstance(data, dict) else None
+        if not isinstance(streams, list):
+            return None
+
+        v_stream = next(
+            (s for s in streams if isinstance(s, dict) and s.get('codec_type') == 'video'),
+            None,
+        )
+        a_stream = next(
+            (s for s in streams if isinstance(s, dict) and s.get('codec_type') == 'audio'),
+            None,
+        )
+
+        def _opt_float(val: object) -> float | None:
+            try:
+                f = float(val)  # type: ignore[arg-type]
+                return f if f > 0 else None
+            except (TypeError, ValueError):
+                return None
+
+        def _opt_int(val: object) -> int | None:
+            try:
+                return int(val)  # type: ignore[arg-type]
+            except (TypeError, ValueError):
+                return None
+
+        dur = _opt_float(fmt.get('duration') if isinstance(fmt, dict) else None)
+        if dur is None and isinstance(v_stream, dict):
+            dur = _opt_float(v_stream.get('duration'))
+        if dur is None and isinstance(a_stream, dict):
+            dur = _opt_float(a_stream.get('duration'))
+
+        return {
+            'video_codec': (str(v_stream.get('codec_name') or '').strip().lower() or None) if isinstance(v_stream, dict) else None,
+            'video_tag': (str(v_stream.get('codec_tag_string') or '').strip().lower() or None) if isinstance(v_stream, dict) else None,
+            'profile': (str(v_stream.get('profile') or '').strip() or None) if isinstance(v_stream, dict) else None,
+            'level': _opt_int(v_stream.get('level')) if isinstance(v_stream, dict) else None,
+            'pix_fmt': (str(v_stream.get('pix_fmt') or '').strip().lower() or None) if isinstance(v_stream, dict) else None,
+            'width': _opt_int(v_stream.get('width')) if isinstance(v_stream, dict) else None,
+            'height': _opt_int(v_stream.get('height')) if isinstance(v_stream, dict) else None,
+            'audio_codec': (str(a_stream.get('codec_name') or '').strip().lower() or None) if isinstance(a_stream, dict) else None,
+            'audio_channels': _opt_int(a_stream.get('channels')) if isinstance(a_stream, dict) else None,
+            'duration_sec': dur,
+            'format_name': (str(fmt.get('format_name') or '').strip().lower() or None) if isinstance(fmt, dict) else None,
+        }
+    except Exception as exc:
+        _offline_logger.warning('[OFFLINE-MP4] ffprobe_streams_error path=%s err=%s', media_path.name, exc)
+        return None
+
+
+def _evaluate_ios_compatibility(probe: dict[str, object] | None) -> tuple[bool, str | None]:
+    """Check whether probed stream parameters are natively playable on iOS Safari."""
+    if not probe:
+        return True, None
+    v_codec = str(probe.get('video_codec') or '').lower()
+    if v_codec in ('vp9', 'av1'):
+        return False, f'codec_incompatible_ios:{v_codec}'
+    if v_codec == 'hevc':
+        pix_fmt = str(probe.get('pix_fmt') or '').lower()
+        if pix_fmt and pix_fmt not in ('yuv420p', 'yuv420p10le', 'yuvj420p'):
+            return False, f'hevc_pix_fmt_incompatible_ios:{pix_fmt}'
+        level = probe.get('level')
+        if isinstance(level, int) and level > 153:
+            return False, f'hevc_level_incompatible_ios:{level}'
+        v_tag = str(probe.get('video_tag') or '').lower()
+        if v_tag != 'hvc1':
+            return False, 'hevc_tag_not_hvc1'
+    return True, None
+
+
+def _duration_drift_ok(actual_dur: float | None, ref_dur: float | None) -> bool:
+    """Strict post-remux duration gate: |actual - ref| <= max(1.5, min(ref * 0.05, 10.0))."""
+    if not ref_dur or ref_dur <= 0:
+        return True
+    if not actual_dur or actual_dur <= 0:
+        return False
+    tol = max(1.5, min(ref_dur * 0.05, 10.0))
+    return abs(actual_dur - ref_dur) <= tol
+
+
+def _ensure_ios_compatible_mp4(
+    ffmpeg_bin: str | None,
+    ffprobe_bin: str | None,
+    input_path: Path,
+    *,
+    source_duration: float | None = None,
+    cache_key: str = '',
+) -> tuple[Path, dict[str, object] | None]:
+    """Probe every saved MP4 and perform zero-video-reencode re-tag/audio fix when needed for iOS Safari."""
+    if not input_path.is_file() or input_path.stat().st_size <= 0:
+        raise ValueError('offline_output_empty')
+    pre_probe = _probe_media_streams(ffprobe_bin, input_path)
+    if not pre_probe:
+        return input_path, None
+
+    v_codec = str(pre_probe.get('video_codec') or '').lower()
+    v_tag = str(pre_probe.get('video_tag') or '').lower()
+    a_codec = str(pre_probe.get('audio_codec') or '').lower()
+    if not v_codec:
+        raise ValueError('offline_output_missing_video_stream')
+
+    needs_hvc1_retag = v_codec == 'hevc' and v_tag != 'hvc1'
+    needs_audio_aac = a_codec in ('opus', 'vorbis')
+    if not (needs_hvc1_retag or needs_audio_aac):
+        return input_path, pre_probe
+
+    if not ffmpeg_bin:
+        _offline_logger.warning(
+            '[OFFLINE-MP4] retag_skipped_no_ffmpeg key=%s v=%s tag=%s a=%s',
+            cache_key[:12], v_codec, v_tag, a_codec,
+        )
+        return input_path, pre_probe
+
+    in_size = input_path.stat().st_size
+    free_bytes = shutil.disk_usage(input_path.parent).free
+    required_bytes = int(in_size * 2.2)
+    if free_bytes < required_bytes:
+        raise OSError(f'insufficient_disk_space_for_remux: need {required_bytes} bytes, have {free_bytes}')
+
+    retag_tmp = input_path.parent / f'{input_path.stem}.hvc1.{uuid.uuid4().hex[:8]}.tmp'
+    cmd = [
+        ffmpeg_bin, '-hide_banner', '-loglevel', 'error', '-y',
+        '-i', str(input_path),
+        '-map', '0:v:0', '-map', '0:a:0?',
+        '-fflags', '+genpts',
+        '-c:v', 'copy',
+    ]
+    if v_codec == 'hevc':
+        cmd += ['-tag:v', 'hvc1']
+    if needs_audio_aac:
+        cmd += ['-c:a', 'aac', '-b:a', '192k', '-ac', '2']
+    else:
+        cmd += ['-c:a', 'copy']
+    cmd += ['-movflags', '+faststart', '-f', 'mp4', str(retag_tmp)]
+
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=180, check=False)
+        if res.returncode != 0 or not retag_tmp.is_file() or retag_tmp.stat().st_size <= 0:
+            err_msg = (res.stderr or '').strip()[-240:] or f'rc={res.returncode}'
+            raise ValueError(f'offline_retag_failed: {err_msg}')
+        post_probe = _probe_media_streams(ffprobe_bin, retag_tmp)
+        if not post_probe or not post_probe.get('video_codec'):
+            raise ValueError('offline_retag_invalid_output')
+        if a_codec and not post_probe.get('audio_codec'):
+            raise ValueError('offline_retag_dropped_audio')
+        if str(post_probe.get('video_codec') or '').lower() == 'hevc' and str(post_probe.get('video_tag') or '').lower() != 'hvc1':
+            raise ValueError('offline_retag_hevc_tag_missing')
+        ref_dur = source_duration if (source_duration and source_duration > 0) else (
+            float(pre_probe['duration_sec']) if isinstance(pre_probe.get('duration_sec'), (int, float)) else None
+        )
+        post_dur = float(post_probe['duration_sec']) if isinstance(post_probe.get('duration_sec'), (int, float)) else None
+        if not _duration_drift_ok(post_dur, ref_dur):
+            raise ValueError(f'offline_retag_duration_drift: got={post_dur} ref={ref_dur}')
+        _atomic_replace_with_retry(retag_tmp, input_path, retries=6, base_delay=0.15)
+        _offline_logger.info(
+            '[OFFLINE-MP4] retagged_ios key=%s v=%s tag=%s->%s a=%s->%s',
+            cache_key[:12], v_codec, v_tag, post_probe.get('video_tag'), a_codec, post_probe.get('audio_codec'),
+        )
+        return input_path, post_probe
+    finally:
+        retag_tmp.unlink(missing_ok=True)
 
 
 def probe_media_duration(ffprobe_bin: str | None, media_path: Path, timeout: float = 15.0) -> float | None:
@@ -1775,11 +2091,13 @@ async def _prepare_offline_mp4_cache_file(
                     pass
 
             # Single master playlist fetch reused for BOTH quality-aware variant selection and VOD duration probe
+            sel_vcodec_hint: str | None = None
+            sel_acodec_hint: str | None = None
             if _is_hls_url(video_url) and not audio_url:
                 master_text = await asyncio.to_thread(_fetch_text_sync, video_url, headers_dict)
                 if master_text:
                     if '#EXT-X-STREAM-INF' in master_text:
-                        sel_vid, sel_aud = select_hls_variant_for_quality(
+                        sel_vid, sel_aud, sel_vcodec_hint, sel_acodec_hint = select_hls_variant_for_quality_with_codecs(
                             master_text,
                             video_url,
                             preferred_height=pref_h,
@@ -1836,6 +2154,8 @@ async def _prepare_offline_mp4_cache_file(
                 referer,
                 part_path,
                 headers_fn=headers_fn,
+                video_codec_hint=sel_vcodec_hint,
+                audio_codec_hint=sel_acodec_hint,
             )
             last_error = ''
             truncated_detected = False
@@ -1864,6 +2184,38 @@ async def _prepare_offline_mp4_cache_file(
                                     actual_dur = await asyncio.to_thread(probe_media_duration, ffprobe_bin, part_path) if ffprobe_bin else None
                                     ok_out, trunc_reason = is_output_complete(actual_dur, eff_expected) if ffprobe_bin else (True, None)
                                     if ok_out:
+                                        try:
+                                            _, post_ios_probe = await asyncio.to_thread(
+                                                _ensure_ios_compatible_mp4,
+                                                ffmpeg_bin,
+                                                ffprobe_bin,
+                                                part_path,
+                                                source_duration=eff_expected,
+                                                cache_key=cache_key,
+                                            )
+                                            ios_ok, ios_reason = _evaluate_ios_compatibility(post_ios_probe)
+                                            if not ios_ok:
+                                                _offline_logger.warning(
+                                                    '[OFFLINE-MP4] ios_compat_warning key=%s reason=%s',
+                                                    cache_key[:12], ios_reason,
+                                                )
+                                        except OSError as disk_exc:
+                                            part_path.unlink(missing_ok=True)
+                                            last_error = str(disk_exc)
+                                            truncated_detected = True
+                                            _offline_logger.warning(
+                                                '[OFFLINE-MP4] ios_gate_disk_abort key=%s err=%s',
+                                                cache_key[:12], last_error[:200],
+                                            )
+                                            break
+                                        except Exception as retag_exc:
+                                            part_path.unlink(missing_ok=True)
+                                            last_error = str(retag_exc)
+                                            _offline_logger.warning(
+                                                '[OFFLINE-MP4] ios_gate_failed key=%s err=%s',
+                                                cache_key[:12], last_error[:200],
+                                            )
+                                            continue
                                         _safe_replace_mp4(part_path, final_path, cache_key)
                                         st_new = final_path.stat()
                                         _touch_offline_atime(final_path, st_new, time.time())
@@ -1901,7 +2253,7 @@ async def _prepare_offline_mp4_cache_file(
                             last_error = stderr_text[-400:] or f'exit_code_{rc}'
 
                     # Secondary fallback: yt-dlp concurrent HLS fragment downloader with --abort-on-unavailable-fragments
-                    ytdlp_bin = shutil.which('yt-dlp') if _is_hls_url(video_url) and not audio_url else None
+                    ytdlp_bin = shutil.which('yt-dlp') if _is_hls_url(video_url) and not audio_url and 'insufficient_disk_space_for_remux' not in last_error else None
                     if ytdlp_bin:
                         part_path.unlink(missing_ok=True)
                         _set_offline_progress(cache_key, status='running', stage='remuxing', percent=5, detail='Retrying HLS download via yt-dlp')
@@ -1929,27 +2281,45 @@ async def _prepare_offline_mp4_cache_file(
                             actual_dur = await asyncio.to_thread(probe_media_duration, ffprobe_bin, yt_out) if ffprobe_bin else None
                             ok_out, trunc_reason = is_output_complete(actual_dur, eff_expected) if ffprobe_bin else (True, None)
                             if ok_out:
-                                _safe_replace_mp4(yt_out, final_path, cache_key)
-                                st_new = final_path.stat()
-                                _touch_offline_atime(final_path, st_new, time.time())
-                                _grant_offline_lease(cache_key, file_path=final_path, stat_result=st_new)
-                                _cleanup_offline_mp4_cache(cache_dir, protected_keys={cache_key})
-                                _set_offline_progress(
-                                    cache_key,
-                                    status='ready',
-                                    stage='ready',
-                                    percent=100,
-                                    current_seconds=actual_dur,
-                                    detail='Ready',
-                                    urls=(video_url, audio_url or '', referer or ''),
-                                )
-                                _offline_logger.info(
-                                    '[OFFLINE-MP4] ready_ytdlp key=%s host=%s quality=%s/%s size=%d dur=%s expected=%s',
-                                    cache_key[:12], host_log, q_mode, pref_h, st_new.st_size, actual_dur, eff_expected,
-                                )
-                                return final_path
-                            yt_out.unlink(missing_ok=True)
-                            last_error = trunc_reason or last_error
+                                try:
+                                    await asyncio.to_thread(
+                                        _ensure_ios_compatible_mp4,
+                                        ffmpeg_bin,
+                                        ffprobe_bin,
+                                        yt_out,
+                                        source_duration=eff_expected,
+                                        cache_key=cache_key,
+                                    )
+                                except Exception as retag_exc:
+                                    yt_out.unlink(missing_ok=True)
+                                    last_error = str(retag_exc)
+                                    _offline_logger.warning(
+                                        '[OFFLINE-MP4] ios_gate_failed_ytdlp key=%s err=%s',
+                                        cache_key[:12], last_error[:200],
+                                    )
+                                else:
+                                    _safe_replace_mp4(yt_out, final_path, cache_key)
+                                    st_new = final_path.stat()
+                                    _touch_offline_atime(final_path, st_new, time.time())
+                                    _grant_offline_lease(cache_key, file_path=final_path, stat_result=st_new)
+                                    _cleanup_offline_mp4_cache(cache_dir, protected_keys={cache_key})
+                                    _set_offline_progress(
+                                        cache_key,
+                                        status='ready',
+                                        stage='ready',
+                                        percent=100,
+                                        current_seconds=actual_dur,
+                                        detail='Ready',
+                                        urls=(video_url, audio_url or '', referer or ''),
+                                    )
+                                    _offline_logger.info(
+                                        '[OFFLINE-MP4] ready_ytdlp key=%s host=%s quality=%s/%s size=%d dur=%s expected=%s',
+                                        cache_key[:12], host_log, q_mode, pref_h, st_new.st_size, actual_dur, eff_expected,
+                                    )
+                                    return final_path
+                            else:
+                                yt_out.unlink(missing_ok=True)
+                                last_error = trunc_reason or last_error
                         else:
                             yt_out.unlink(missing_ok=True)
                             if not truncated_detected and isinstance(stderr_yt, (bytes, bytearray)):
@@ -2360,7 +2730,13 @@ class TimelineVideoSaver:
             resolved_stream = None
         if resolved_stream and resolved_stream.startswith(('http://', 'https://')):
             is_hls_flag = _is_hls(resolved_stream)
-            needs_remux = is_hls_flag or _has_mux_audio(resolved_stream)
+            vcodec_meta = str((metadata.get('vcodec') if isinstance(metadata, dict) else '') or '').strip().lower()
+            acodec_meta = str((metadata.get('acodec') if isinstance(metadata, dict) else '') or '').strip().lower()
+            needs_codec_remux = _is_hevc_codec_hint(vcodec_meta) or _is_opus_or_vorbis_hint(acodec_meta)
+            ios_compatible = not (
+                vcodec_meta.startswith(('vp9', 'vp09', 'av1', 'av01'))
+            )
+            needs_remux = is_hls_flag or _has_mux_audio(resolved_stream) or needs_codec_remux
             raw_dur = metadata.get('duration_seconds') if isinstance(metadata, dict) else None
             dur_val = float(raw_dur) if isinstance(raw_dur, (int, float)) and not isinstance(raw_dur, bool) and raw_dur > 0 else None
             return {
@@ -2371,6 +2747,9 @@ class TimelineVideoSaver:
                 'duration_seconds': metadata.get('duration_seconds') if isinstance(metadata, dict) else None,
                 'width': metadata.get('width') if isinstance(metadata, dict) else None,
                 'height': metadata.get('height') if isinstance(metadata, dict) else None,
+                'iosCompatible': ios_compatible,
+                'vcodec': vcodec_meta or None,
+                'acodec': acodec_meta or None,
                 'thumbnail_url': item.thumbnail_url or (metadata.get('thumbnail_url') if isinstance(metadata, dict) else None),
             }
 

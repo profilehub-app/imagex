@@ -10,6 +10,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { RefObject } from 'react';
 import {
   isHlsStreamUrl,
+  isLocalBlobOrDataUrl,
+  isOfflineLocalSource,
   detectIsIosWebKit,
   pickInitialStreamCandidate,
   normalizeComparableStreamUrl,
@@ -20,6 +22,10 @@ import {
 } from './videoPlayerCore';
 import { isWatchPageOnlyUrl, isUnresolvedPageUrl } from '../../profile-hub/timeline/timelineModel';
 import { parsePlaybackDiagnostic, type PlaybackDiagnostic } from './playbackDiagnostics';
+import {
+  releaseOfflineBlobUrl,
+  retainOfflineBlobUrl,
+} from '../../../services/offlineBlobUrlRegistry';
 import {
   DefaultHlsClass,
   applyHlsQualityLevel,
@@ -244,6 +250,9 @@ function resolveActiveStreamUrlFromParts(options: {
   canonicalReferer?: string;
 }): string {
   const { selectedQuality, qualities, masterHlsUrl, source, canonicalReferer } = options;
+  if (isOfflineLocalSource(source) && source?.streamUrl) {
+    return source.streamUrl;
+  }
   if (selectedQuality !== 'auto') {
     const matched = qualities.find((q) => q.height === selectedQuality);
     if (matched?.streamUrl) return matched.streamUrl;
@@ -344,28 +353,39 @@ export function useUniversalVideoEngine(
     onTimeUpdateFrame,
   } = options;
 
-  const sourceKey = source
+  const isOfflineLocal = isOfflineLocalSource(source);
+  const baseSourceKey = source
     ? source.id || source.originalUrl || source.sourceUrl || source.streamUrl || ''
+    : '';
+  const sourceKey = baseSourceKey
+    ? isOfflineLocal
+      ? `offline-local::${baseSourceKey}`
+      : baseSourceKey
     : '';
 
   const canonicalReferer = useMemo(() => {
+    if (isOfflineLocal) return undefined;
     if (source?.originalUrl && source.originalUrl.startsWith('http')) return source.originalUrl;
     if (source?.sourceUrl && source.sourceUrl.startsWith('http')) return source.sourceUrl;
     const rawPost = source?.rawPost as { youtubeId?: string } | undefined;
     if (rawPost?.youtubeId) return `https://www.youtube.com/watch?v=${rawPost.youtubeId}`;
     return undefined;
-  }, [source?.originalUrl, source?.sourceUrl, source?.rawPost]);
+  }, [isOfflineLocal, source?.originalUrl, source?.sourceUrl, source?.rawPost]);
 
   const incomingQualities = useMemo(
     () =>
-      normalizeQualityCandidates(
-        initialHandoff?.qualities || source?.qualities,
-        canonicalReferer
-      ),
-    [initialHandoff?.qualities, source?.qualities, canonicalReferer]
+      isOfflineLocal
+        ? []
+        : normalizeQualityCandidates(
+            initialHandoff?.qualities || source?.qualities,
+            canonicalReferer
+          ),
+    [isOfflineLocal, initialHandoff?.qualities, source?.qualities, canonicalReferer]
   );
 
-  const incomingMasterHls = initialHandoff?.masterHlsUrl || source?.masterHlsUrl;
+  const incomingMasterHls = isOfflineLocal
+    ? undefined
+    : initialHandoff?.masterHlsUrl || source?.masterHlsUrl;
 
   const buildInitialStateForCurrentProps = (): EngineSourceState => {
     const rawDesiredQuality =
@@ -485,6 +505,7 @@ export function useUniversalVideoEngine(
   const qualitiesFetchedRef = useRef<boolean>(false);
   const preferProgressiveOnRetryRef = useRef<boolean>(false);
   const forceFreshOnRetryRef = useRef<boolean>(false);
+  const rehydratedBlobUrlRef = useRef<string | null>(null);
   const failedUrlsRef = useRef<Set<string>>(new Set());
   const qualitiesRequestRef = useRef<{
     controller: AbortController;
@@ -654,6 +675,11 @@ export function useUniversalVideoEngine(
       playbackGenerationRef.current += 1;
       qualitiesRequestRef.current?.controller.abort();
       renewRequestControllerRef.current?.abort();
+      if (rehydratedBlobUrlRef.current) {
+        const oldBlob = rehydratedBlobUrlRef.current;
+        rehydratedBlobUrlRef.current = null;
+        releaseOfflineBlobUrl(oldBlob, 'persistent-host', { deferMs: 120 });
+      }
       if (videoListenersCleanupRef.current) {
         videoListenersCleanupRef.current();
         videoListenersCleanupRef.current = null;
@@ -740,6 +766,11 @@ export function useUniversalVideoEngine(
     qualitiesFetchedRef.current = false;
     preferProgressiveOnRetryRef.current = false;
     forceFreshOnRetryRef.current = false;
+    if (rehydratedBlobUrlRef.current) {
+      const oldBlob = rehydratedBlobUrlRef.current;
+      rehydratedBlobUrlRef.current = null;
+      releaseOfflineBlobUrl(oldBlob, 'persistent-host', { deferMs: 120 });
+    }
     restorePausedActiveRef.current = false;
     prevHandoffSigRef.current = getHandoffSignature(initialHandoff);
 
@@ -863,6 +894,10 @@ export function useUniversalVideoEngine(
       force = false,
       requestGeneration?: number
     ): Promise<StreamQualitiesResolution | null> => {
+      if (isOfflineLocalSource(source) || isLocalBlobOrDataUrl(source?.streamUrl)) {
+        qualitiesFetchedRef.current = true;
+        return null;
+      }
       if (qualitiesRequestRef.current && !force) {
         return qualitiesRequestRef.current.promise;
       }
@@ -878,7 +913,10 @@ export function useUniversalVideoEngine(
 
       const customFetcher = callbacksRef.current.onFetchQualities;
       let targetUrl = customFetcher ? rawTargetUrl : unwrapProxyTargetUrl(rawTargetUrl);
-      if (!targetUrl) return null;
+      if (!targetUrl || isLocalBlobOrDataUrl(targetUrl)) {
+        qualitiesFetchedRef.current = true;
+        return null;
+      }
       if (!customFetcher && isLocalNonWebQualitiesUrl(targetUrl)) {
         const webSourceFallback = [source?.sourceUrl, source?.originalUrl].find(
           (candidate): candidate is string =>
@@ -1202,12 +1240,15 @@ export function useUniversalVideoEngine(
           ? activeState.masterHlsUrl
           : undefined;
 
-      const streamArg = reuseTransport ? loadedSrcRef.current : activeStreamUrl;
-      const masterArg = preferProgressiveOnRetry
-        ? undefined
-        : reuseTransport
-          ? loadedMasterHlsRef.current
-          : requestedMaster;
+      const streamArg = reuseTransport
+        ? loadedSrcRef.current
+        : rehydratedBlobUrlRef.current || activeStreamUrl;
+      const masterArg =
+        isOfflineLocal || preferProgressiveOnRetry
+          ? undefined
+          : reuseTransport
+            ? loadedMasterHlsRef.current
+            : requestedMaster;
 
       void runStreamAttachWithGeneration({
         video: video as unknown as AttachableVideoElement,
@@ -1227,18 +1268,21 @@ export function useUniversalVideoEngine(
         ignoringMediaEventsRef,
         streamUrl: streamArg,
         masterHlsUrl: masterArg,
-        sourceUrl: canonicalReferer || source.originalUrl || source.sourceUrl || source.streamUrl,
+        sourceUrl: isOfflineLocal
+          ? undefined
+          : canonicalReferer || source.originalUrl || source.sourceUrl || source.streamUrl,
         sourceType: source.sourceType,
-        qualities: activeState.qualities,
+        isOfflineLocal,
+        qualities: isOfflineLocal ? [] : activeState.qualities,
         qualitiesFetchedRef,
-        selectedQuality: activeState.selectedQuality,
+        selectedQuality: isOfflineLocal ? 'auto' : activeState.selectedQuality,
         forceReload: isRetryTransition,
-        forceFreshOnRetry,
-        preferProgressiveOnRetry,
+        forceFreshOnRetry: isOfflineLocal ? false : forceFreshOnRetry,
+        preferProgressiveOnRetry: isOfflineLocal ? false : preferProgressiveOnRetry,
         restorePaused: shouldRestorePaused,
         HlsClass,
-        fetchFreshQualities: (force, gen) => fetchFreshQualities(force, gen),
-        renewStream: (failedUrl, gen) => renewStreamGuarded(failedUrl, gen),
+        fetchFreshQualities: isOfflineLocal ? undefined : (force, gen) => fetchFreshQualities(force, gen),
+        renewStream: isOfflineLocal ? undefined : (failedUrl, gen) => renewStreamGuarded(failedUrl, gen),
         onFailureHandlerReady: (gen, handler) => {
           if (playbackGenerationRef.current === gen) {
             activeFailureHandlerRef.current = handler;
@@ -1565,6 +1609,69 @@ export function useUniversalVideoEngine(
   );
 
   const retryRenewal = useCallback(() => {
+    if (isOfflineLocalSource(source)) {
+      const requestGen = playbackGenerationRef.current;
+      preferProgressiveOnRetryRef.current = false;
+      forceFreshOnRetryRef.current = false;
+      failedUrlsRef.current.clear();
+      renewalAttemptedRef.current = false;
+      renewalInFlightRef.current = false;
+      qualitiesFetchedRef.current = true;
+      loadedSrcRef.current = '';
+      loadedMasterHlsRef.current = undefined;
+      patchSourceState({
+        masterHlsUrl: undefined,
+        retriedRenewal: false,
+        playbackError: null,
+        playbackDiagnostic: null,
+        isVideoReady: false,
+        isBuffering: true,
+        isPlaying: true,
+      });
+      callbacksRef.current.onPlaybackError?.(null);
+      callbacksRef.current.onPlaybackDiagnostic?.(null);
+
+      const rehydrate = source?.onRehydrateOfflineBlob;
+      if (typeof rehydrate === 'function') {
+        void Promise.resolve(rehydrate())
+          .then((freshBlobUrl) => {
+            if (!freshBlobUrl || !isLocalBlobOrDataUrl(freshBlobUrl)) {
+              if (mountedRef.current && playbackGenerationRef.current === requestGen) {
+                setRetryNonce((n) => n + 1);
+              }
+              return;
+            }
+            if (!mountedRef.current || playbackGenerationRef.current !== requestGen) {
+              // Stale async resolve: revoke unretained URL immediately to avoid leaking.
+              if (freshBlobUrl.toLowerCase().startsWith('blob:')) {
+                try {
+                  URL.revokeObjectURL(freshBlobUrl);
+                } catch {
+                  // ignore
+                }
+              }
+              return;
+            }
+            const prevBlobUrl = rehydratedBlobUrlRef.current;
+            if (freshBlobUrl.toLowerCase().startsWith('blob:')) {
+              retainOfflineBlobUrl(freshBlobUrl, 'persistent-host');
+            }
+            rehydratedBlobUrlRef.current = freshBlobUrl;
+            if (prevBlobUrl && prevBlobUrl !== freshBlobUrl) {
+              releaseOfflineBlobUrl(prevBlobUrl, 'persistent-host', { deferMs: 120 });
+            }
+            setRetryNonce((n) => n + 1);
+          })
+          .catch(() => {
+            if (!mountedRef.current || playbackGenerationRef.current !== requestGen) return;
+            setRetryNonce((n) => n + 1);
+          });
+      } else {
+        setRetryNonce((n) => n + 1);
+      }
+      return;
+    }
+
     const snap = stateMirrorRef.current;
     const isIos = detectIsIosWebKit();
     const diagCode = snap.playbackDiagnostic?.code;
@@ -1610,7 +1717,7 @@ export function useUniversalVideoEngine(
     callbacksRef.current.onPlaybackError?.(null);
     callbacksRef.current.onPlaybackDiagnostic?.(null);
     setRetryNonce((n) => n + 1);
-  }, [patchSourceState]);
+  }, [patchSourceState, source]);
 
   const capturePlaybackSnapshot = useCallback((): PlaybackHandoffSnapshot => {
     const snap = stateMirrorRef.current;

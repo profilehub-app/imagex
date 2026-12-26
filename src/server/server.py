@@ -2506,7 +2506,8 @@ async def proxy_image(
         raise HTTPException(status_code=500, detail=f"Proxy error: {str(e)}")
     finally:
         in_flight_event.set()
-        _INFLIGHT_PROXY_EVENTS.pop(url_hash, None)
+        if _INFLIGHT_PROXY_EVENTS.get(url_hash) is in_flight_event:
+            _INFLIGHT_PROXY_EVENTS.pop(url_hash, None)
 
 
 
@@ -11063,9 +11064,51 @@ def get_offline_photo_album(session_id: str):
     return JSONResponse(manifest, headers={"Cache-Control": "private, no-store"})
 
 
+def _atomic_replace_with_retry(src: str, dst: str, retries: int = 6, base_delay: float = 0.12) -> None:
+    """Atomically replace dst with src, retrying transient Windows sharing violations (WinError 5/32)."""
+    import random
+
+    last_exc: Optional[PermissionError] = None
+    for attempt in range(max(1, retries)):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError as exc:
+            last_exc = exc
+            winerr = getattr(exc, "winerror", None)
+            if winerr is not None and winerr not in (5, 32):
+                raise
+            if attempt >= retries - 1:
+                break
+            time.sleep(base_delay * (2 ** attempt) + random.uniform(0.015, 0.06))
+    if last_exc is not None:
+        raise last_exc
+
+
+def _normalize_retry_after_seconds(raw_value: Optional[str], *, default: int = 3, minimum: int = 1, maximum: int = 60) -> int:
+    if raw_value:
+        cleaned = str(raw_value).strip()
+        try:
+            parsed = int(float(cleaned))
+            return max(minimum, min(maximum, parsed))
+        except ValueError:
+            try:
+                from email.utils import parsedate_to_datetime
+                dt = parsedate_to_datetime(cleaned)
+                if dt.tzinfo is None:
+                    from datetime import timezone
+                    dt = dt.replace(tzinfo=timezone.utc)
+                delta = int(round(dt.timestamp() - time.time()))
+                return max(minimum, min(maximum, delta))
+            except Exception:
+                pass
+    return default
+
+
 @app.get("/api/albums/{session_id}/offline/{photo_id}")
 async def get_offline_photo_album_image(session_id: str, photo_id: str, revision: str, request: Request):
     import hashlib
+    import uuid
 
     signal_user_interaction(2.0)
     manifest, sources = await asyncio.to_thread(_offline_photo_manifest, session_id)
@@ -11118,12 +11161,12 @@ async def get_offline_photo_album_image(session_id: str, photo_id: str, revision
             if url.startswith("local://albums/"):
                 response = await proxy_image(request, url=url, referer=referer, w=None)
             else:
-                response = None
-                # 1. Reuse the exact full-resolution original already cached by proxy_image.
+                url_hash = hashlib.sha256(url.encode("utf-8")).hexdigest()
+
                 def _read_cached_original(target_url: str) -> Optional[Response]:
-                    url_hash = hashlib.sha256(target_url.encode("utf-8")).hexdigest()
-                    cache_bin = os.path.join(_IMAGE_CACHE_DIR, f"{url_hash}.bin")
-                    cache_meta = os.path.join(_IMAGE_CACHE_DIR, f"{url_hash}.meta.json")
+                    h = hashlib.sha256(target_url.encode("utf-8")).hexdigest()
+                    cache_bin = os.path.join(_IMAGE_CACHE_DIR, f"{h}.bin")
+                    cache_meta = os.path.join(_IMAGE_CACHE_DIR, f"{h}.meta.json")
                     if os.path.exists(cache_bin) and os.path.exists(cache_meta):
                         try:
                             with open(cache_meta, "r", encoding="utf-8") as mf:
@@ -11141,64 +11184,185 @@ async def get_offline_photo_album_image(session_id: str, photo_id: str, revision
                             return None
                     return None
 
+                def _write_cached_original(target_url: str, raw_bytes: bytes, media_type: str, etag: str) -> None:
+                    h = hashlib.sha256(target_url.encode("utf-8")).hexdigest()
+                    cache_bin = os.path.join(_IMAGE_CACHE_DIR, f"{h}.bin")
+                    cache_meta = os.path.join(_IMAGE_CACHE_DIR, f"{h}.meta.json")
+                    pid = os.getpid()
+                    nonce = uuid.uuid4().hex
+                    temp_bin = os.path.join(_IMAGE_CACHE_DIR, f"{h}.{pid}.{nonce}.bin.tmp")
+                    temp_meta = os.path.join(_IMAGE_CACHE_DIR, f"{h}.{pid}.{nonce}.meta.tmp")
+                    try:
+                        os.makedirs(_IMAGE_CACHE_DIR, exist_ok=True)
+                        with open(temp_bin, "wb") as bf:
+                            bf.write(raw_bytes)
+                        _atomic_replace_with_retry(temp_bin, cache_bin)
+                        with open(temp_meta, "w", encoding="utf-8") as mf:
+                            json.dump({"media_type": media_type, "etag": etag, "created_at": time.time()}, mf)
+                        _atomic_replace_with_retry(temp_meta, cache_meta)
+                    except Exception as exc:
+                        logger.warning("offline_photo_cache_write_skipped hash=%s err=%s", h[:12], exc)
+                    finally:
+                        for tmp_path in (temp_bin, temp_meta):
+                            try:
+                                if os.path.exists(tmp_path):
+                                    os.unlink(tmp_path)
+                            except OSError:
+                                pass
+
+                # 1. Reuse the exact full-resolution original already cached in _IMAGE_CACHE_DIR.
                 response = await asyncio.to_thread(_read_cached_original, url)
 
-                # 2. Fetch remotely with safe redirect following, anti-hotlink fallbacks, and transient retry.
-                if response is None:
-                    headers = resolve_anti_hotlink_headers(url, referer=referer)
-                    client = get_image_proxy_client()
-                    parsed_m = urllib.parse.urlparse(url)
-                    media_apex = get_apex_domain(parsed_m.netloc)
-                    media_origin = f"{parsed_m.scheme}://{media_apex}"
-                    header_attempts = [headers]
-                    for alt_hdrs in (
-                        {"Referer": f"{media_origin}/", "Origin": media_origin, "Sec-Fetch-Site": "same-origin"},
-                        {"Sec-Fetch-Site": "none"},
-                        {"Referer": f"{parsed_m.scheme}://{parsed_m.netloc}/", "Origin": f"{parsed_m.scheme}://{parsed_m.netloc}"},
-                    ):
-                        retry_hdrs = dict(headers)
-                        if "Referer" not in alt_hdrs and "Referer" in retry_hdrs:
-                            del retry_hdrs["Referer"]
-                            retry_hdrs.pop("Origin", None)
-                        retry_hdrs.update(alt_hdrs)
-                        header_attempts.append(retry_hdrs)
+                # 2. Single-flight coalescing across concurrent requests for the same original URL.
+                owner_event: Optional[asyncio.Event] = None
+                while response is None:
+                    existing_event = _INFLIGHT_PROXY_EVENTS.get(url_hash)
+                    if existing_event is None:
+                        owner_event = asyncio.Event()
+                        _INFLIGHT_PROXY_EVENTS[url_hash] = owner_event
+                        break
+                    try:
+                        await asyncio.wait_for(existing_event.wait(), timeout=25.0)
+                    except asyncio.TimeoutError:
+                        owner_event = asyncio.Event()
+                        _INFLIGHT_PROXY_EVENTS[url_hash] = owner_event
+                        break
+                    response = await asyncio.to_thread(_read_cached_original, url)
 
-                    result = None
-                    valid = False
-                    media_type = ""
-                    last_exc = None
-                    for idx, attempt_hdrs in enumerate(header_attempts):
-                        try:
-                            candidate = await _fetch_following_safe_redirects(client, url, attempt_hdrs)
-                        except httpx.RequestError as exc:
-                            last_exc = exc
-                            if idx == 0:
-                                await asyncio.sleep(0.35)
-                            continue
-                        cand_valid, cand_mime = _is_usable_image(
-                            candidate.status_code,
-                            candidate.headers.get("Content-Type", ""),
-                            candidate.content if candidate.status_code == 200 else b"",
-                        )
-                        result = candidate
-                        valid = cand_valid
-                        media_type = cand_mime
-                        if candidate.status_code == 200 and cand_valid:
-                            break
-                        if candidate.status_code == 404:
-                            break
-                        if candidate.status_code not in (401, 403, 429, 500, 502, 503, 504) and not (candidate.status_code == 200 and not cand_valid):
-                            break
-                        if candidate.status_code in (429, 500, 502, 503, 504):
-                            await asyncio.sleep(0.35)
+                try:
+                    # 3. Fetch remotely with non-multiplicative retry and honest HTTP status propagation.
+                    if response is None:
+                        headers = resolve_anti_hotlink_headers(url, referer=referer)
+                        client = get_image_proxy_client()
+                        parsed_m = urllib.parse.urlparse(url)
+                        media_apex = get_apex_domain(parsed_m.netloc)
+                        media_origin = f"{parsed_m.scheme}://{media_apex}"
+                        header_attempts = [headers]
+                        for alt_hdrs in (
+                            {"Referer": f"{media_origin}/", "Origin": media_origin, "Sec-Fetch-Site": "same-origin"},
+                            {"Sec-Fetch-Site": "none"},
+                            {"Referer": f"{parsed_m.scheme}://{parsed_m.netloc}/", "Origin": f"{parsed_m.scheme}://{parsed_m.netloc}"},
+                        ):
+                            retry_hdrs = dict(headers)
+                            if "Referer" not in alt_hdrs and "Referer" in retry_hdrs:
+                                del retry_hdrs["Referer"]
+                                retry_hdrs.pop("Origin", None)
+                            retry_hdrs.update(alt_hdrs)
+                            header_attempts.append(retry_hdrs)
 
-                    if result is None:
-                        raise HTTPException(502, "offline_photo_origin_unreachable") from last_exc
-                    if result.status_code != 200:
-                        raise HTTPException(result.status_code if result.status_code in (401, 403, 404) else 502, "offline_photo_original_unavailable")
-                    if not valid:
-                        raise HTTPException(502, "offline_photo_original_invalid")
-                    response = Response(result.content, media_type=media_type or "application/octet-stream")
+                        result = None
+                        valid = False
+                        media_type = ""
+                        last_exc = None
+                        transient_retries_used = 0
+                        for idx, attempt_hdrs in enumerate(header_attempts):
+                            # Allow 1 fast retry with the SAME headers on transient 500/502/503/504/timeout
+                            # before rotating anti-hotlink headers.
+                            while True:
+                                try:
+                                    candidate = await _fetch_following_safe_redirects(client, url, attempt_hdrs)
+                                except httpx.TimeoutException as exc:
+                                    last_exc = exc
+                                    if transient_retries_used < 1:
+                                        transient_retries_used += 1
+                                        await asyncio.sleep(0.35)
+                                        continue
+                                    candidate = None
+                                    break
+                                except httpx.RequestError as exc:
+                                    last_exc = exc
+                                    if transient_retries_used < 1:
+                                        transient_retries_used += 1
+                                        await asyncio.sleep(0.35)
+                                        continue
+                                    candidate = None
+                                    break
+                                if candidate.status_code in (500, 502, 503, 504) and transient_retries_used < 1:
+                                    transient_retries_used += 1
+                                    await asyncio.sleep(0.35)
+                                    continue
+                                break
+
+                            if candidate is None:
+                                break
+
+                            cand_valid, cand_mime = _is_usable_image(
+                                candidate.status_code,
+                                candidate.headers.get("Content-Type", ""),
+                                candidate.content if candidate.status_code == 200 else b"",
+                            )
+                            result = candidate
+                            valid = cand_valid
+                            media_type = cand_mime
+                            if candidate.status_code == 200 and cand_valid:
+                                break
+                            # Return 429 immediately so frontend handles Retry-After backoff without multiplicative sleeps.
+                            if candidate.status_code == 429:
+                                retry_after = _normalize_retry_after_seconds(
+                                    candidate.headers.get("Retry-After") or candidate.headers.get("retry-after"),
+                                    default=3,
+                                )
+                                return JSONResponse(
+                                    status_code=429,
+                                    content={"detail": "offline_photo_origin_rate_limited"},
+                                    headers={
+                                        "Retry-After": str(retry_after),
+                                        "Cache-Control": "private, no-store",
+                                    },
+                                )
+                            if candidate.status_code in (404, 500, 502, 503, 504):
+                                break
+                            if candidate.status_code not in (401, 403) and not (candidate.status_code == 200 and not cand_valid):
+                                break
+
+                        if result is None:
+                            if isinstance(last_exc, httpx.TimeoutException):
+                                return JSONResponse(
+                                    status_code=504,
+                                    content={"detail": "offline_photo_origin_timeout"},
+                                    headers={"Cache-Control": "private, no-store"},
+                                )
+                            raise HTTPException(502, "offline_photo_origin_unreachable") from last_exc
+                        if result.status_code == 503:
+                            resp_headers = {"Cache-Control": "private, no-store"}
+                            raw_ra = result.headers.get("Retry-After") or result.headers.get("retry-after")
+                            if raw_ra:
+                                resp_headers["Retry-After"] = str(_normalize_retry_after_seconds(raw_ra, default=3))
+                            return JSONResponse(
+                                status_code=503,
+                                content={"detail": "offline_photo_origin_unavailable"},
+                                headers=resp_headers,
+                            )
+                        if result.status_code == 504:
+                            return JSONResponse(
+                                status_code=504,
+                                content={"detail": "offline_photo_origin_timeout"},
+                                headers={"Cache-Control": "private, no-store"},
+                            )
+                        if result.status_code != 200:
+                            raise HTTPException(
+                                result.status_code if result.status_code in (401, 403, 404) else 502,
+                                "offline_photo_original_unavailable",
+                            )
+                        if not valid:
+                            raise HTTPException(502, "offline_photo_original_invalid")
+
+                        resolved_mime = media_type or "application/octet-stream"
+                        etag = result.headers.get("etag") or result.headers.get("ETag") or f'"{url_hash}"'
+                        # Recheck Safe Mode + manifest revision before caching/returning.
+                        fresh, _ = await asyncio.to_thread(_offline_photo_manifest, session_id)
+                        if fresh["revision"] != revision:
+                            raise HTTPException(409, "offline_photo_manifest_changed")
+                        # Write-through cache so "Try again" never redownloads already-fetched originals.
+                        await asyncio.to_thread(_write_cached_original, url, result.content, resolved_mime, etag)
+                        response = Response(result.content, media_type=resolved_mime)
+                        response.headers["Cache-Control"] = "private, no-store"
+                        return response
+                finally:
+                    if owner_event is not None:
+                        if _INFLIGHT_PROXY_EVENTS.get(url_hash) is owner_event:
+                            _INFLIGHT_PROXY_EVENTS.pop(url_hash, None)
+                        owner_event.set()
             if response.status_code == 200:
                 # Recheck after remote I/O and disable even the regular image HTTP cache.
                 fresh, _ = await asyncio.to_thread(_offline_photo_manifest, session_id)

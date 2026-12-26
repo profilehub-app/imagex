@@ -17,6 +17,7 @@ import {useProfileHubLibraryStore} from '../../../store/useProfileHubLibraryStor
 import {canonicalLibraryMediaKey, normalizeTimelinePostToLibraryItem} from '../../../services/profileHubLibraryModel';
 import {profileShortcutIdentity, profileShortcutMatchKey, useProfileDirectoryLibraryStore} from '../../../store/useProfileDirectoryLibraryStore';
 import {useMiniPlayerStore} from '../../../store/useMiniPlayerStore';
+import {getOfflineVideoBlobs} from '../../../services/videoOfflineDb';
 import {
   SPRING_PRESETS,
   SpringController,
@@ -693,17 +694,24 @@ export const TimelineWatchView: React.FC<Props> = ({session, onClose, onChangeVi
   };
   const handleMinimizeToMiniPlayer = useCallback(() => {
     const snap = localSnapshotRef.current ? localSnapshotRef.current() : effectiveHandoff;
-    const rawQualities = normalizeTimelineQualities(snap.qualities ?? session.post.qualities);
+    const isLocalOffline = isOfflineBlob || Boolean(session.post.isOfflineLocal);
+    const rawQualities = isLocalOffline
+      ? []
+      : normalizeTimelineQualities(snap.qualities ?? session.post.qualities);
     const qualities = rawQualities.map((q: TimelineVideoQuality) => ({
       label: q.label,
       streamUrl: buildTimelineStreamUrl(q.streamUrl, session.post.originalUrl || session.post.videoUrl),
       height: q.height,
     }));
-    const selectedOpt = snap.selectedQuality !== undefined && snap.selectedQuality !== 'auto'
+    const selectedOpt = !isLocalOffline && snap.selectedQuality !== undefined && snap.selectedQuality !== 'auto'
       ? qualities.find(q => q.height === snap.selectedQuality)
       : undefined;
-    const rawFallbackUrl = selectedOpt?.streamUrl || session.post.videoUrl || session.post.originalUrl || '';
-    const resolvedStreamUrl = isWatchPageOnlyUrl(rawFallbackUrl) && qualities.length > 0
+    const rawFallbackUrl = isLocalOffline
+      ? (session.post.videoUrl || '')
+      : (selectedOpt?.streamUrl || session.post.videoUrl || session.post.originalUrl || '');
+    const resolvedStreamUrl = isLocalOffline
+      ? rawFallbackUrl
+      : isWatchPageOnlyUrl(rawFallbackUrl) && qualities.length > 0
       ? qualities[0].streamUrl
       : buildTimelineStreamUrl(rawFallbackUrl, session.post.originalUrl || session.post.videoUrl);
     if (!resolvedStreamUrl) return;
@@ -726,14 +734,25 @@ export const TimelineWatchView: React.FC<Props> = ({session, onClose, onChangeVi
         streamUrl: resolvedStreamUrl,
         originalUrl: sourceUrl || session.post.originalUrl || session.post.videoUrl,
         sourceUrl: sourceUrl || session.post.originalUrl || session.post.videoUrl,
-        referer: sourceUrl || session.post.originalUrl || session.post.videoUrl,
+        referer: isLocalOffline ? undefined : (sourceUrl || session.post.originalUrl || session.post.videoUrl),
         posterUrl: session.post.thumbnail,
         thumbnailUrl: session.post.thumbnail,
-        qualities,
-        masterHlsUrl: snap.masterHlsUrl,
+        qualities: isLocalOffline ? [] : qualities,
+        masterHlsUrl: isLocalOffline ? undefined : snap.masterHlsUrl,
+        isOfflineLocal: isLocalOffline ? true : undefined,
+        offlineVideoId: isLocalOffline ? session.post.offlineVideoId : undefined,
+        ...(isLocalOffline && session.post.offlineVideoId
+          ? {
+              onRehydrateOfflineBlob: async () => {
+                const blobs = await getOfflineVideoBlobs(session.post.offlineVideoId!);
+                if (!blobs?.video) return null;
+                return URL.createObjectURL(blobs.video);
+              },
+            }
+          : {}),
         source: session.post.source,
         youtubeId: session.post.youtubeId,
-        isWatchPageOnly: isWatchPageOnlyUrl(session.post.videoUrl),
+        isWatchPageOnly: isLocalOffline ? false : isWatchPageOnlyUrl(session.post.videoUrl),
         rawPost: session.post,
         returnRoute: {
           view: 'timeline-preview',
@@ -753,9 +772,9 @@ export const TimelineWatchView: React.FC<Props> = ({session, onClose, onChangeVi
         isPlaying: snap.isPlaying,
         volume: snap.volume,
         playbackRate: snap.playbackRate,
-        selectedQuality: snap.selectedQuality,
-        qualities,
-        masterHlsUrl: snap.masterHlsUrl,
+        selectedQuality: isLocalOffline ? 'auto' : snap.selectedQuality,
+        qualities: isLocalOffline ? [] : qualities,
+        masterHlsUrl: isLocalOffline ? undefined : snap.masterHlsUrl,
       },
     });
     useMiniPlayerStore.getState().setActiveWatchVideoId(null);

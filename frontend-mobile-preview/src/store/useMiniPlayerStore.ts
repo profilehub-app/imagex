@@ -23,6 +23,10 @@ import {
   type PlayerRectSize,
 } from '../components/video-player/engine/videoPlayerCore';
 import { useAppStore } from './useAppStore';
+import {
+  releaseOfflineBlobUrl,
+  retainOfflineBlobUrl,
+} from '../services/offlineBlobUrlRegistry';
 
 export type { PlayerViewportSize, PlayerRectPosition, PlayerRectSize };
 
@@ -264,11 +268,24 @@ export const useMiniPlayerStore = create<MiniPlayerStoreState>((set, get, api) =
       ) {
         return null;
       }
+      const activeBlobUrl = get().activeSession?.source?.streamUrl;
       set({ pendingExpandHandoff: null });
+      if (record.source.streamUrl && record.source.streamUrl !== activeBlobUrl) {
+        releaseOfflineBlobUrl(record.source.streamUrl, 'mini-player', { deferMs: 120 });
+      }
       return record.handoff;
     },
 
     openMiniPlayer: (payload, viewport, dockHeight) => {
+      const prevBlobUrl = get().activeSession?.source?.streamUrl;
+      const nextBlobUrl = payload.source.streamUrl;
+      if (nextBlobUrl) {
+        retainOfflineBlobUrl(nextBlobUrl, 'mini-player');
+      }
+      if (prevBlobUrl && prevBlobUrl !== nextBlobUrl) {
+        releaseOfflineBlobUrl(prevBlobUrl, 'mini-player', { deferMs: 120 });
+      }
+
       const preset = payload.sizePreset || get().sizePreset || 'md';
       const dims = resolveMiniPlayerDimensions(preset, viewport);
       const outerDims = getMiniPlayerOuterSize(dims);
@@ -558,10 +575,18 @@ export const useMiniPlayerStore = create<MiniPlayerStoreState>((set, get, api) =
     },
 
     dismissMiniPlayer: () => {
+      const activeBlobUrl = get().activeSession?.source?.streamUrl;
+      const pendingBlobUrl = get().pendingExpandHandoff?.source?.streamUrl;
       set({
         activeSession: null,
         isStashedEdge: null,
       });
+      if (activeBlobUrl) {
+        releaseOfflineBlobUrl(activeBlobUrl, 'mini-player', { deferMs: 120 });
+      }
+      if (pendingBlobUrl && pendingBlobUrl !== activeBlobUrl) {
+        releaseOfflineBlobUrl(pendingBlobUrl, 'mini-player', { deferMs: 120 });
+      }
     },
   };
 });

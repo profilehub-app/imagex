@@ -1,7 +1,12 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo, useId, useLayoutEffect } from 'react';
 import Hls from 'hls.js';
 import { resolveApiUrl } from '../../../services/apiBase';
-import { detectIsIosWebKit } from '../../video-player/engine/videoPlayerCore';
+import {
+  detectIsIosWebKit,
+  isLocalBlobOrDataUrl,
+  isOfflineLocalSource,
+} from '../../video-player/engine/videoPlayerCore';
+import { getOfflineVideoBlobs } from '../../../services/videoOfflineDb';
 import {
   Heart,
   MessageSquare,
@@ -582,7 +587,13 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
     return undefined;
   }, [post.originalUrl, post.youtubeId]);
 
+  const isLocalOfflinePost =
+    Boolean(post.isOfflineLocal) || isLocalBlobOrDataUrl(post.videoUrl);
+
   const activeStreamUrl = useMemo(() => {
+    if (isLocalOfflinePost && post.videoUrl) {
+      return post.videoUrl;
+    }
     if (selectedQuality !== 'auto') {
       const matched = qualities.find((q) => q.height === selectedQuality);
       if (matched && matched.streamUrl) {
@@ -605,6 +616,7 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
     }
     return buildTimelineStreamUrl(post.videoUrl, canonicalReferer, undefined, post.youtubeId);
   }, [
+    isLocalOfflinePost,
     selectedQuality,
     qualities,
     masterHlsUrl,
@@ -614,9 +626,12 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
     canonicalReferer,
   ]);
 
+  const isLocalOfflineMedia =
+    isLocalOfflinePost || isLocalBlobOrDataUrl(activeStreamUrl);
+
   const fetchFreshQualities = useCallback(
     (force = false): Promise<FreshTimelineStreams | null> => {
-      if (post.videoUrl?.startsWith('blob:') || post.videoUrl?.startsWith('data:')) {
+      if (isLocalOfflineMedia || isLocalBlobOrDataUrl(post.videoUrl) || isLocalBlobOrDataUrl(activeStreamUrl)) {
         return Promise.resolve(null);
       }
       if (!force && qualitiesRequestRef.current?.generation === playbackGenerationRef.current) {
@@ -719,6 +734,7 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
       let effectiveMasterHls = hlsMaster;
 
       if (
+        !isLocalOfflineMedia &&
         (isWatchPageOnlyUrl(canonicalReferer) || isUnresolvedPageUrl(post.videoUrl || streamToLoad, canonicalReferer)) &&
         !effectiveMasterHls &&
         qualities.length === 0
@@ -739,7 +755,7 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
           }
         }
         if (!fresh?.masterHls && !fresh?.qualities.length && !fresh?.progressiveStream) { markPlaybackFailed(fresh?.diagnostic); return; }
-      } else if (!restorePaused && !qualitiesFetchedRef.current) {
+      } else if (!isLocalOfflineMedia && !restorePaused && !qualitiesFetchedRef.current) {
         // Background fetch of full quality options without blocking playback
         void fetchFreshQualities(false);
       }
@@ -1538,25 +1554,49 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
     && Boolean(post.thumbnail || post.originalUrl);
 
   const embeddedHighlights = useMemo(() => normalizePlayerHighlights(post), [post]);
-  const universalVideoSource = useMemo<UniversalVideoSource>(() => ({
-    id: post.id,
-    sourceType: 'timeline',
-    highlights: embeddedHighlights,
-    title: post.title,
-    creatorName: post.creatorName,
-    streamUrl: activeStreamUrl,
-    originalUrl: post.originalUrl || post.videoUrl,
-    referer: canonicalReferer,
-    posterUrl: post.thumbnail || undefined,
-    thumbnailUrl: post.thumbnail || undefined,
-    masterHlsUrl,
-    qualities,
-    source: post.source,
-    youtubeId: post.youtubeId,
-    isWatchPageOnly: isWatchPageOnlyUrl(post.videoUrl),
-  }), [
+  const universalVideoSource = useMemo<UniversalVideoSource>(() => {
+    const isOffline =
+      isLocalOfflineMedia ||
+      isOfflineLocalSource({ isOfflineLocal: post.isOfflineLocal, streamUrl: activeStreamUrl });
+    const offlineId = post.offlineVideoId;
+    return {
+      id: post.id,
+      sourceType: 'timeline',
+      highlights: embeddedHighlights,
+      title: post.title,
+      creatorName: post.creatorName,
+      streamUrl: activeStreamUrl,
+      originalUrl: post.originalUrl || post.videoUrl,
+      referer: isOffline ? undefined : canonicalReferer,
+      posterUrl: post.thumbnail || undefined,
+      thumbnailUrl: post.thumbnail || undefined,
+      masterHlsUrl: isOffline ? undefined : masterHlsUrl,
+      qualities: isOffline ? [] : qualities,
+      source: post.source,
+      youtubeId: post.youtubeId,
+      isWatchPageOnly: isOffline ? false : isWatchPageOnlyUrl(post.videoUrl),
+      ...(isOffline
+        ? {
+            isOfflineLocal: true,
+            offlineVideoId: offlineId,
+            ...(offlineId
+              ? {
+                  onRehydrateOfflineBlob: async () => {
+                    const blobs = await getOfflineVideoBlobs(offlineId);
+                    if (!blobs?.video) return null;
+                    return URL.createObjectURL(blobs.video);
+                  },
+                }
+              : {}),
+          }
+        : {}),
+    };
+  }, [
     embeddedHighlights,
+    isLocalOfflineMedia,
     post.id,
+    post.isOfflineLocal,
+    post.offlineVideoId,
     post.title,
     post.creatorName,
     activeStreamUrl,
@@ -1564,7 +1604,6 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
     post.videoUrl,
     canonicalReferer,
     post.thumbnail,
-    post.creatorAvatar,
     masterHlsUrl,
     qualities,
     post.source,
@@ -2177,7 +2216,7 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
                 setIsBuffering(false);
               }}
               onWaiting={() => setIsBuffering(true)}
-              onError={() => handleVideoError(fromMediaError(videoRef.current?.error))}
+              onError={() => handleVideoError(fromMediaError(videoRef.current?.error, { isOfflineLocal: isLocalOfflineMedia }))}
               onClick={handleVideoClick}
               className={`w-full h-full ${watchPresentation ? 'object-contain' : 'object-cover'} cursor-pointer`}
             />

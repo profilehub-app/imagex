@@ -192,6 +192,8 @@ export interface TimelinePost {
   masterHlsUrl?: string;
   previewVideoUrl?: string;
   qualities?: TimelineVideoQuality[];
+  isOfflineLocal?: boolean;
+  offlineVideoId?: string;
   thumbnail?: string;
   title: string;
   caption?: string;

@@ -247,6 +247,46 @@ async function getOpfsFileSize(fileName: string): Promise<number | null> {
   }
 }
 
+const VALID_MP4_MAJOR_BRANDS = new Set([
+  'isom', 'iso2', 'mp41', 'mp42', 'avc1', 'hvc1', 'hev1', 'M4V ', 'dash', 'msnv', 'mp4v',
+]);
+
+async function sniffVideoMimeFromHeader(file: Blob, fallbackMimeType: string): Promise<string> {
+  const fallback = (fallbackMimeType || file.type || 'video/mp4').trim() || 'video/mp4';
+  try {
+    // Inspect ONLY the first 16 bytes so 4K offline files are never read whole into RAM.
+    const headLen = Math.min(16, file.size);
+    if (headLen < 12) return fallback;
+    const headerBuf = await file.slice(0, headLen).arrayBuffer();
+    const bytes = new Uint8Array(headerBuf);
+    // EBML header => WebM / Matroska
+    if (
+      bytes.length >= 4 &&
+      bytes[0] === 0x1a &&
+      bytes[1] === 0x45 &&
+      bytes[2] === 0xdf &&
+      bytes[3] === 0xa3
+    ) {
+      return 'video/webm';
+    }
+    // ISO BMFF 'ftyp' box
+    if (
+      bytes.length >= 12 &&
+      bytes[4] === 0x66 && // f
+      bytes[5] === 0x74 && // t
+      bytes[6] === 0x79 && // y
+      bytes[7] === 0x70 // p
+    ) {
+      const majorBrand = String.fromCharCode(bytes[8], bytes[9], bytes[10], bytes[11]);
+      if (majorBrand === 'qt  ') return 'video/quicktime';
+      if (VALID_MP4_MAJOR_BRANDS.has(majorBrand)) return 'video/mp4';
+    }
+  } catch {
+    // Keep fallback MIME if WebKit rejects tiny header slice.
+  }
+  return fallback;
+}
+
 async function readOpfsVideoFile(fileName: string, mimeType: string): Promise<Blob | undefined> {
   const pendingClose = activeOpfsWriterClosePromises.get(fileName);
   if (pendingClose) {
@@ -258,8 +298,14 @@ async function readOpfsVideoFile(fileName: string, mimeType: string): Promise<Bl
     const handle = await dir.getFileHandle(fileName, { create: false });
     const file = await handle.getFile();
     if (!file || file.size === 0) return undefined;
+    const normalizedMime = await sniffVideoMimeFromHeader(file, mimeType);
     // Preserve MIME type on the disk-backed File slice without copying bytes into RAM.
-    return file.type === mimeType ? file : file.slice(0, file.size, mimeType);
+    if (file.type === normalizedMime) return file;
+    try {
+      return file.slice(0, file.size, normalizedMime);
+    } catch {
+      return file;
+    }
   } catch {
     return undefined;
   }

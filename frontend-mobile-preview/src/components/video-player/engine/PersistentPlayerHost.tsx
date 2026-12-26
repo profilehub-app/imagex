@@ -4,11 +4,23 @@ import { UniversalVideoPlayer, type UniversalVideoPlayerHandle } from '../ui/Uni
 import { usePersistentPlayerStore } from '../../../store/usePersistentPlayerStore';
 import { useMiniPlayerStore } from '../../../store/useMiniPlayerStore';
 import { useAppStore } from '../../../store/useAppStore';
-import type { PlaybackHandoffSnapshot, UniversalPlayerDensity, UniversalVideoSource } from './videoPlayerCore';
+import {
+  isLocalBlobOrDataUrl,
+  isOfflineLocalSource,
+  type PlaybackHandoffSnapshot,
+  type UniversalPlayerDensity,
+  type UniversalVideoSource,
+} from './videoPlayerCore';
+import {
+  releaseOfflineBlobUrl,
+  retainOfflineBlobUrl,
+} from '../../../services/offlineBlobUrlRegistry';
 
 function resolveSourceKey(source?: UniversalVideoSource | null): string {
   if (!source) return '';
-  return source.id || source.originalUrl || source.sourceUrl || source.streamUrl || '';
+  const baseKey = source.id || source.originalUrl || source.sourceUrl || source.streamUrl || '';
+  if (!baseKey) return '';
+  return isOfflineLocalSource(source) ? `offline-local::${baseKey}` : baseKey;
 }
 
 export const PersistentPlayerHost: React.FC = () => {
@@ -126,21 +138,63 @@ export const PersistentPlayerHost: React.FC = () => {
   } else if (activeOwner?.source) {
     const prev = seededRef.current.source;
     const next = activeOwner.source;
-    const prevQuals = Array.isArray(prev?.qualities) ? prev.qualities : [];
-    const nextQuals = Array.isArray(next.qualities) ? next.qualities : [];
-    seededRef.current.source = {
-      ...(prev || {}),
-      ...next,
-      sourceType: next.sourceType || prev?.sourceType,
-      streamUrl: next.streamUrl || prev?.streamUrl || '',
-      masterHlsUrl: next.masterHlsUrl || prev?.masterHlsUrl,
-      qualities: nextQuals.length >= prevQuals.length ? nextQuals : prevQuals,
-    };
-    if (activeOwner.kind === 'modal' && modalSlot?.onRenewStream) {
-      seededRef.current.onRenewStream = modalSlot.onRenewStream;
+    const prevIsLocal = isOfflineLocalSource(prev);
+    const nextIsLocal = isOfflineLocalSource(next);
+    if (prevIsLocal !== nextIsLocal) {
+      seededRef.current.source = nextIsLocal
+        ? {
+            ...next,
+            isOfflineLocal: true,
+            referer: undefined,
+            masterHlsUrl: undefined,
+            qualities: [],
+            isWatchPageOnly: false,
+          }
+        : { ...next };
+      seededRef.current.onRenewStream =
+        !nextIsLocal && activeOwner.kind === 'modal' ? modalSlot?.onRenewStream : undefined;
+    } else if (nextIsLocal) {
+      seededRef.current.source = {
+        ...(prev || {}),
+        ...next,
+        isOfflineLocal: true,
+        sourceType: next.sourceType || prev?.sourceType,
+        streamUrl: next.streamUrl || prev?.streamUrl || '',
+        referer: undefined,
+        masterHlsUrl: undefined,
+        qualities: [],
+        isWatchPageOnly: false,
+      };
+      seededRef.current.onRenewStream = undefined;
+    } else {
+      const prevQuals = Array.isArray(prev?.qualities) ? prev.qualities : [];
+      const nextQuals = Array.isArray(next.qualities) ? next.qualities : [];
+      seededRef.current.source = {
+        ...(prev || {}),
+        ...next,
+        sourceType: next.sourceType || prev?.sourceType,
+        streamUrl: next.streamUrl || prev?.streamUrl || '',
+        masterHlsUrl: next.masterHlsUrl || prev?.masterHlsUrl,
+        qualities: nextQuals.length >= prevQuals.length ? nextQuals : prevQuals,
+      };
+      if (activeOwner.kind === 'modal' && modalSlot?.onRenewStream) {
+        seededRef.current.onRenewStream = modalSlot.onRenewStream;
+      }
     }
   }
   const effectiveSource = seededRef.current.source || activeOwner?.source;
+
+  const activeBlobUrl =
+    effectiveSource?.streamUrl && isLocalBlobOrDataUrl(effectiveSource.streamUrl)
+      ? effectiveSource.streamUrl
+      : null;
+  useEffect(() => {
+    if (!activeBlobUrl || !activeBlobUrl.toLowerCase().startsWith('blob:')) return;
+    retainOfflineBlobUrl(activeBlobUrl, 'persistent-host');
+    return () => {
+      releaseOfflineBlobUrl(activeBlobUrl, 'persistent-host', { deferMs: 120 });
+    };
+  }, [activeBlobUrl]);
 
   const handlePlayerRef = useCallback(
     (handle: UniversalVideoPlayerHandle | null) => {

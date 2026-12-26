@@ -40,13 +40,26 @@ export class OfflinePhotoSaveError extends Error {
   readonly code: string;
   readonly status?: number;
   readonly detail?: string;
+  readonly photoIndex?: number;
+  readonly retryAfterMs?: number;
 
-  constructor(code: string, options?: { status?: number; detail?: string; message?: string }) {
+  constructor(
+    code: string,
+    options?: {
+      status?: number;
+      detail?: string;
+      message?: string;
+      photoIndex?: number;
+      retryAfterMs?: number;
+    },
+  ) {
     super(options?.message || code);
     this.name = 'OfflinePhotoSaveError';
     this.code = code;
     this.status = options?.status;
     this.detail = options?.detail;
+    this.photoIndex = options?.photoIndex;
+    this.retryAfterMs = options?.retryAfterMs;
   }
 }
 
@@ -407,18 +420,42 @@ function throwIfAborted(signal?: AbortSignal): void {
   }
 }
 
+export function parseRetryAfterMs(headerValue: string | null | undefined, nowMs: number = Date.now()): number | null {
+  if (!headerValue) return null;
+  const trimmed = headerValue.trim();
+  if (!trimmed) return null;
+  const numeric = Number(trimmed);
+  if (Number.isFinite(numeric)) {
+    const ms = Math.round(numeric * 1000);
+    return Math.max(500, Math.min(30_000, ms));
+  }
+  const dateMs = Date.parse(trimmed);
+  if (Number.isFinite(dateMs)) {
+    const delta = Math.round(dateMs - nowMs);
+    return Math.max(500, Math.min(30_000, delta));
+  }
+  return null;
+}
+
 async function readErrorDetail(response: Response): Promise<string | undefined> {
   try {
-    const contentType = response.headers.get('Content-Type') || '';
+    const contentType = (response.headers.get('Content-Type') || '').toLowerCase();
     if (contentType.includes('application/json')) {
       const payload = await response.json();
       if (typeof payload?.detail === 'string' && payload.detail.trim()) return payload.detail.trim();
       if (typeof payload?.detail?.code === 'string') return payload.detail.code;
       if (typeof payload?.error === 'string' && payload.error.trim()) return payload.error.trim();
       if (typeof payload?.code === 'string' && payload.code.trim()) return payload.code.trim();
+      return undefined;
     }
     const text = (await response.text()).trim();
-    return text ? text.slice(0, 120) : undefined;
+    if (!text) return undefined;
+    // Ignore HTML error pages (e.g. Tailscale / reverse-proxy 502 Bad Gateway markup)
+    // so callers recognize the absence of a structured backend detail code.
+    if (/^<!doctype\b|^<html\b|<head\b|<body\b/i.test(text) || contentType.includes('text/html')) {
+      return undefined;
+    }
+    return text.slice(0, 120);
   } catch {
     return undefined;
   }
@@ -480,7 +517,17 @@ async function verifyDecodedImage(photo: PhotoBytes, signal?: AbortSignal): Prom
 }
 
 const TRANSIENT_OFFLINE_HTTP_STATUSES = new Set([429, 502, 503, 504]);
-const OFFLINE_FETCH_RETRY_DELAYS_MS = [400, 1000];
+const OFFLINE_FETCH_RETRY_DELAYS_MS = [1000, 2500, 5000, 9000];
+const LARGE_ALBUM_PACING_THRESHOLD = 30;
+const HEALTHY_RECOVERY_COUNT = 5;
+
+function retryJitterMs(): number {
+  return 100 + Math.floor(Math.random() * 401);
+}
+
+function pacingDelayMs(): number {
+  return 150 + Math.floor(Math.random() * 181);
+}
 
 async function waitWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
   throwIfAborted(signal);
@@ -497,8 +544,16 @@ async function waitWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
-async function fetchOriginal(path: string, signal?: AbortSignal): Promise<PhotoBytes> {
+async function fetchOriginal(
+  path: string,
+  signal?: AbortSignal,
+  options?: {
+    onTransientPressure?: (status: number, delayMs: number) => void;
+    photoIndex?: number;
+  },
+): Promise<PhotoBytes> {
   let response: Response | null = null;
+  let lastRetryAfterMs: number | undefined;
   for (let attempt = 0; attempt <= OFFLINE_FETCH_RETRY_DELAYS_MS.length; attempt += 1) {
     throwIfAborted(signal);
     try {
@@ -511,28 +566,43 @@ async function fetchOriginal(path: string, signal?: AbortSignal): Promise<PhotoB
     } catch (err) {
       if ((err as { name?: string })?.name === 'AbortError') throw err;
       if (attempt < OFFLINE_FETCH_RETRY_DELAYS_MS.length) {
-        await waitWithAbort(OFFLINE_FETCH_RETRY_DELAYS_MS[attempt], signal);
+        const delayMs = OFFLINE_FETCH_RETRY_DELAYS_MS[attempt] + retryJitterMs();
+        await waitWithAbort(delayMs, signal);
         continue;
       }
-      throw new OfflinePhotoSaveError('network_error');
+      throw new OfflinePhotoSaveError('network_error', { photoIndex: options?.photoIndex });
     }
-    if (TRANSIENT_OFFLINE_HTTP_STATUSES.has(response.status) && attempt < OFFLINE_FETCH_RETRY_DELAYS_MS.length) {
-      await waitWithAbort(OFFLINE_FETCH_RETRY_DELAYS_MS[attempt], signal);
-      continue;
+    if (TRANSIENT_OFFLINE_HTTP_STATUSES.has(response.status)) {
+      const raMs = parseRetryAfterMs(response.headers.get('Retry-After'));
+      lastRetryAfterMs = raMs ?? undefined;
+      const baseDelay = raMs ?? OFFLINE_FETCH_RETRY_DELAYS_MS[Math.min(attempt, OFFLINE_FETCH_RETRY_DELAYS_MS.length - 1)];
+      const delayMs = baseDelay + retryJitterMs();
+      if (response.status === 429 || response.status === 503) {
+        options?.onTransientPressure?.(response.status, delayMs);
+      }
+      if (attempt < OFFLINE_FETCH_RETRY_DELAYS_MS.length) {
+        await waitWithAbort(delayMs, signal);
+        continue;
+      }
     }
     break;
   }
-  if (!response) throw new OfflinePhotoSaveError('network_error');
+  if (!response) throw new OfflinePhotoSaveError('network_error', { photoIndex: options?.photoIndex });
   const type = (response.headers.get('Content-Type')?.split(';')[0] || '').trim().toLowerCase();
   if (response.status !== 200) {
     const detail = await readErrorDetail(response);
     if (response.status === 403 && detail && /safe|nsfw/i.test(detail)) {
-      throw new OfflinePhotoSaveError('safe_mode_blocked', { status: response.status, detail });
+      throw new OfflinePhotoSaveError('safe_mode_blocked', { status: response.status, detail, photoIndex: options?.photoIndex });
     }
     if (response.status === 409 || detail === 'offline_photo_manifest_changed') {
-      throw new OfflinePhotoSaveError('manifest_changed', { status: response.status, detail });
+      throw new OfflinePhotoSaveError('manifest_changed', { status: response.status, detail, photoIndex: options?.photoIndex });
     }
-    throw new OfflinePhotoSaveError(`photo_response_${response.status}`, { status: response.status, detail });
+    throw new OfflinePhotoSaveError(`photo_response_${response.status}`, {
+      status: response.status,
+      detail,
+      photoIndex: options?.photoIndex,
+      retryAfterMs: lastRetryAfterMs,
+    });
   }
   if (!SUPPORTED_OFFLINE_IMAGE_MIME.test(type)) {
     throw new OfflinePhotoSaveError('invalid_image_type', { status: response.status, detail: type || 'unknown' });
@@ -710,6 +780,9 @@ interface InternalPhotoTask extends OfflinePhotoTaskSnapshot {
   pendingResume?: boolean;
   running: boolean;
   updatedAt: number;
+  hostCooldownUntil: number;
+  effectiveConcurrency: number;
+  consecutiveHealthyCount: number;
 }
 
 const photoTasks = new Map<string, InternalPhotoTask>();
@@ -749,6 +822,12 @@ function getPhotoCopy() {
         changed: 'The album changed while downloading. Please try again.',
         decode: 'One of the downloaded images is corrupted or uses an unsupported format.',
         quota: 'Storage is full. Free up space on this device and try again.',
+        rateLimited: (photo: string, saved: number, total: number) =>
+          `Paused at photo ${photo} — the image host rate-limited requests (HTTP 429). Wait a moment and tap Try again (${saved}/${total} kept).`,
+        tempUnavailable: (photo: string, status: number, saved: number, total: number) =>
+          `Temporary image host failure at photo ${photo} (HTTP ${status}). ${saved}/${total} kept — tap Try again.`,
+        proxyDrop502: (photo: string, saved: number, total: number) =>
+          `Connection interrupted at photo ${photo} (HTTP 502 from proxy/Tailscale). Check connection and tap Try again (${saved}/${total} kept).`,
       }
     : {
         phaseManifest: 'Preparando manifesto...',
@@ -773,10 +852,19 @@ function getPhotoCopy() {
         changed: 'O álbum foi alterado durante o download. Tente novamente.',
         decode: 'Uma das imagens retornadas está corrompida ou em formato não suportado.',
         quota: 'Espaço insuficiente. Libere espaço neste aparelho e tente novamente.',
+        rateLimited: (photo: string, saved: number, total: number) =>
+          `Pausado na foto ${photo} — o servidor de imagens limitou as requisições (HTTP 429). Aguarde um instante e toque em Tentar novamente (${saved}/${total} mantidas).`,
+        tempUnavailable: (photo: string, status: number, saved: number, total: number) =>
+          `Falha temporária no servidor de imagens na foto ${photo} (HTTP ${status}). ${saved}/${total} mantidas — toque em Tentar novamente.`,
+        proxyDrop502: (photo: string, saved: number, total: number) =>
+          `Conexão interrompida na foto ${photo} (HTTP 502 do proxy/Tailscale). Verifique a conexão e toque em Tentar novamente (${saved}/${total} mantidas).`,
       };
 }
 
-function describePhotoError(error: unknown): { code?: string; status?: number; message: string } {
+function describePhotoError(
+  error: unknown,
+  context?: { saved?: number; total?: number },
+): { code?: string; status?: number; message: string } {
   const c = getPhotoCopy();
   if (error instanceof DOMException && error.name === 'QuotaExceededError') {
     return { code: 'quota', message: c.quota };
@@ -789,6 +877,26 @@ function describePhotoError(error: unknown): { code?: string; status?: number; m
     if (error.code === 'manifest_changed') return { code: error.code, status: error.status, message: `${c.saveError} ${c.changed}` };
     if (error.code === 'decode_failed' || error.code === 'invalid_image_type') {
       return { code: error.code, status: error.status, message: `${c.saveError} ${c.decode}` };
+    }
+    const total = context?.total ?? 0;
+    const saved = context?.saved ?? 0;
+    const photoLabel = error.photoIndex
+      ? `${error.photoIndex}${total ? `/${total}` : ''}`
+      : `?${total ? `/${total}` : ''}`;
+    if (error.status === 429 || error.detail === 'offline_photo_origin_rate_limited') {
+      return { code: error.code, status: error.status ?? 429, message: c.rateLimited(photoLabel, saved, total) };
+    }
+    if (
+      error.status === 503 ||
+      error.status === 504 ||
+      error.detail === 'offline_photo_origin_unavailable' ||
+      error.detail === 'offline_photo_origin_timeout'
+    ) {
+      const codeNum = error.status === 504 || error.detail === 'offline_photo_origin_timeout' ? 504 : 503;
+      return { code: error.code, status: codeNum, message: c.tempUnavailable(photoLabel, codeNum, saved, total) };
+    }
+    if (error.status === 502 && !error.detail) {
+      return { code: error.code, status: 502, message: c.proxyDrop502(photoLabel, saved, total) };
     }
     const suffix = error.status ? ` (HTTP ${error.status})` : '';
     if (error.detail === 'offline_photo_origin_unreachable') {
@@ -954,6 +1062,7 @@ async function runPhotoTaskLoop(task: InternalPhotoTask): Promise<void> {
   task.status = 'running';
 
   const path = `/api/albums/${encodeURIComponent(task.id)}/offline`;
+  let firstError: unknown = null;
   try {
     void navigator.storage?.persist?.().catch(() => false);
     if (task.isNsfw && isSafeModeLocked()) {
@@ -987,7 +1096,6 @@ async function runPhotoTaskLoop(task: InternalPhotoTask): Promise<void> {
     }
 
     let cursor = 0;
-    let firstError: unknown = null;
     const workerCount = Math.min(OFFLINE_DOWNLOAD_CONCURRENCY, Math.max(1, pendingIndices.length));
 
     if (pendingIndices.length > 0) {
@@ -1006,6 +1114,26 @@ async function runPhotoTaskLoop(task: InternalPhotoTask): Promise<void> {
           if (task.isNsfw && isSafeModeLocked()) {
             firstError = new OfflinePhotoSaveError('safe_mode_blocked', { status: 403 });
             controller.abort();
+            wakeBackgroundNetworkWaiters();
+            return;
+          }
+          // Pacing and shared backpressure BEFORE waitForOfflinePhotoTurn so audio priority remains strict.
+          if (total > LARGE_ALBUM_PACING_THRESHOLD) {
+            await waitWithAbort(pacingDelayMs(), controller.signal);
+          }
+          while (hasRemainingWork()) {
+            const cooldownRemaining = task.hostCooldownUntil - Date.now();
+            if (cooldownRemaining > 0) {
+              await waitWithAbort(cooldownRemaining, controller.signal);
+              continue;
+            }
+            if (task.effectiveConcurrency <= 1 && workerIndex > 0) {
+              await waitWithAbort(200, controller.signal);
+              continue;
+            }
+            break;
+          }
+          if (!hasRemainingWork()) {
             wakeBackgroundNetworkWaiters();
             return;
           }
@@ -1031,12 +1159,27 @@ async function runPhotoTaskLoop(task: InternalPhotoTask): Promise<void> {
             const downloaded = await fetchOriginal(
               `${path}/${photo.id}?revision=${manifest.revision}`,
               controller.signal,
+              {
+                photoIndex: idx + 1,
+                onTransientPressure: (_status, delayMs) => {
+                  task.hostCooldownUntil = Math.max(task.hostCooldownUntil, Date.now() + delayMs);
+                  task.effectiveConcurrency = 1;
+                  task.consecutiveHealthyCount = 0;
+                },
+              },
             );
             if (task.images[idx]) continue;
             task.images[idx] = downloaded;
             task.saved += 1;
             task.bytesLoaded += downloaded.bytes.byteLength;
             task.percent = Math.min(96, Math.round((task.saved / total) * 96));
+            task.consecutiveHealthyCount += 1;
+            if (
+              task.effectiveConcurrency < OFFLINE_DOWNLOAD_CONCURRENCY &&
+              task.consecutiveHealthyCount >= HEALTHY_RECOVERY_COUNT
+            ) {
+              task.effectiveConcurrency = OFFLINE_DOWNLOAD_CONCURRENCY;
+            }
             publishPhotoTask(task);
           } catch (err) {
             if (task.pausedByUser || task.cancelledByUser) {
@@ -1129,7 +1272,7 @@ async function runPhotoTaskLoop(task: InternalPhotoTask): Promise<void> {
       publishPhotoTask(task);
       return;
     }
-    if (task.cancelledByUser || (err as { name?: string })?.name === 'AbortError') {
+    if (task.cancelledByUser) {
       task.status = 'cancelled';
       task.images = [];
       task.manifest = undefined;
@@ -1145,19 +1288,43 @@ async function runPhotoTaskLoop(task: InternalPhotoTask): Promise<void> {
       });
       return;
     }
-    const info = describePhotoError(err);
+    // Preserve the originating worker error if a sibling worker rejected with AbortError
+    // because the first worker aborted the shared controller.
+    const effectiveErr =
+      firstError !== null && (err as { name?: string })?.name === 'AbortError'
+        ? firstError
+        : err;
+    if ((effectiveErr as { name?: string })?.name === 'AbortError') {
+      task.status = 'cancelled';
+      task.images = [];
+      task.manifest = undefined;
+      publishPhotoTask(task);
+      const c = getPhotoCopy();
+      emitBackgroundNotification({
+        type: 'info',
+        title: c.canceledTitle,
+        message: c.canceledMsg(task.title),
+        isNsfw: task.isNsfw,
+        category: 'local',
+        silent: true,
+      });
+      return;
+    }
+    const info = describePhotoError(effectiveErr, { saved: task.saved, total: task.total });
     const isPermanentFailure =
       info.status === 401 ||
       info.status === 403 ||
       info.status === 404 ||
       info.status === 410 ||
       info.code === 'manifest_changed' ||
+      info.code === 'quota' ||
       info.code === 'quota_exceeded' ||
       info.code === 'safe_mode_blocked';
     task.errorCode = info.code;
     task.errorStatus = info.status;
     task.errorMessage = info.message;
-    if (!isPermanentFailure && task.manifest && task.images.some(Boolean)) {
+    // Keep manifest even when transient failure hits photo 0 so Try again resumes seamlessly.
+    if (!isPermanentFailure && task.manifest) {
       task.status = 'paused';
     } else {
       task.status = 'failed';
@@ -1213,6 +1380,9 @@ export function startOfflinePhotoSave(
     cancelledByUser: false,
     running: false,
     updatedAt: Date.now(),
+    hostCooldownUntil: 0,
+    effectiveConcurrency: OFFLINE_DOWNLOAD_CONCURRENCY,
+    consecutiveHealthyCount: 0,
   };
   photoTasks.set(id, task);
   publishPhotoTask(task);

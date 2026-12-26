@@ -34,6 +34,7 @@ export type { BufferedPercentRange };
 import {
   PLAYER_STARTUP_TIMEOUT_MS,
   isHlsStreamUrl,
+  isLocalBlobOrDataUrl,
   classifyPlayError,
   detectIsIosWebKit,
   getStreamCodecCompatibilityRank,
@@ -1052,6 +1053,7 @@ export interface RunStreamAttachOptions {
   masterHlsUrl?: string;
   sourceUrl?: string;
   sourceType?: string;
+  isOfflineLocal?: boolean;
   qualities?: StreamQualityCandidate[];
   qualitiesFetchedRef?: { current: boolean };
   selectedQuality: number | 'auto';
@@ -1455,12 +1457,25 @@ function createFailureHandler(
   return async (failedUrl?: string, error?: unknown) => {
     if (!mountedRef.current || !isRestoreOrPlayActive() || renewalInFlightRef.current) return;
 
+    const failedTarget = failedUrl || loadedSrcRef.current || streamUrl;
+    const isLocalBlobFailure =
+      Boolean(options.isOfflineLocal) ||
+      isLocalBlobOrDataUrl(failedUrl) ||
+      isLocalBlobOrDataUrl(loadedSrcRef.current) ||
+      isLocalBlobOrDataUrl(streamUrl);
+    const mediaErrorCode =
+      typeof error === 'object' && error !== null && 'code' in error
+        ? (error as { code?: unknown }).code
+        : undefined;
+    // MEDIA_ERR_ABORTED (1) on local blob playback is benign (teardown / switch).
+    if (isLocalBlobFailure && mediaErrorCode === 1) return;
+
     const hlsFailure = typeof error === 'object' && error !== null && 'hlsDiagnostic' in error;
     const diagnostic = hlsFailure
       ? fromHlsError((error as { hlsDiagnostic: unknown }).hlsDiagnostic)
       : error === 'startup_timeout'
         ? { stage: 'playback' as const, code: 'startup_timeout' as const }
-        : fromMediaError(error);
+        : fromMediaError(error, { isOfflineLocal: isLocalBlobFailure });
     if (
       diagnostic &&
       (diagnostic.code === 'source_unavailable' ||
@@ -1474,12 +1489,12 @@ function createFailureHandler(
     const isCodecFailure = failureReason === 'decode_error' || failureReason === 'unsupported';
     const isIosHlsPlaybackFailure =
       isIos &&
+      !isLocalBlobFailure &&
       (failureReason === undefined ||
         failureReason === 'unknown' ||
         failureReason === 'hls_error' ||
         isCodecFailure);
 
-    const failedTarget = failedUrl || loadedSrcRef.current || streamUrl;
     if (failedTarget) {
       failedUrlsRef.current.add(failedTarget);
       if ((isCodecFailure || isIosHlsPlaybackFailure) && isHlsStreamUrl(failedTarget)) {
@@ -1499,7 +1514,7 @@ function createFailureHandler(
     const maxCandidatesBound = Math.max(8, sessionState.qualities.length + 3);
 
     const localFallback =
-      failedUrlsRef.current.size < maxCandidatesBound
+      !isLocalBlobFailure && failedUrlsRef.current.size < maxCandidatesBound
         ? pickFallbackStreamCandidate({
             activeStreamUrl: failedTarget,
             qualities: toTimelineVideoQualities(sessionState.qualities),
@@ -1530,7 +1545,9 @@ function createFailureHandler(
     }
 
     const canRenew =
-      !renewalAttemptedRef.current && Boolean(renewStream || fetchFreshQualities);
+      !isLocalBlobFailure &&
+      !renewalAttemptedRef.current &&
+      Boolean(renewStream || fetchFreshQualities);
     if (canRenew) {
       renewalAttemptedRef.current = true;
       renewalInFlightRef.current = true;
@@ -1727,8 +1744,13 @@ async function resolveInitialWatchStream(
   const isIos = options.isIosWebKit ?? detectIsIosWebKit();
   const preferProgressiveOnRetry = Boolean(options.preferProgressiveOnRetry && isIos);
   let effectiveStream = streamUrl;
-  let effectiveMasterHls = preferProgressiveOnRetry ? undefined : masterHlsUrl;
-  if (preferProgressiveOnRetry) {
+  const isDirectLocalBlobOrData =
+    Boolean(options.isOfflineLocal) || isLocalBlobOrDataUrl(effectiveStream);
+  let effectiveMasterHls =
+    isDirectLocalBlobOrData || preferProgressiveOnRetry ? undefined : masterHlsUrl;
+  if (isDirectLocalBlobOrData) {
+    sessionState.masterHlsUrl = undefined;
+  } else if (preferProgressiveOnRetry) {
     sessionState.hlsDecodeFailed = true;
     sessionState.masterHlsUrl = undefined;
   }
@@ -1742,7 +1764,8 @@ async function resolveInitialWatchStream(
     effectiveMasterHls = undefined;
   }
 
-  const shouldForceFreshFetch = Boolean(options.forceFreshOnRetry && fetchFreshQualities);
+  const shouldForceFreshFetch =
+    !isDirectLocalBlobOrData && Boolean(options.forceFreshOnRetry && fetchFreshQualities);
 
   if (!effectiveStream && !effectiveMasterHls && !shouldForceFreshFetch) {
     markPlaybackFailed('stream_unavailable');
@@ -1758,14 +1781,13 @@ async function resolveInitialWatchStream(
     };
   }
 
-  const isDirectLocalBlobOrData = /^(?:blob:|data:)/i.test((effectiveStream || '').trim());
   const needsInitialWatchResolution =
     !isDirectLocalBlobOrData &&
     (isWatchPageOnlyUrl(sourceUrl) || isUnresolvedPageUrl(effectiveStream || sourceUrl, sourceUrl)) &&
     !effectiveMasterHls &&
     sessionState.qualities.length === 0;
 
-  if ((shouldForceFreshFetch || needsInitialWatchResolution) && fetchFreshQualities) {
+  if (!isDirectLocalBlobOrData && (shouldForceFreshFetch || needsInitialWatchResolution) && fetchFreshQualities) {
     onBufferingChange?.(true);
     const fresh = await fetchFreshQualities(shouldForceFreshFetch, generation);
     if (!isCurrent()) {

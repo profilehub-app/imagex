@@ -57,6 +57,16 @@ export const PLAYER_HOLD_2X_DELAY_MS = 350;
 export const PLAYER_HOLD_MOVE_CANCEL_PX = 10;
 export const PLAYER_DOUBLE_TAP_WINDOW_MS = 450;
 
+export function isLocalBlobOrDataUrl(url?: string | null): boolean {
+  return /^(?:blob:|data:)/i.test((url || '').trim());
+}
+
+export function isOfflineLocalSource(
+  source?: Pick<UniversalVideoSource, 'isOfflineLocal' | 'streamUrl'> | null
+): boolean {
+  return Boolean(source?.isOfflineLocal) || isLocalBlobOrDataUrl(source?.streamUrl);
+}
+
 // --- Density Modes ---
 export type UniversalPlayerDensity = 'compact' | 'card' | 'cinema' | 'mini';
 
@@ -94,6 +104,9 @@ export interface UniversalVideoSource {
   qualities?: StreamQualityCandidate[];
   masterHlsUrl?: string;
   previewVideoUrl?: string;
+  isOfflineLocal?: boolean;
+  offlineVideoId?: string;
+  onRehydrateOfflineBlob?: () => Promise<string | null>;
   returnRoute?: {
     view?: string;
     watchSessionKey?: string;

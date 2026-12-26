@@ -39,6 +39,11 @@ import {
 } from '../../../store/useProfileTimelineStore';
 import { useProfileHubLibraryStore } from '../../../store/useProfileHubLibraryStore';
 import { useContentSafetyStore } from '../../../store/useContentSafetyStore';
+import { useMiniPlayerStore } from '../../../store/useMiniPlayerStore';
+import {
+  releaseOfflineBlobUrl,
+  retainOfflineBlobUrl,
+} from '../../../services/offlineBlobUrlRegistry';
 import { translations } from '../../../i18n/translations';
 import { handleProxiedImageError } from '../../../services/profileHubImageFallback';
 import {
@@ -386,28 +391,74 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
   }, [mode, selectedPlaylist, playlists, normalizedQuery]);
 
   const offlinePlayUrlRef = useRef<string | null>(null);
+  const openWatchSeqRef = useRef(0);
   const revokeOfflinePlayUrl = () => {
     if (offlinePlayUrlRef.current) {
-      URL.revokeObjectURL(offlinePlayUrlRef.current);
+      const prevUrl = offlinePlayUrlRef.current;
       offlinePlayUrlRef.current = null;
+      releaseOfflineBlobUrl(prevUrl, 'library-watch', { deferMs: 80 });
     }
   };
-  useEffect(() => () => revokeOfflinePlayUrl(), []);
+  useEffect(() => () => {
+    openWatchSeqRef.current += 1;
+    revokeOfflinePlayUrl();
+  }, []);
 
   const handleOpenWatch = (item: LibraryMediaItem, playlistId: string | null = null) => {
+    const seq = ++openWatchSeqRef.current;
     const post = libraryItemToTimelinePost(item);
     setWatchPlaylistContext(playlistId);
     const offlineId = isTimelinePlaylistSaveableItem(item) ? timelineOfflineVideoId(item) : null;
     if (offlineId && offlineVideoIds.has(offlineId)) {
+      const miniSession = useMiniPlayerStore.getState().activeSession;
+      const reusableMiniBlobUrl =
+        miniSession?.source?.isOfflineLocal &&
+        miniSession?.source?.offlineVideoId === offlineId &&
+        typeof miniSession.source.streamUrl === 'string' &&
+        miniSession.source.streamUrl.toLowerCase().startsWith('blob:')
+          ? miniSession.source.streamUrl
+          : null;
+      if (reusableMiniBlobUrl) {
+        if (offlinePlayUrlRef.current && offlinePlayUrlRef.current !== reusableMiniBlobUrl) {
+          revokeOfflinePlayUrl();
+        }
+        retainOfflineBlobUrl(reusableMiniBlobUrl, 'library-watch');
+        offlinePlayUrlRef.current = reusableMiniBlobUrl;
+        const watchMeta = getOfflineTimelineWatchMeta(offlineId, item.sourceUrl);
+        setWatchSession({
+          post: {
+            ...post,
+            isOfflineLocal: true,
+            offlineVideoId: offlineId,
+            videoUrl: reusableMiniBlobUrl,
+            thumbnail: offlineThumbUrls[offlineId] || post.thumbnail,
+            creatorName: watchMeta?.creatorName || post.creatorName,
+            creatorAvatar: watchMeta?.creatorAvatarDataUrl || post.creatorAvatar,
+            masterHlsUrl: undefined,
+            qualities: [],
+          },
+          handoff: { currentTime: miniSession?.handoff?.currentTime ?? 0, isMuted: miniSession?.handoff?.isMuted ?? false, isPlaying: true },
+          authorUrl: item.creatorUrl || undefined,
+        });
+        return;
+      }
       void getOfflineVideoBlobs(offlineId)
         .then((blobs) => {
+          if (openWatchSeqRef.current !== seq) return;
           if (blobs?.video) {
-            revokeOfflinePlayUrl();
             const blobUrl = URL.createObjectURL(blobs.video);
+            if (openWatchSeqRef.current !== seq) {
+              try { URL.revokeObjectURL(blobUrl); } catch { /* ignore */ }
+              return;
+            }
+            retainOfflineBlobUrl(blobUrl, 'library-watch');
+            revokeOfflinePlayUrl();
             offlinePlayUrlRef.current = blobUrl;
             const watchMeta = getOfflineTimelineWatchMeta(offlineId, item.sourceUrl);
             const offlinePost = {
               ...post,
+              isOfflineLocal: true,
+              offlineVideoId: offlineId,
               videoUrl: blobUrl,
               thumbnail: offlineThumbUrls[offlineId] || post.thumbnail,
               creatorName: watchMeta?.creatorName || post.creatorName,

@@ -5,6 +5,7 @@ export type PlaybackDiagnosticCode =
   | 'resolution_timeout' | 'extraction_failed' | 'no_formats' | 'request_failed'
   | 'source_unavailable' | 'rate_limited' | 'session_expired'
   | 'network_error' | 'startup_timeout' | 'decode_error' | 'unsupported'
+  | 'offline_blob_read_error' | 'offline_decode_error' | 'offline_format_unsupported'
   | 'hls_error' | 'unknown';
 export type PlaybackDiagnostic = {
   stage: 'resolution' | 'transport' | 'playback';
@@ -16,7 +17,9 @@ export type PlaybackDiagnostic = {
 const codes = new Set<PlaybackDiagnosticCode>([
   'resolution_timeout', 'extraction_failed', 'no_formats', 'request_failed',
   'source_unavailable', 'rate_limited', 'session_expired',
-  'network_error', 'startup_timeout', 'decode_error', 'unsupported', 'hls_error', 'unknown',
+  'network_error', 'startup_timeout', 'decode_error', 'unsupported',
+  'offline_blob_read_error', 'offline_decode_error', 'offline_format_unsupported',
+  'hls_error', 'unknown',
 ]);
 
 /** Accept only the small, non-sensitive wire contract; never expose raw errors or URLs. */
@@ -32,9 +35,19 @@ export function parsePlaybackDiagnostic(value: unknown): PlaybackDiagnostic | nu
   return result;
 }
 
-export function fromMediaError(value: unknown): PlaybackDiagnostic | null {
+export function fromMediaError(
+  value: unknown,
+  options?: { isOfflineLocal?: boolean },
+): PlaybackDiagnostic | null {
   if (!value || typeof value !== 'object') return null;
   const code = (value as { code?: unknown }).code;
+  if (code === 1) return null; // MEDIA_ERR_ABORTED is commonly intentional during teardown.
+  if (options?.isOfflineLocal) {
+    if (code === 2) return { stage: 'playback', code: 'offline_blob_read_error' };
+    if (code === 3) return { stage: 'playback', code: 'offline_decode_error' };
+    if (code === 4) return { stage: 'playback', code: 'offline_format_unsupported' };
+    return null;
+  }
   if (code === 2) return { stage: 'transport', code: 'network_error' };
   if (code === 3) return { stage: 'playback', code: 'decode_error' };
   if (code === 4) return { stage: 'playback', code: 'unsupported' };

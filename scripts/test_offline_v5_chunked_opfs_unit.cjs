@@ -731,7 +731,7 @@ async function testTimelinePlaylistOffline() {
 // 5. Static contract checks across UI, store, photo DB, and SW
 function testContracts() {
   const sw = readText('frontend-mobile-preview/public/sw.js');
-  assert.ok(sw.includes("const APP_SHELL_CACHE = 'imagex-app-shell-v52';"), 'sw.js must be bumped to v52');
+  assert.ok(/const APP_SHELL_CACHE = 'imagex-app-shell-v5[2-9]';/.test(sw), 'sw.js must be >= v52');
 
   const store = readText('frontend-mobile-preview/src/services/backgroundActivityStore.ts');
   assert.ok(store.includes('onRestartFromScratch?: () => void;'), 'backgroundActivityStore must expose onRestartFromScratch');
