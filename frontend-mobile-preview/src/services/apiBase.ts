@@ -10,6 +10,7 @@
  */
 
 import { isIosWebKit } from './musicAudioGraph';
+export { isIosWebKit };
 
 export interface ImageXAndroidBridgeInterface {
   isAndroidApp: () => boolean;

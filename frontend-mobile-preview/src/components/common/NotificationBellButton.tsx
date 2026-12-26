@@ -39,13 +39,25 @@ export const NotificationBellButton: React.FC<NotificationBellButtonProps> = ({
   const connectMode = useMusicPlayerStore((s) => s.connectMode);
   const musicSafeLocked = useContentSafetyStore(selectIsMusicLockedBySafeMode);
   const safeModeEnabled = useContentSafetyStore((s) => s.enabled);
+  const albums = useAppStore((s) => s.albums);
   const clientActivities = useBackgroundActivities();
-  const activeClientCount = clientActivities.filter((item) => {
-    if (item.status !== 'running' && item.status !== 'queued') return false;
+  const isActivityVisible = (item: (typeof clientActivities)[number]) => {
     if (musicSafeLocked && item.kind === 'music_collection') return false;
-    if (safeModeEnabled && item.isNsfw) return false;
+    if (safeModeEnabled) {
+      if (item.isNsfw) return false;
+      if (item.kind === 'photo_album' && item.linkAlbumId) {
+        const matched = albums.find((a) => a.id === item.linkAlbumId);
+        if (matched?.contentSafety?.isNsfw) return false;
+      }
+    }
     return true;
-  }).length;
+  };
+  const activeClientCount = clientActivities.filter(
+    (item) => (item.status === 'running' || item.status === 'queued') && isActivityVisible(item),
+  ).length;
+  const pausedClientCount = clientActivities.filter(
+    (item) => item.status === 'paused' && isActivityVisible(item),
+  ).length;
   const activeJobCount = useAppStore((s) =>
     s.jobs.filter(
       (job) =>
@@ -135,6 +147,15 @@ export const NotificationBellButton: React.FC<NotificationBellButtonProps> = ({
           className={`absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-brand-500 text-white text-[9px] font-bold leading-none inline-flex items-center justify-center ring-2 ring-surface tabular-nums ${impacting ? 'notif-bell-badge-pop' : ''}`}
         >
           {activeBackgroundCount > 9 ? '9+' : activeBackgroundCount}
+        </span>
+      ) : pausedClientCount > 0 ? (
+        <span
+          key={impacting ? `paused-${impactSeq}` : 'paused-idle'}
+          data-testid="notif-bell-paused-count"
+          aria-hidden="true"
+          className={`absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-amber-500 text-[#0f172a] text-[9px] font-bold leading-none inline-flex items-center justify-center ring-2 ring-surface tabular-nums ${impacting ? 'notif-bell-badge-pop' : ''}`}
+        >
+          {pausedClientCount > 9 ? '9+' : pausedClientCount}
         </span>
       ) : unreadCount > 0 ? (
         <span className={unreadDotClassName} aria-hidden="true" />

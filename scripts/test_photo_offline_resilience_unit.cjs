@@ -72,7 +72,10 @@ test('photoOfflineDb source enforces backoff, HTML detail guard, pacing before a
   assert.ok(pacingIdx > 0 && cooldownIdx > 0 && turnIdx > 0);
   assert.ok(cooldownIdx < turnIdx, 'hostCooldownUntil check must run before waitForOfflinePhotoTurn');
   // Photo-0 transient failure keeps manifest and pauses (no images.some(Boolean) gate)
-  assert.match(src, /if\s*\(!isPermanentFailure\s*&&\s*task\.manifest\)\s*\{\s*task\.status\s*=\s*'paused';/);
+  assert.match(
+    src,
+    /if\s*\(\(!isPermanentFailure\s*&&\s*task\.manifest\)\s*\|\|\s*\(isSafeModePause\s*&&\s*task\.saved\s*>\s*0\)\)\s*\{\s*task\.status\s*=\s*'paused';/,
+  );
   assert.doesNotMatch(src, /task\.images\.some\(Boolean\)/);
   // Bilingual copy for 429 / 503-504 / 502 proxy drop
   assert.match(src, /HTTP 429/);
@@ -144,7 +147,11 @@ test('runtime 2-worker transient 429 pauses preserving downloaded photo (C1/L5)'
       const p1 = 'b'.repeat(64);
       const p2 = 'c'.repeat(64);
       const rev = '1'.repeat(64);
-      const bytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+      const bytes = new Uint8Array([
+        137, 80, 78, 71, 13, 10, 26, 10,
+        0, 0, 0, 13, 73, 72, 68, 82,
+        0, 0, 0, 1, 0, 0, 0, 1,
+      ]);
 
       globalThis.fetch = async (url, init) => {
         const s = String(url);

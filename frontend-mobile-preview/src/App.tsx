@@ -87,6 +87,7 @@ import { claimDiagnosticsNotice, initializeFeedback, setDiagnosticScreen } from 
 import { pingClientTelemetryOncePerDay, recordOfflineUsageToday } from './services/clientTelemetry';
 import { initOfflineAutoResume } from './services/videoOfflineDb';
 import { initTimelinePlaylistAutoResume } from './services/timelinePlaylistOffline';
+import { initOfflinePhotoAutoResume } from './services/photoOfflineDb';
 
 // Match the backend update-check cache so a long-running session discovers releases.
 const UPDATE_CHECK_INTERVAL_MS = 15 * 60 * 1000;
@@ -182,13 +183,15 @@ const MainApp: React.FC = () => {
     return connectSafetyRealtime();
   }, [safetyHydrate, connectSafetyRealtime]);
 
-  // Register idempotent auto-resume listeners for interrupted offline video & playlist downloads
+  // Register idempotent auto-resume listeners for interrupted offline video, playlist & photo downloads
   useEffect(() => {
     const cleanupOfflineVideos = initOfflineAutoResume();
     const cleanupOfflinePlaylists = initTimelinePlaylistAutoResume();
+    const cleanupOfflinePhotos = initOfflinePhotoAutoResume();
     return () => {
       cleanupOfflineVideos();
       cleanupOfflinePlaylists();
+      cleanupOfflinePhotos();
     };
   }, []);
 

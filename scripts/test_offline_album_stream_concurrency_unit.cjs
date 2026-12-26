@@ -97,7 +97,8 @@ test('photoOfflineDb yields sockets during critical remote audio and caps to 1 w
   }).outputText;
   const mod = { exports: {} };
   new Function('exports', 'require', 'module', code)(mod.exports, (id) => {
-    if (id === './apiBase') return { isAndroidEmbeddedApp: () => false, resolveApiUrl: (p) => p };
+    if (id === './apiBase') return { isAndroidEmbeddedApp: () => false, isIosWebKit: () => false, resolveApiUrl: (p) => p };
+    if (id === './screenWakeLock') return { hold: () => {}, release: () => {}, reacquireIfHeld: async () => {} };
     if (id === './networkPriorityGate') return gateMod.exports;
     if (id === './backgroundActivityStore') return {
       emitBackgroundNotification: () => {},

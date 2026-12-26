@@ -5,6 +5,7 @@ import { clearConnectorSessionCache } from './connectorSessionCache';
 import { MUSIC_MEDIA_SESSION_OWNER_ID } from './musicPlaybackSession';
 import { runMusicSafetyTeardown, unlockMusicSafetySession } from './musicSafetySession';
 import { runTimelineSafetyRehydrate, runTimelineSafetyTeardown } from './timelineSafetySync';
+import { suspendNsfwOfflinePhotoSaves } from './photoOfflineDb';
 import { useAppStore } from '../store/useAppStore';
 import { selectIsMusicLockedBySafeMode, useContentSafetyStore } from '../store/useContentSafetyStore';
 import { useMiniPlayerStore } from '../store/useMiniPlayerStore';
@@ -83,6 +84,7 @@ export async function runSafeModeTeardown(options?: TeardownOptions): Promise<vo
       runMusicSafetyTeardown();
     }
     runTimelineSafetyTeardown();
+    suspendNsfwOfflinePhotoSaves();
 
     // 1. OS Media Session, RAM buffer range tracker & active hardware player metadata
     clearSessionBufferedRanges();

@@ -162,6 +162,19 @@
 
 ---
 
+### INV-025: Álbuns de Fotos Offline v2 — Persistência Incremental (`photo_items` + `pending_tasks`), Validação Zero-GPU, `saveEpochs` e Retomada Segura no iOS WebKit
+- **Regra / Contrato Intocável:**
+  1. **Schema IndexedDB `imagex-offline-photos` v2 retrocompatível**: manter `albums` (`storageFormat?: 'v2_items' | 'v1_array'`) e `originals` (somente leitura/remoção de v1), adicionando `photo_items` (chave `${albumId}::${photoId}`, 1 foto por registro) e `pending_tasks` (`keyPath: 'id'`). Usar singleton `dbPromise` com autocura (`onclose`/`onversionchange`/`onblocked` + `resetPhotoOfflineDbConnection`) e guarda `hasV2Stores(db)` para compatibilidade com mocks v1 (`test_offline_safety_selector_unit.cjs`).
+  2. **Zero acúmulo em RAM & validação zero-GPU**: gravar cada foto atomicamente em `['photo_items', 'pending_tasks']` e liberar imediatamente o `ArrayBuffer` (nunca acumular `task.images[]`). Validar magic bytes via `verifyImageBytesHeader` (JPEG, PNG, GIF, WebP, BMP, TIFF, AVIF/HEIC, mínimo 16 bytes, rejeitando HTML/XML/JSON mascarado) — nunca decodificar com `new Image()` + `image.decode()` no salvamento. Na finalização (`99%`), ler apenas a capa em `photo_items` e reconciliar mudanças de `revision` preservando `photo.id` SHA-256 válidos.
+  3. **Concorrência `1` no iOS WebKit, Wake Lock & fila única**: manter `OFFLINE_DOWNLOAD_CONCURRENCY = 2` (headroom desktop), mas limitar a `1` foto por vez com yield (`setTimeout(..., 0)`) em `isIosWebKit()`. Usar `screenWakeLock.ts` (`hold`/`release`/`reacquireIfHeld`) e fila única `photoSaveQueue` (1 álbum `running` por vez; demais em `queued`). Re-exportar `isIosWebKit` por `apiBase.ts` para manter `photoOfflineDb.ts` desacoplado de Web Audio (`musicAudioGraph.ts`).
+  4. **`saveEpochs` anti-ressurreição, GC de órfãos e `QuotaExceededError` não-destrutivo**: incrementar `saveEpochs` em `cancel`, `remove` e `restartOfflinePhotoSaveFromScratch`, checando o epoch antes e dentro da transação IDB. Agendar `sweepOrphanPhotoItems()` em idle no boot. Tratar `QuotaExceededError` pausando sem apagar fotos parciais (`errorCode: 'quota'`).
+  5. **Reload vs background, Safe Mode e sino âmbar**: `hydratePendingOfflinePhotoSaves()` restaura tarefas após reload estritamente como `paused` (`interruptedBySystem: true`, reconciliadas contra chaves reais de `photo_items`) para evitar loop de crash OOM; apenas suspensões em background sem reload (`suspendedBySystem && !pausedByUser && !interruptedBySystem`) auto-retomam ao voltar para foreground/online. `runSafeModeTeardown()` chama `suspendNsfwOfflinePhotoSaves()`. `NotificationBellButton.tsx` exibe badge âmbar para tarefas `paused` (filtradas por Safe Mode).
+- **Por que existe (evidência real):** Álbuns grandes no iOS Safari PWA causavam reload Jetsam OOM por acumular 100% dos `ArrayBuffer`s em RAM + `image.decode()` RGBA em 2 workers + gravação monolítica em `99%`, perdendo 100% do progresso sem cartão retomável nas notificações.
+- **O que quebra se mexer (blast radius):** Retorno de crash Jetsam no iPhone em álbuns grandes, perda total de progresso após reload, loop infinito de crash por auto-retomada no boot, vazamento de downloads NSFW em Safe Mode ou regressão em `test_offline_safety_selector_unit.cjs`.
+- **Arquivos afetados:** `frontend-mobile-preview/src/services/apiBase.ts`, `frontend-mobile-preview/src/services/photoOfflineDb.ts`, `frontend-mobile-preview/src/services/safeModeTeardown.ts`, `frontend-mobile-preview/src/App.tsx`, `frontend-mobile-preview/src/components/common/NotificationBellButton.tsx`, `frontend-mobile-preview/public/sw.js` (`v54`), `scripts/test_offline_album_stream_concurrency_unit.cjs`, `scripts/test_photo_offline_resilience_unit.cjs`, `scripts/test_photo_offline_v2_persistence_unit.cjs`.
+
+---
+
 ## Armadilhas Técnicas Observadas (Notas Não-Bloqueantes para Fases Futuras)
 
 > Registradas em modo somente leitura na Fase 1 (nenhum arquivo existente foi alterado):

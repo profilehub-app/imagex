@@ -417,6 +417,15 @@ export const NotificationActivitySection: React.FC<NotificationActivitySectionPr
                 </p>
               )}
 
+              {item.status === 'paused' && item.errorMessage && (
+                <p
+                  data-testid="activity-paused-message"
+                  className="text-[11.5px] leading-snug text-amber-300 bg-amber-500/10 border border-amber-500/25 rounded-xl px-2.5 py-2 break-words"
+                >
+                  {item.errorMessage}
+                </p>
+              )}
+
               {showControls && (
                 <div className="flex flex-wrap items-center justify-between gap-1.5 pt-0.5">
                   <div className="flex flex-wrap items-center gap-1.5">
