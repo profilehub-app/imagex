@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AlertCircle, Camera, CheckCircle2, HardDriveDownload, Loader2, Pause, Play, RefreshCw, X } from 'lucide-react';
 import { translations } from '../../i18n/translations';
 import { useAppStore } from '../../store/useAppStore';
-import { useContentSafetyStore } from '../../store/useContentSafetyStore';
+import { resolveEffectiveIsNsfw, useContentSafetyStore } from '../../store/useContentSafetyStore';
 import {
+  OFFLINE_PHOTOS_CHANGED_EVENT,
   cancelOfflinePhotoSave,
   dismissOfflinePhotoSave,
   listOfflinePhotoAlbums,
@@ -352,6 +353,8 @@ export function OfflinePhotoView({ initialId, onBack }: { initialId?: string | n
     s => s.connection === 'denied',
   );
   const safeModeEnabled = useContentSafetyStore(s => s.enabled);
+  const safetyOverrides = useContentSafetyStore(s => s.overrides);
+  const onlineAlbums = useAppStore(s => s.albums);
   const [albums, setAlbums] = useState<OfflinePhotoAlbum[] | null>(null);
   const [safetyFilter, setSafetyFilter] = useState<OfflineSafetyFilter>(() =>
     safeModeEnabled ? 'sfw' : 'all',
@@ -365,13 +368,23 @@ export function OfflinePhotoView({ initialId, onBack }: { initialId?: string | n
   const [photo, setPhoto] = useState<{ title: string; url: string } | null>(null);
   const [imageError, setImageError] = useState(false);
   const [removing, setRemoving] = useState(false);
-  const allowedAlbums = albums?.filter(item => !(hideNsfw && item.isNsfw)) ?? null;
-  const sfwCount = allowedAlbums?.filter(item => !item.isNsfw).length ?? 0;
-  const nsfwCount = allowedAlbums?.filter(item => item.isNsfw).length ?? 0;
+  const onlineAlbumById = useMemo(() => new Map(onlineAlbums.map(a => [a.id, a])), [onlineAlbums]);
+  const isItemNsfw = (item: OfflinePhotoAlbum): boolean =>
+    resolveEffectiveIsNsfw(
+      'albums',
+      item.id,
+      onlineAlbumById.get(item.id)?.contentSafety,
+      safetyOverrides,
+      Boolean(item.isNsfw),
+    );
+  const allowedAlbums = albums?.filter(item => !(hideNsfw && isItemNsfw(item))) ?? null;
+  const sfwCount = allowedAlbums?.filter(item => !isItemNsfw(item)).length ?? 0;
+  const nsfwCount = allowedAlbums?.filter(item => isItemNsfw(item)).length ?? 0;
   const visibleAlbums =
     allowedAlbums?.filter(item => {
-      if (safetyFilter === 'sfw') return !item.isNsfw;
-      if (safetyFilter === 'nsfw') return Boolean(item.isNsfw);
+      const effectiveNsfw = isItemNsfw(item);
+      if (safetyFilter === 'sfw') return !effectiveNsfw;
+      if (safetyFilter === 'nsfw') return effectiveNsfw;
       return true;
     }) ?? null;
   const album = visibleAlbums?.find(item => item.id === albumId);
@@ -379,8 +392,15 @@ export function OfflinePhotoView({ initialId, onBack }: { initialId?: string | n
   useEffect(() => {
     let current = true;
     if (locked) return;
-    listOfflinePhotoAlbums().then(items => { if (current) setAlbums(items); }).catch(() => { if (current) setError(true); });
-    return () => { current = false; };
+    const load = () => {
+      listOfflinePhotoAlbums().then(items => { if (current) setAlbums(items); }).catch(() => { if (current) setError(true); });
+    };
+    load();
+    window.addEventListener(OFFLINE_PHOTOS_CHANGED_EVENT, load);
+    return () => {
+      current = false;
+      window.removeEventListener(OFFLINE_PHOTOS_CHANGED_EVENT, load);
+    };
   }, [locked, revision]);
 
   useEffect(() => {

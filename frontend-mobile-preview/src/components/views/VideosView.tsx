@@ -40,7 +40,7 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { useAppStore, getCanonicalMediaFingerprint } from '../../store/useAppStore';
-import { useContentSafetyStore } from '../../store/useContentSafetyStore';
+import { reconcileOfflineSafetyFromCatalog, resolveEffectiveIsNsfw, useContentSafetyStore } from '../../store/useContentSafetyStore';
 import { ContentSafetyBadge, ContentSafetyMenuItem } from '../common/ContentSafetyMenuItem';
 import { backendApi } from '../../services/realApi';
 import { VideoItem, Album, type OfflineVideoQuality } from '../../types';
@@ -242,10 +242,32 @@ export const VideosView: React.FC = () => {
     s => s.connection === 'denied',
   );
   const safeModeEnabled = useContentSafetyStore(s => s.enabled);
+  const safetyOverrides = useContentSafetyStore(s => s.overrides);
   const isBrowserOnline = useBrowserOnline();
+  const onlineVideoById = useMemo(
+    () => new Map(videos.map(v => [v.id, v])),
+    [videos],
+  );
+  useEffect(() => {
+    if (!safeModeEnabled && videos.length > 0) {
+      void reconcileOfflineSafetyFromCatalog(safetyOverrides).catch(() => {});
+    }
+  }, [safeModeEnabled, videos, safetyOverrides]);
+  const isVideoEffectiveNsfw = useMemo(() => {
+    return (video: VideoItem): boolean => {
+      const onlineMeta = onlineVideoById.get(video.id)?.contentSafety;
+      return resolveEffectiveIsNsfw(
+        'videos',
+        video.id,
+        onlineMeta ?? video.contentSafety,
+        safetyOverrides,
+        video.contentSafety?.isNsfw,
+      );
+    };
+  }, [onlineVideoById, safetyOverrides]);
   const visibleOfflineVideos = useMemo(
-    () => (hideNsfwOffline ? offlineVideos.filter(v => !v.contentSafety?.isNsfw) : offlineVideos),
-    [hideNsfwOffline, offlineVideos],
+    () => (hideNsfwOffline ? offlineVideos.filter(v => !isVideoEffectiveNsfw(v)) : offlineVideos),
+    [hideNsfwOffline, isVideoEffectiveNsfw, offlineVideos],
   );
   const offlineVideoById = useMemo(
     () => new Map(visibleOfflineVideos.map(v => [v.id, v])),
@@ -263,8 +285,8 @@ export const VideosView: React.FC = () => {
   const showSafetySelector = !safeModeEnabled || isShowingOfflineVideos;
   const displayVideos = isShowingOfflineVideos ? visibleOfflineVideos : videos;
   const nsfwVideosCount = useMemo(
-    () => displayVideos.filter(v => Boolean(v.contentSafety?.isNsfw)).length,
-    [displayVideos],
+    () => displayVideos.filter(v => isVideoEffectiveNsfw(v)).length,
+    [displayVideos, isVideoEffectiveNsfw],
   );
   const sfwVideosCount = displayVideos.length - nsfwVideosCount;
 
@@ -585,8 +607,9 @@ export const VideosView: React.FC = () => {
     }
 
     if (showSafetySelector) {
-      if (videoSafetyFilter === 'sfw' && v.contentSafety?.isNsfw) return false;
-      if (videoSafetyFilter === 'nsfw' && !v.contentSafety?.isNsfw) return false;
+      const effectiveNsfw = isVideoEffectiveNsfw(v);
+      if (videoSafetyFilter === 'sfw' && effectiveNsfw) return false;
+      if (videoSafetyFilter === 'nsfw' && !effectiveNsfw) return false;
     }
 
     if (videoSearchQuery.trim()) {
@@ -1906,7 +1929,7 @@ export const VideosView: React.FC = () => {
                       <ContentSafetyBadge
                         entityType="videos"
                         entityId={video.id}
-                        safetyMeta={(video as any).contentSafety}
+                        safetyMeta={onlineVideoById.get(video.id)?.contentSafety ?? (video as any).contentSafety}
                       />
                       <button
                         type="button"

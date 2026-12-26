@@ -152,6 +152,75 @@ export async function removeOfflinePhotoAlbum(id: string): Promise<void> {
   }
 }
 
+export async function updateOfflinePhotoAlbumSafety(id: string, isNsfw: boolean): Promise<boolean> {
+  const key = String(id || '').trim();
+  if (!key || typeof indexedDB === 'undefined') return false;
+  const db = await openDb();
+  let changed = false;
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(['albums'], 'readwrite');
+      const store = tx.objectStore('albums');
+      const req = store.get(key);
+      req.onerror = () => reject(req.error);
+      req.onsuccess = () => {
+        const existing = req.result as OfflinePhotoAlbum | undefined;
+        if (!existing) return;
+        const nextIsNsfw = Boolean(isNsfw);
+        if (Boolean(existing.isNsfw) === nextIsNsfw) return;
+        const putReq = store.put({ ...existing, isNsfw: nextIsNsfw });
+        putReq.onerror = () => reject(putReq.error ?? new Error('photo_put_failed'));
+        changed = true;
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error ?? new Error('photo_transaction_error'));
+      tx.onabort = () => reject(tx.error ?? new Error('photo_transaction_aborted'));
+    });
+  } finally {
+    db.close();
+  }
+  if (changed && typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(OFFLINE_PHOTOS_CHANGED_EVENT));
+  }
+  return changed;
+}
+
+export async function reconcileOfflinePhotoAlbumSafety(
+  resolveIsNsfw: (id: string) => boolean | undefined,
+): Promise<number> {
+  if (typeof indexedDB === 'undefined') return 0;
+  const db = await openDb();
+  let changedCount = 0;
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(['albums'], 'readwrite');
+      const store = tx.objectStore('albums');
+      const req = store.getAll();
+      req.onerror = () => reject(req.error);
+      req.onsuccess = () => {
+        const rows = (req.result as OfflinePhotoAlbum[] | undefined) || [];
+        for (const existing of rows) {
+          const resolved = resolveIsNsfw(existing.id);
+          if (typeof resolved !== 'boolean') continue;
+          if (Boolean(existing.isNsfw) === resolved) continue;
+          const putReq = store.put({ ...existing, isNsfw: resolved });
+          putReq.onerror = () => reject(putReq.error ?? new Error('photo_put_failed'));
+          changedCount++;
+        }
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error ?? new Error('photo_transaction_error'));
+      tx.onabort = () => reject(tx.error ?? new Error('photo_transaction_aborted'));
+    });
+  } finally {
+    db.close();
+  }
+  if (changedCount > 0 && typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(OFFLINE_PHOTOS_CHANGED_EVENT));
+  }
+  return changedCount;
+}
+
 export function photoObjectUrl(photo: PhotoBytes): string {
   return URL.createObjectURL(new Blob([photo.bytes], { type: photo.type }));
 }

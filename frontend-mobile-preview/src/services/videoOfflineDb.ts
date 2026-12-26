@@ -3945,3 +3945,72 @@ export async function hydrateOfflineVideosAsVideoItems(): Promise<{
     },
   };
 }
+
+export async function updateOfflineVideoSafety(id: string, isNsfw: boolean): Promise<boolean> {
+  const key = String(id || '').trim();
+  if (!key || typeof indexedDB === 'undefined') return false;
+  const db = await openDb();
+  let changed = false;
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(['videos'], 'readwrite');
+      const store = tx.objectStore('videos');
+      const req = store.get(key);
+      req.onerror = () => reject(req.error ?? new Error('video_read_failed'));
+      req.onsuccess = () => {
+        const existing = req.result as OfflineVideoRecord | undefined;
+        if (!existing) return;
+        const nextIsNsfw = Boolean(isNsfw);
+        if (Boolean(existing.isNsfw) === nextIsNsfw) return;
+        const putReq = store.put({ ...existing, isNsfw: nextIsNsfw });
+        putReq.onerror = () => reject(putReq.error ?? new Error('video_put_failed'));
+        changed = true;
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error ?? new Error('video_transaction_error'));
+      tx.onabort = () => reject(tx.error ?? new Error('video_transaction_aborted'));
+    });
+  } finally {
+    db.close();
+  }
+  if (changed) {
+    emitChanged();
+  }
+  return changed;
+}
+
+export async function reconcileOfflineVideoSafety(
+  resolveIsNsfw: (id: string) => boolean | undefined,
+): Promise<number> {
+  if (typeof indexedDB === 'undefined') return 0;
+  const db = await openDb();
+  let changedCount = 0;
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(['videos'], 'readwrite');
+      const store = tx.objectStore('videos');
+      const req = store.getAll();
+      req.onerror = () => reject(req.error ?? new Error('video_read_failed'));
+      req.onsuccess = () => {
+        const rows = (req.result as OfflineVideoRecord[] | undefined) || [];
+        for (const existing of rows) {
+          const resolved = resolveIsNsfw(existing.id);
+          if (typeof resolved !== 'boolean') continue;
+          if (Boolean(existing.isNsfw) === resolved) continue;
+          const putReq = store.put({ ...existing, isNsfw: resolved });
+          putReq.onerror = () => reject(putReq.error ?? new Error('video_put_failed'));
+          changedCount++;
+        }
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error ?? new Error('video_transaction_error'));
+      tx.onabort = () => reject(tx.error ?? new Error('video_transaction_aborted'));
+    });
+  } finally {
+    db.close();
+  }
+  if (changedCount > 0) {
+    emitChanged();
+  }
+  return changedCount;
+}

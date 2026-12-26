@@ -15,9 +15,18 @@ import {
   type SafetyConnection,
 } from '../services/offlineBootPolicy';
 import { isAndroidEmbeddedApp, isIosStandalonePwa, isServerConfigured, isServerNotConfiguredError } from '../services/apiBase';
+import {
+  reconcileOfflinePhotoAlbumSafety,
+  updateOfflinePhotoAlbumSafety,
+} from '../services/photoOfflineDb';
+import {
+  reconcileOfflineVideoSafety,
+  updateOfflineVideoSafety,
+} from '../services/videoOfflineDb';
 import type {
   ContentSafetyEntityType,
   ContentSafetyLearnedDomainEntry,
+  ContentSafetyMeta,
   ContentSafetyOverrideValue,
   ContentSafetyPolicies,
   ContentSafetyStatusPayload,
@@ -76,6 +85,59 @@ export function normalizeSafetyOverrideKey(
     return raw.toLowerCase();
   }
   return raw;
+}
+
+export function resolveEffectiveIsNsfw(
+  entityType: ContentSafetyEntityType,
+  entityId: string | undefined,
+  safetyMeta: Pick<ContentSafetyMeta, 'isNsfw' | 'override'> | undefined,
+  overrides: Partial<Record<ContentSafetyEntityType, Record<string, 'nsfw' | 'sfw'>>> | undefined,
+  fallbackIsNsfw?: boolean,
+): boolean {
+  const id = String(entityId || '').trim();
+  const bucket = overrides?.[entityType];
+  const normKey = id ? normalizeSafetyOverrideKey(entityType, id) : '';
+  const storeOverride = id ? (bucket?.[normKey] ?? bucket?.[id]) : undefined;
+  const effectiveOverride = storeOverride || safetyMeta?.override || 'auto';
+  if (effectiveOverride === 'nsfw') return true;
+  if (effectiveOverride === 'sfw') return false;
+  if (typeof safetyMeta?.isNsfw === 'boolean') return safetyMeta.isNsfw;
+  return Boolean(fallbackIsNsfw);
+}
+
+let offlineReconcileSeq = 0;
+
+export async function reconcileOfflineSafetyFromCatalog(
+  overrides: Partial<Record<ContentSafetyEntityType, Record<string, 'nsfw' | 'sfw'>>>,
+): Promise<void> {
+  const mySeq = ++offlineReconcileSeq;
+  const appState = useAppStore.getState?.();
+  const albums = appState?.albums || [];
+  const videos = appState?.videos || [];
+  const albumMap = new Map(albums.map((a) => [a.id, a]));
+  const videoMap = new Map(videos.map((v) => [v.id, v]));
+
+  const resolveFor = (
+    entityType: 'albums' | 'videos',
+    id: string,
+    onlineMeta: Pick<ContentSafetyMeta, 'isNsfw' | 'override'> | undefined,
+  ): boolean | undefined => {
+    if (mySeq !== offlineReconcileSeq) return undefined;
+    const normKey = normalizeSafetyOverrideKey(entityType, id);
+    const bucket = overrides?.[entityType];
+    const storeOverride = bucket?.[normKey] ?? bucket?.[id];
+    if (storeOverride === 'nsfw') return true;
+    if (storeOverride === 'sfw') return false;
+    if (onlineMeta?.override === 'nsfw') return true;
+    if (onlineMeta?.override === 'sfw') return false;
+    if (typeof onlineMeta?.isNsfw === 'boolean') return onlineMeta.isNsfw;
+    return undefined;
+  };
+
+  await Promise.allSettled([
+    reconcileOfflinePhotoAlbumSafety((id) => resolveFor('albums', id, albumMap.get(id)?.contentSafety)),
+    reconcileOfflineVideoSafety((id) => resolveFor('videos', id, videoMap.get(id)?.contentSafety)),
+  ]);
 }
 
 const EMPTY_POLICIES: ContentSafetyPolicies = {
@@ -167,7 +229,7 @@ export interface ContentSafetyStoreState {
     newPin?: string;
     removePin?: boolean;
   }) => Promise<{ ok: boolean; errorCode?: string; retryAfterSeconds?: number; message?: string }>;
-  loadOverrides: () => Promise<void>;
+  loadOverrides: (options?: { skipOfflineReconcile?: boolean }) => Promise<void>;
   setEntityOverride: (
     entityType: ContentSafetyEntityType,
     entityId: string,
@@ -616,7 +678,7 @@ export const useContentSafetyStore = create<ContentSafetyStoreState>((set, get) 
       }
     },
 
-    loadOverrides: async () => {
+    loadOverrides: async (options) => {
       if (get().enabled) {
         set({ overrides: createEmptyOverrides(), learnedDomains: {} });
         return;
@@ -624,10 +686,14 @@ export const useContentSafetyStore = create<ContentSafetyStoreState>((set, get) 
       try {
         const data = await backendApi.fetchContentSafetyOverrides();
         if (!get().enabled) {
+          const mergedOverrides = { ...createEmptyOverrides(), ...(data.overrides || {}) };
           set({
-            overrides: { ...createEmptyOverrides(), ...(data.overrides || {}) },
+            overrides: mergedOverrides,
             learnedDomains: data.learnedDomains || {},
           });
+          if (!options?.skipOfflineReconcile) {
+            void reconcileOfflineSafetyFromCatalog(mergedOverrides).catch(() => {});
+          }
         }
       } catch {
         // Ignore if locked mid-flight
@@ -638,6 +704,20 @@ export const useContentSafetyStore = create<ContentSafetyStoreState>((set, get) 
       try {
         const res = await backendApi.setContentSafetyOverride(entityType, entityId, state);
         const locked = get().enabled;
+        if (entityType === 'albums' && (state === 'nsfw' || state === 'sfw')) {
+          offlineReconcileSeq++;
+          await updateOfflinePhotoAlbumSafety(entityId, state === 'nsfw').catch(() => false);
+        } else if (entityType === 'videos' && (state === 'nsfw' || state === 'sfw')) {
+          offlineReconcileSeq++;
+          await updateOfflineVideoSafety(entityId, state === 'nsfw').catch(() => false);
+        } else if (locked && state === 'auto') {
+          offlineReconcileSeq++;
+          if (entityType === 'albums') {
+            await updateOfflinePhotoAlbumSafety(entityId, true).catch(() => false);
+          } else if (entityType === 'videos') {
+            await updateOfflineVideoSafety(entityId, true).catch(() => false);
+          }
+        }
         broadcastSafetyMessage({
           type: 'override_updated',
           enabled: locked,
@@ -646,12 +726,13 @@ export const useContentSafetyStore = create<ContentSafetyStoreState>((set, get) 
         });
         if (locked) {
           await runSafeModeTeardown({
-            blockedAlbumIds: entityType === 'albums' && state === 'nsfw' ? [entityId] : undefined,
+            blockedAlbumIds: entityType === 'albums' && (state === 'nsfw' || state === 'auto') ? [entityId] : undefined,
             preserveSafeView: true,
           });
         } else {
-          await get().loadOverrides();
+          await get().loadOverrides({ skipOfflineReconcile: true });
           await runSafeModeRehydrate();
+          await reconcileOfflineSafetyFromCatalog(get().overrides).catch(() => {});
         }
         return { ok: true };
       } catch (err) {

@@ -33,7 +33,7 @@ import {
 } from 'lucide-react';
 import { useAppStore, getCanonicalMediaFingerprint } from '../../store/useAppStore';
 import { ContentSafetyBadge, ContentSafetyMenuItem } from '../common/ContentSafetyMenuItem';
-import { useContentSafetyStore } from '../../store/useContentSafetyStore';
+import { reconcileOfflineSafetyFromCatalog, resolveEffectiveIsNsfw, useContentSafetyStore } from '../../store/useContentSafetyStore';
 import { Album } from '../../types';
 import { translations } from '../../i18n/translations';
 import { matchesPaletteFuzzy } from '../../services/colorExtractor';
@@ -214,10 +214,32 @@ export const GalleryView: React.FC = () => {
   const hideNsfwOffline = useContentSafetyStore(
     s => s.connection === 'denied',
   );
+  const safetyOverrides = useContentSafetyStore(s => s.overrides);
   const isBrowserOnline = useBrowserOnline();
+  const onlineAlbumById = useMemo(
+    () => new Map(albums.map(a => [a.id, a])),
+    [albums],
+  );
+  useEffect(() => {
+    if (!safeModeEnabled && albums.length > 0) {
+      void reconcileOfflineSafetyFromCatalog(safetyOverrides).catch(() => {});
+    }
+  }, [safeModeEnabled, albums, safetyOverrides]);
+  const isAlbumEffectiveNsfw = useMemo(() => {
+    return (album: Album): boolean => {
+      const onlineMeta = onlineAlbumById.get(album.id)?.contentSafety;
+      return resolveEffectiveIsNsfw(
+        'albums',
+        album.id,
+        onlineMeta ?? album.contentSafety,
+        safetyOverrides,
+        album.contentSafety?.isNsfw,
+      );
+    };
+  }, [onlineAlbumById, safetyOverrides]);
   const visibleOfflineAlbums = useMemo(
-    () => (hideNsfwOffline ? offlineAlbums.filter(a => !a.contentSafety?.isNsfw) : offlineAlbums),
-    [hideNsfwOffline, offlineAlbums],
+    () => (hideNsfwOffline ? offlineAlbums.filter(a => !isAlbumEffectiveNsfw(a)) : offlineAlbums),
+    [hideNsfwOffline, isAlbumEffectiveNsfw, offlineAlbums],
   );
   const offlineCoverMap = useMemo(
     () => new Map(visibleOfflineAlbums.map(a => [a.id, a.coverImage])),
@@ -306,11 +328,11 @@ export const GalleryView: React.FC = () => {
       if (matchesAlbumMediaFilter(a, 'gif')) gif++;
       if (isLocalAlbum(a)) local++;
       else remote++;
-      if (a.contentSafety?.isNsfw) nsfw++;
+      if (isAlbumEffectiveNsfw(a)) nsfw++;
       else sfw++;
     }
     return { photo, video, gif, local, remote, sfw, nsfw, favorites, totalImages };
-  }, [displayAlbums]);
+  }, [displayAlbums, isAlbumEffectiveNsfw]);
 
   // Ultra-fast memoized filter & sort
   const filtered = useMemo(() => {
@@ -334,8 +356,9 @@ export const GalleryView: React.FC = () => {
       if (originFilter === 'remote' && local) return false;
 
       if (showSafetySelector) {
-        if (safetyFilter === 'sfw' && album.contentSafety?.isNsfw) return false;
-        if (safetyFilter === 'nsfw' && !album.contentSafety?.isNsfw) return false;
+        const effectiveNsfw = isAlbumEffectiveNsfw(album);
+        if (safetyFilter === 'sfw' && effectiveNsfw) return false;
+        if (safetyFilter === 'nsfw' && !effectiveNsfw) return false;
       }
 
       if (galleryColorFilter) {
@@ -402,6 +425,7 @@ export const GalleryView: React.FC = () => {
     originFilter,
     showSafetySelector,
     safetyFilter,
+    isAlbumEffectiveNsfw,
     galleryColorFilter,
     activeAlbumFolder,
     gallerySortBy,
@@ -1746,7 +1770,7 @@ export const GalleryView: React.FC = () => {
                           <h3 className="font-title text-stitch-title-sm text-stitch-on-surface truncate">
                             {album.title}
                           </h3>
-                          <ContentSafetyBadge entityType="albums" entityId={album.id} safetyMeta={album.contentSafety} />
+                          <ContentSafetyBadge entityType="albums" entityId={album.id} safetyMeta={onlineAlbumById.get(album.id)?.contentSafety ?? album.contentSafety} />
                         </div>
                         <button
                           type="button"
