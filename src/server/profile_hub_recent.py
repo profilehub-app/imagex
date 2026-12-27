@@ -3,11 +3,14 @@
 Never follows catalog pagination, starts metadata prefetch, or writes storage.
 An unordered profile showcase is not accepted as evidence of recent uploads.
 """
+from __future__ import annotations
+
 import asyncio
 import json
 import logging
 from datetime import datetime, timezone
 import re
+from typing import Any
 from urllib.parse import urljoin, urlsplit, urlunsplit, unquote, urlencode
 from src.server.connector_registry import native_adapter_matches, native_adapter_for_url
 
