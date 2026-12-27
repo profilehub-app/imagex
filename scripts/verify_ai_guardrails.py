@@ -67,6 +67,7 @@ KNOWN_PREFIXES = (
     ".github/",
     ".cursor/",
     ".windsurf/",
+    ".agents/",
 )
 
 KNOWN_ROOT_FILES = {
@@ -222,6 +223,7 @@ BRIDGE_DOCS = [
     ".github/copilot-instructions.md",
     ".cursor/rules/imagex-guardrails.mdc",
     ".windsurf/rules/imagex-guardrails.md",
+    ".agents/rules/imagex-guardrails.md",
 ]
 
 

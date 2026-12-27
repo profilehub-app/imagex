@@ -5,6 +5,9 @@
 > Os componentes listados abaixo foram homologados, validados empiricamente por benchmarks e declarados **PERFEITOS E IMUTÁVEIS** pelo usuário em 17/10/2026.
 > Nenhuma IA ou agente autônomo está autorizado a alterar, refatorar, reescrever ou degradar estes módulos sem consentimento explícito e por escrito do usuário.
 
+> [!CAUTION]
+> **LEITURA COMPLEMENTAR OBRIGATÓRIA (NÃO DAR SKIP):** Este arquivo **não** substitui [`AGENTS.md`](AGENTS.md), [`AGENTS.context.md`](AGENTS.context.md), [`docs/architecture/INVARIANTS_AND_ADRS.md`](docs/architecture/INVARIANTS_AND_ADRS.md), [`docs/architecture/CAPABILITY_INDEX.md`](docs/architecture/CAPABILITY_INDEX.md) nem os `AGENTS.md` locais das pastas editadas. Leia-os obrigatoriamente antes de planejar, sair do `plan_mode`, acionar `@swarm`/subagentes ou editar código, e nunca pule modificações ou validações solicitadas.
+
 ---
 
 ## 1. Módulos Blindados e Imutáveis

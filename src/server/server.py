@@ -1704,7 +1704,7 @@ def _infer_extension_from_magic_or_mime(raw_bytes: bytes = b"", content_type: st
     return ".jpg" 
 
 
-APP_VERSION = "6.5.0"
+APP_VERSION = "6.6.0"
 
 
 @app.get("/api/health")
