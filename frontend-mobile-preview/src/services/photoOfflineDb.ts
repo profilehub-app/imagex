@@ -40,6 +40,7 @@ export type OfflinePhotoSavePhase = 'manifest' | 'downloading' | 'verifying' | '
 export interface OfflinePhotoProgress {
   phase: OfflinePhotoSavePhase;
   saved: number;
+  skipped?: number;
   total: number;
   bytesLoaded: number;
   percent: number;
@@ -49,6 +50,8 @@ export interface OfflinePhotoSaveResult {
   total: number;
   bytesLoaded: number;
   isNsfw: boolean;
+  skippedCount?: number;
+  sourceTotalCount?: number;
 }
 
 export class OfflinePhotoSaveError extends Error {
@@ -96,6 +99,10 @@ export type OfflinePhotoAlbum = PhotoManifest & {
   cover: PhotoBytes;
   totalBytes?: number;
   storageFormat?: 'v2_items' | 'v1_array';
+  skippedCount?: number;
+  sourceTotalCount?: number;
+  savedSourceIndices?: number[];
+  skippedSourceIndices?: number[];
 };
 
 export interface OfflinePhotoAlbumSummary {
@@ -112,6 +119,7 @@ export interface PersistedPhotoTask {
   isNsfw: boolean;
   manifest?: PhotoManifest;
   savedPhotoIds: string[];
+  skippedPhotoIds?: string[];
   total: number;
   bytesLoaded: number;
   status: 'queued' | 'running' | 'paused' | 'failed';
@@ -602,6 +610,12 @@ async function finalizeV2Album(
   totalBytes: number,
   expectedEpoch: number,
   shouldAbort?: () => boolean,
+  extraMeta?: {
+    skippedCount?: number;
+    sourceTotalCount?: number;
+    savedSourceIndices?: number[];
+    skippedSourceIndices?: number[];
+  },
 ): Promise<void> {
   return runAlbumWriteSerialized(manifest.id, async () => {
     const db = await openDb();
@@ -624,6 +638,7 @@ async function finalizeV2Album(
           cover,
           totalBytes,
           storageFormat: 'v2_items',
+          ...(extraMeta || {}),
         };
         const putAlbum = tx.objectStore(STORE_ALBUMS).put(record);
         putAlbum.onerror = () => reject(putAlbum.error ?? new Error('photo_put_failed'));
@@ -756,6 +771,7 @@ export async function removeOfflinePhotoAlbum(id: string): Promise<void> {
     throw err;
   }
   if (typeof window !== 'undefined') {
+    completedAlbumIndexCache.delete(id);
     window.dispatchEvent(new CustomEvent(OFFLINE_PHOTOS_CHANGED_EVENT));
   }
 }
@@ -1335,6 +1351,53 @@ async function fetchOriginal(
 // Legacy saveOfflinePhotoAlbum API (now incremental v2_items + header verify)
 // ---------------------------------------------------------------------------
 
+function isPerPhotoUnavailableError(err: unknown): boolean {
+  return (
+    err instanceof OfflinePhotoSaveError &&
+    (err.status === 404 || err.status === 410) &&
+    err.detail === 'offline_photo_original_unavailable'
+  );
+}
+
+function buildFinalizedManifest(
+  manifest: PhotoManifest,
+  savedPhotoIds: Set<string>,
+  skippedPhotoIds: Set<string>,
+): {
+  effectiveManifest: PhotoManifest;
+  savedSourceIndices: number[];
+  skippedSourceIndices: number[];
+} {
+  const savedSourceIndices: number[] = [];
+  const skippedSourceIndices: number[] = [];
+  const effectivePhotos: Array<{ id: string; title: string }> = [];
+  const originalCoverId = manifest.photos[manifest.coverIndex]?.id;
+  let effectiveCoverIndex = -1;
+
+  for (let i = 0; i < manifest.photos.length; i += 1) {
+    const p = manifest.photos[i];
+    if (savedPhotoIds.has(p.id)) {
+      if (p.id === originalCoverId) {
+        effectiveCoverIndex = effectivePhotos.length;
+      }
+      savedSourceIndices.push(i);
+      effectivePhotos.push(p);
+    } else if (skippedPhotoIds.has(p.id)) {
+      skippedSourceIndices.push(i);
+    }
+  }
+  if (effectiveCoverIndex < 0) effectiveCoverIndex = 0;
+  return {
+    effectiveManifest: {
+      ...manifest,
+      photos: effectivePhotos,
+      coverIndex: effectiveCoverIndex,
+    },
+    savedSourceIndices,
+    skippedSourceIndices,
+  };
+}
+
 const inFlight = new Map<string, Promise<OfflinePhotoSaveResult>>();
 
 export function saveOfflinePhotoAlbum(
@@ -1399,7 +1462,7 @@ export function saveOfflinePhotoAlbum(
 
     holdScreenWakeLock(wakeToken);
     try {
-      onProgress(0, 0, { phase: 'manifest', saved: 0, total: 0, bytesLoaded: 0, percent: 0 });
+      onProgress(0, 0, { phase: 'manifest', saved: 0, skipped: 0, total: 0, bytesLoaded: 0, percent: 0 });
       const manifest = await loadManifest();
       const total = manifest.photos.length;
 
@@ -1413,14 +1476,16 @@ export function saveOfflinePhotoAlbum(
         }
       }
 
-      const fallbackImages: PhotoBytes[] | null = canUseV2 ? null : new Array(total);
+      const fallbackImages: Array<PhotoBytes | undefined> | null = canUseV2 ? null : new Array(total);
       let coverPhoto: PhotoBytes | null = null;
+      const savedPhotoIds = new Set<string>();
+      const skippedPhotoIds = new Set<string>();
       let saved = 0;
       let bytesLoaded = 0;
       let nextIndex = 0;
       let firstError: unknown = null;
 
-      onProgress(0, total, { phase: 'downloading', saved: 0, total, bytesLoaded: 0, percent: 0 });
+      onProgress(0, total, { phase: 'downloading', saved: 0, skipped: 0, total, bytesLoaded: 0, percent: 0 });
 
       const workerCount = Math.min(getEffectiveDownloadConcurrency(), total);
       const hasRemainingWork = () =>
@@ -1463,16 +1528,30 @@ export function saveOfflinePhotoAlbum(
             } else if (fallbackImages) {
               fallbackImages[currentIndex] = downloaded;
             }
+            savedPhotoIds.add(photo.id);
             saved += 1;
             bytesLoaded += byteLen;
             onProgress(saved, total, {
               phase: 'downloading',
               saved,
+              skipped: skippedPhotoIds.size,
               total,
               bytesLoaded,
-              percent: Math.min(96, Math.round((saved / total) * 96)),
+              percent: Math.min(96, Math.round(((saved + skippedPhotoIds.size) / total) * 96)),
             });
           } catch (err) {
+            if (isPerPhotoUnavailableError(err)) {
+              skippedPhotoIds.add(photo.id);
+              onProgress(saved, total, {
+                phase: 'downloading',
+                saved,
+                skipped: skippedPhotoIds.size,
+                total,
+                bytesLoaded,
+                percent: Math.min(96, Math.round(((saved + skippedPhotoIds.size) / total) * 96)),
+              });
+              continue;
+            }
             if (firstError === null) {
               firstError = err;
               internalController.abort();
@@ -1485,47 +1564,82 @@ export function saveOfflinePhotoAlbum(
 
       await Promise.all(workers);
       if (firstError !== null) {
-        if (canUseV2 && !photoTasks.has(id)) await deleteAlbumTempData(id);
+        // Preserve already-downloaded v2 photo_items on error (zero data loss).
+        if (canUseV2 && saved === 0 && !photoTasks.has(id)) await deleteAlbumTempData(id);
         throw firstError;
       }
       throwIfAborted(internalController.signal);
+      if (saved === 0) {
+        throw new OfflinePhotoSaveError('original_unavailable', {
+          status: 404,
+          detail: 'offline_photo_original_unavailable',
+        });
+      }
 
-      onProgress(total, total, { phase: 'verifying', saved: total, total, bytesLoaded, percent: 97 });
+      onProgress(saved, total, { phase: 'verifying', saved, skipped: skippedPhotoIds.size, total, bytesLoaded, percent: 97 });
       if ((await loadManifest()).revision !== manifest.revision) {
-        if (canUseV2 && !photoTasks.has(id)) await deleteAlbumTempData(id);
+        if (canUseV2 && saved === 0 && !photoTasks.has(id)) await deleteAlbumTempData(id);
         throw new OfflinePhotoSaveError('manifest_changed');
       }
 
-      onProgress(total, total, { phase: 'saving', saved: total, total, bytesLoaded, percent: 99 });
+      const { effectiveManifest, savedSourceIndices, skippedSourceIndices } = buildFinalizedManifest(
+        manifest,
+        savedPhotoIds,
+        skippedPhotoIds,
+      );
+      const effectiveTotal = effectiveManifest.photos.length;
+      const effectiveCoverPhotoId = effectiveManifest.photos[effectiveManifest.coverIndex].id;
+
+      onProgress(saved, total, { phase: 'saving', saved, skipped: skippedPhotoIds.size, total, bytesLoaded, percent: 99 });
       if (canUseV2) {
         const cover =
-          coverPhoto ||
-          (await readSinglePhotoItem(id, manifest.photos[manifest.coverIndex].id));
+          (manifest.photos[manifest.coverIndex].id === effectiveCoverPhotoId ? coverPhoto : null) ||
+          (await readSinglePhotoItem(id, effectiveCoverPhotoId));
         if (!cover) throw new OfflinePhotoSaveError('photo_incomplete');
         await finalizeV2Album(
-          manifest,
+          effectiveManifest,
           cover,
           bytesLoaded,
           epoch,
           () => internalController.signal.aborted,
+          {
+            skippedCount: skippedSourceIndices.length,
+            sourceTotalCount: manifest.photos.length,
+            savedSourceIndices,
+            skippedSourceIndices,
+          },
         );
       } else if (fallbackImages) {
+        const compactedImages = savedSourceIndices
+          .map((origIdx) => fallbackImages[origIdx])
+          .filter((item): item is PhotoBytes => Boolean(item));
         await write((albums, originals) => {
           albums.put({
-            ...manifest,
-            isNsfw: Boolean(manifest.isNsfw),
-            cover: fallbackImages[manifest.coverIndex],
+            ...effectiveManifest,
+            isNsfw: Boolean(effectiveManifest.isNsfw),
+            cover: compactedImages[effectiveManifest.coverIndex],
             totalBytes: bytesLoaded,
             storageFormat: 'v1_array',
+            skippedCount: skippedSourceIndices.length,
+            sourceTotalCount: manifest.photos.length,
+            savedSourceIndices,
+            skippedSourceIndices,
           });
-          originals.put(fallbackImages, id);
+          originals.put(compactedImages, id);
         });
       }
+      setCompletedAlbumIndexCache(id, savedSourceIndices, skippedSourceIndices);
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent(OFFLINE_PHOTOS_CHANGED_EVENT));
       }
-      onProgress(total, total, { phase: 'saving', saved: total, total, bytesLoaded, percent: 100 });
-      return { total, bytesLoaded, isNsfw: Boolean(manifest.isNsfw) };
+      onProgress(effectiveTotal, total, { phase: 'saving', saved: effectiveTotal, skipped: skippedSourceIndices.length, total, bytesLoaded, percent: 100 });
+      return {
+        total: effectiveTotal,
+        bytesLoaded,
+        isNsfw: Boolean(manifest.isNsfw),
+        skippedCount: skippedSourceIndices.length,
+        sourceTotalCount: manifest.photos.length,
+      };
     } finally {
       releaseScreenWakeLock(wakeToken);
     }
@@ -1542,6 +1656,102 @@ export function saveOfflinePhotoAlbum(
 // Incremental background task engine with single active queue & persistence
 // ---------------------------------------------------------------------------
 
+export interface OfflinePhotoItemStates {
+  savedIndices: ReadonlySet<number>;
+  skippedIndices: ReadonlySet<number>;
+  isDownloading: boolean;
+  isComplete: boolean;
+}
+
+const EMPTY_INDEX_SET: ReadonlySet<number> = new Set<number>();
+const EMPTY_ITEM_STATES: OfflinePhotoItemStates = {
+  savedIndices: EMPTY_INDEX_SET,
+  skippedIndices: EMPTY_INDEX_SET,
+  isDownloading: false,
+  isComplete: false,
+};
+
+interface CompletedAlbumIndexEntry {
+  savedIndices: ReadonlySet<number>;
+  skippedIndices: ReadonlySet<number>;
+}
+
+const completedAlbumIndexCache = new Map<string, CompletedAlbumIndexEntry>();
+const completedAlbumIndexInFlight = new Set<string>();
+const completedAlbumIndexListeners = new Set<() => void>();
+
+function notifyCompletedIndexListeners(): void {
+  for (const listener of completedAlbumIndexListeners) listener();
+}
+
+function setCompletedAlbumIndexCache(
+  albumId: string,
+  savedIndices: Iterable<number>,
+  skippedIndices: Iterable<number>,
+): void {
+  completedAlbumIndexCache.set(albumId, {
+    savedIndices: new Set<number>(savedIndices),
+    skippedIndices: new Set<number>(skippedIndices),
+  });
+  notifyCompletedIndexListeners();
+}
+
+function ensureCompletedAlbumIndexCache(albumId: string, force = false): void {
+  if (!albumId || typeof indexedDB === 'undefined') return;
+  if ((!force && completedAlbumIndexCache.has(albumId)) || completedAlbumIndexInFlight.has(albumId)) return;
+  completedAlbumIndexInFlight.add(albumId);
+  void read<OfflinePhotoAlbum | undefined>(STORE_ALBUMS, (store) => store.get(albumId))
+    .then((record) => {
+      if (!record) {
+        completedAlbumIndexCache.delete(albumId);
+        notifyCompletedIndexListeners();
+        return;
+      }
+      if (Array.isArray(record.savedSourceIndices)) {
+        setCompletedAlbumIndexCache(
+          albumId,
+          record.savedSourceIndices,
+          Array.isArray(record.skippedSourceIndices) ? record.skippedSourceIndices : [],
+        );
+      } else {
+        // Legacy completed album saved before per-index tracking: all stored photos map 0..N-1.
+        const indices = Array.from({ length: record.photos?.length || 0 }, (_, idx) => idx);
+        setCompletedAlbumIndexCache(albumId, indices, []);
+      }
+    })
+    .catch((err) => {
+      console.warn('[photoOfflineDb] failed to read completed album index cache', albumId, err);
+    })
+    .finally(() => {
+      completedAlbumIndexInFlight.delete(albumId);
+    });
+}
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener(OFFLINE_PHOTOS_CHANGED_EVENT, () => {
+    for (const key of Array.from(completedAlbumIndexCache.keys())) {
+      ensureCompletedAlbumIndexCache(key, true);
+    }
+    notifyCompletedIndexListeners();
+  });
+}
+
+function buildSourceIndexSets(
+  manifest: PhotoManifest | undefined,
+  savedPhotoIds: Set<string>,
+  skippedPhotoIds: Set<string>,
+): { savedIndices: Set<number>; skippedIndices: Set<number> } {
+  const savedIndices = new Set<number>();
+  const skippedIndices = new Set<number>();
+  if (!manifest?.photos?.length) return { savedIndices, skippedIndices };
+  for (let i = 0; i < manifest.photos.length; i += 1) {
+    const pid = manifest.photos[i].id;
+    if (savedPhotoIds.has(pid)) savedIndices.add(i);
+    else if (skippedPhotoIds.has(pid)) skippedIndices.add(i);
+  }
+  return { savedIndices, skippedIndices };
+}
+
 export interface OfflinePhotoTaskSnapshot {
   id: string;
   title: string;
@@ -1549,9 +1759,12 @@ export interface OfflinePhotoTaskSnapshot {
   status: BackgroundActivityStatus;
   phase: OfflinePhotoSavePhase;
   saved: number;
+  skipped: number;
   total: number;
   bytesLoaded: number;
   percent: number;
+  savedIndices: ReadonlySet<number>;
+  skippedIndices: ReadonlySet<number>;
   errorCode?: string;
   errorStatus?: number;
   errorMessage?: string;
@@ -1560,6 +1773,7 @@ export interface OfflinePhotoTaskSnapshot {
 interface InternalPhotoTask extends OfflinePhotoTaskSnapshot {
   manifest?: PhotoManifest;
   savedPhotoIds: Set<string>;
+  skippedPhotoIds: Set<string>;
   /** Used ONLY when indexedDB v2 stores are unavailable (e.g. pure-Node unit tests). */
   memoryImages?: Map<string, PhotoBytes>;
   controller: AbortController | null;
@@ -1599,6 +1813,7 @@ function toPersistedTask(task: InternalPhotoTask): PersistedPhotoTask {
     isNsfw: task.isNsfw,
     manifest: task.manifest,
     savedPhotoIds: Array.from(task.savedPhotoIds),
+    skippedPhotoIds: Array.from(task.skippedPhotoIds),
     total: task.total,
     bytesLoaded: task.bytesLoaded,
     status: persistedStatus,
@@ -1636,6 +1851,8 @@ function getPhotoCopy() {
         saved: 'Album saved on this device.',
         savedMsg: (count: number, size: string, title: string) =>
           `${count} photos (${size}) from "${title}" are available offline.`,
+        savedPartialMsg: (saved: number, total: number, size: string, title: string, skipped: number) =>
+          `${saved}/${total} saved (${skipped} unavailable, ${size}) — "${title}".`,
         canceledTitle: 'Offline download canceled',
         canceledMsg: (title: string) => `Offline save for "${title}" was canceled.`,
         saveErrorTitle: 'Failed to save album offline',
@@ -1671,6 +1888,8 @@ function getPhotoCopy() {
         saved: 'Álbum salvo neste aparelho.',
         savedMsg: (count: number, size: string, title: string) =>
           `${count} fotos (${size}) de "${title}" estão disponíveis sem conexão.`,
+        savedPartialMsg: (saved: number, total: number, size: string, title: string, skipped: number) =>
+          `${saved}/${total} salvas (${skipped} indisponível(is), ${size}) — "${title}".`,
         canceledTitle: 'Download offline cancelado',
         canceledMsg: (title: string) => `O salvamento offline de "${title}" foi cancelado.`,
         saveErrorTitle: 'Falha ao salvar álbum offline',
@@ -1756,6 +1975,16 @@ function publishPhotoTask(task: InternalPhotoTask): void {
   // Never let a stale/replaced task instance overwrite the live snapshot or drawer card.
   if (photoTasks.get(task.id) !== task) return;
   task.updatedAt = Date.now();
+  if (task.status !== 'completed') {
+    const { savedIndices, skippedIndices } = buildSourceIndexSets(
+      task.manifest,
+      task.savedPhotoIds,
+      task.skippedPhotoIds,
+    );
+    task.skipped = task.skippedPhotoIds.size;
+    task.savedIndices = savedIndices;
+    task.skippedIndices = skippedIndices;
+  }
   const snap: OfflinePhotoTaskSnapshot = {
     id: task.id,
     title: task.title,
@@ -1763,9 +1992,12 @@ function publishPhotoTask(task: InternalPhotoTask): void {
     status: task.status,
     phase: task.phase,
     saved: task.saved,
+    skipped: task.skipped,
     total: task.total,
     bytesLoaded: task.bytesLoaded,
     percent: task.percent,
+    savedIndices: task.savedIndices,
+    skippedIndices: task.skippedIndices,
     errorCode: task.errorCode,
     errorStatus: task.errorStatus,
     errorMessage: task.errorMessage,
@@ -1849,6 +2081,100 @@ export function useOfflinePhotoSaveTask(id: string): OfflinePhotoTaskSnapshot | 
     subscribeOfflinePhotoSaveTasks,
     () => getOfflinePhotoSaveTask(id),
     () => getOfflinePhotoSaveTask(id),
+  );
+}
+
+const itemStatesSnapshotCache = new Map<string, OfflinePhotoItemStates>();
+
+export function getOfflinePhotoItemStates(id: string): OfflinePhotoItemStates {
+  if (!id) return EMPTY_ITEM_STATES;
+  const taskSnap = photoTaskSnapshots.get(id);
+  if (taskSnap && taskSnap.status !== 'cancelled') {
+    const isComplete = taskSnap.status === 'completed';
+    if (isComplete) {
+      const completed = completedAlbumIndexCache.get(id);
+      if (completed) {
+        const cached = itemStatesSnapshotCache.get(id);
+        if (
+          cached &&
+          cached.isComplete &&
+          !cached.isDownloading &&
+          cached.savedIndices === completed.savedIndices &&
+          cached.skippedIndices === completed.skippedIndices
+        ) {
+          return cached;
+        }
+        const next: OfflinePhotoItemStates = {
+          savedIndices: completed.savedIndices,
+          skippedIndices: completed.skippedIndices,
+          isDownloading: false,
+          isComplete: true,
+        };
+        itemStatesSnapshotCache.set(id, next);
+        return next;
+      }
+      ensureCompletedAlbumIndexCache(id);
+    }
+    const isDownloading = taskSnap.status === 'running' || taskSnap.status === 'queued';
+    const cached = itemStatesSnapshotCache.get(id);
+    if (
+      cached &&
+      cached.isDownloading === isDownloading &&
+      cached.isComplete === isComplete &&
+      cached.savedIndices === taskSnap.savedIndices &&
+      cached.skippedIndices === taskSnap.skippedIndices
+    ) {
+      return cached;
+    }
+    const next: OfflinePhotoItemStates = {
+      savedIndices: taskSnap.savedIndices,
+      skippedIndices: taskSnap.skippedIndices,
+      isDownloading,
+      isComplete,
+    };
+    itemStatesSnapshotCache.set(id, next);
+    return next;
+  }
+
+  const completed = completedAlbumIndexCache.get(id);
+  if (completed) {
+    const cached = itemStatesSnapshotCache.get(id);
+    if (
+      cached &&
+      cached.isComplete &&
+      !cached.isDownloading &&
+      cached.savedIndices === completed.savedIndices &&
+      cached.skippedIndices === completed.skippedIndices
+    ) {
+      return cached;
+    }
+    const next: OfflinePhotoItemStates = {
+      savedIndices: completed.savedIndices,
+      skippedIndices: completed.skippedIndices,
+      isDownloading: false,
+      isComplete: true,
+    };
+    itemStatesSnapshotCache.set(id, next);
+    return next;
+  }
+  ensureCompletedAlbumIndexCache(id);
+  return EMPTY_ITEM_STATES;
+}
+
+function subscribeOfflinePhotoItemStates(listener: () => void): () => void {
+  photoTaskListeners.add(listener);
+  completedAlbumIndexListeners.add(listener);
+  return () => {
+    photoTaskListeners.delete(listener);
+    completedAlbumIndexListeners.delete(listener);
+  };
+}
+
+export function useOfflinePhotoItemStates(id: string): OfflinePhotoItemStates {
+  return useSyncExternalStore(
+    subscribeOfflinePhotoItemStates,
+    () => getOfflinePhotoItemStates(id),
+    () => getOfflinePhotoItemStates(id),
   );
 }
 
@@ -1995,7 +2321,11 @@ async function runPhotoTaskLoop(task: InternalPhotoTask): Promise<void> {
       for (const sid of Array.from(task.savedPhotoIds)) {
         if (!validIds.has(sid)) task.savedPhotoIds.delete(sid);
       }
+      for (const kid of Array.from(task.skippedPhotoIds)) {
+        if (!validIds.has(kid) || task.savedPhotoIds.has(kid)) task.skippedPhotoIds.delete(kid);
+      }
       task.saved = task.savedPhotoIds.size;
+      task.skipped = task.skippedPhotoIds.size;
       if (useIdbV2) {
         await persistPendingTaskRecord(toPersistedTask(task), task.epoch);
       }
@@ -2011,12 +2341,14 @@ async function runPhotoTaskLoop(task: InternalPhotoTask): Promise<void> {
       task.total = total;
       task.phase = 'downloading';
       task.saved = task.savedPhotoIds.size;
-      task.percent = total > 0 ? Math.min(96, Math.round((task.saved / total) * 96)) : 0;
+      task.skipped = task.skippedPhotoIds.size;
+      task.percent = total > 0 ? Math.min(96, Math.round(((task.saved + task.skipped) / total) * 96)) : 0;
       publishPhotoTask(task);
 
       const pendingIndices: number[] = [];
       for (let i = 0; i < total; i += 1) {
-        if (!task.savedPhotoIds.has(manifest.photos[i].id)) {
+        const pid = manifest.photos[i].id;
+        if (!task.savedPhotoIds.has(pid) && !task.skippedPhotoIds.has(pid)) {
           pendingIndices.push(i);
         }
       }
@@ -2137,8 +2469,9 @@ async function runPhotoTaskLoop(task: InternalPhotoTask): Promise<void> {
 
                 task.savedPhotoIds = nextSavedIds;
                 task.saved = nextSavedIds.size;
+                task.skipped = task.skippedPhotoIds.size;
                 task.bytesLoaded = nextBytesLoaded;
-                task.percent = Math.min(96, Math.round((task.saved / total) * 96));
+                task.percent = Math.min(96, Math.round(((task.saved + task.skipped) / total) * 96));
                 task.consecutiveHealthyCount += 1;
                 if (
                   !isIosWebKit() &&
@@ -2161,6 +2494,40 @@ async function runPhotoTaskLoop(task: InternalPhotoTask): Promise<void> {
               if (task.pausedByUser || task.cancelledByUser || task.suspendedBySystem) {
                 wakeBackgroundNetworkWaiters();
                 return;
+              }
+              if (isPerPhotoUnavailableError(err)) {
+                const runSkip = async () => {
+                  if (
+                    task.savedPhotoIds.has(photo.id) ||
+                    task.skippedPhotoIds.has(photo.id) ||
+                    task.cancelledByUser ||
+                    getSaveEpoch(task.id) !== task.epoch
+                  ) {
+                    return;
+                  }
+                  const nextSkippedIds = new Set(task.skippedPhotoIds);
+                  nextSkippedIds.add(photo.id);
+                  if (useIdbV2) {
+                    const pendingRecord: PersistedPhotoTask = {
+                      ...toPersistedTask(task),
+                      skippedPhotoIds: Array.from(nextSkippedIds),
+                      updatedAt: Date.now(),
+                    };
+                    await persistPendingTaskRecord(pendingRecord, task.epoch).catch((persistErr) => {
+                      console.warn('[photoOfflineDb] failed to persist skipped photo state', task.id, persistErr);
+                    });
+                  }
+                  task.skippedPhotoIds = nextSkippedIds;
+                  task.skipped = nextSkippedIds.size;
+                  task.percent = Math.min(96, Math.round(((task.saved + task.skipped) / total) * 96));
+                  publishPhotoTask(task);
+                };
+                const mySkip = commitChain.then(runSkip, runSkip);
+                commitChain = mySkip.catch((chainErr) => {
+                  console.warn('[photoOfflineDb] skip commit chain error', task.id, chainErr);
+                });
+                await mySkip;
+                continue;
               }
               if (firstError === null) {
                 firstError = err;
@@ -2193,6 +2560,7 @@ async function runPhotoTaskLoop(task: InternalPhotoTask): Promise<void> {
       if (task.cancelledByUser || getSaveEpoch(task.id) !== task.epoch) {
         task.status = 'cancelled';
         task.savedPhotoIds.clear();
+        task.skippedPhotoIds.clear();
         task.memoryImages = undefined;
         task.manifest = undefined;
         await deleteAlbumTempData(task.id);
@@ -2210,6 +2578,13 @@ async function runPhotoTaskLoop(task: InternalPhotoTask): Promise<void> {
       }
       if (firstError !== null) throw firstError;
       throwIfAborted(controller.signal);
+
+      if (task.savedPhotoIds.size === 0) {
+        throw new OfflinePhotoSaveError('original_unavailable', {
+          status: 404,
+          detail: 'offline_photo_original_unavailable',
+        });
+      }
 
       task.phase = 'verifying';
       task.percent = 97;
@@ -2236,7 +2611,12 @@ async function runPhotoTaskLoop(task: InternalPhotoTask): Promise<void> {
       for (const pid of task.savedPhotoIds) {
         if (validIds.has(pid)) retainedIds.add(pid);
       }
+      const retainedSkippedIds = new Set<string>();
+      for (const pid of task.skippedPhotoIds) {
+        if (validIds.has(pid) && !retainedIds.has(pid)) retainedSkippedIds.add(pid);
+      }
       task.savedPhotoIds = retainedIds;
+      task.skippedPhotoIds = retainedSkippedIds;
       task.bytesLoaded = useIdbV2
         ? await computeBytesLoadedForPhotoIds(task.id, retainedIds)
         : Array.from(task.memoryImages?.values() || []).reduce(
@@ -2248,6 +2628,7 @@ async function runPhotoTaskLoop(task: InternalPhotoTask): Promise<void> {
       task.isNsfw = Boolean(task.isNsfw || fresh.isNsfw);
       task.total = fresh.photos.length;
       task.saved = retainedIds.size;
+      task.skipped = retainedSkippedIds.size;
       if (useIdbV2) {
         await persistPendingTaskRecord(toPersistedTask(task), task.epoch);
       }
@@ -2255,26 +2636,45 @@ async function runPhotoTaskLoop(task: InternalPhotoTask): Promise<void> {
     }
 
     const finalManifest = task.manifest!;
-    const finalTotal = finalManifest.photos.length;
+    const sourceTotal = finalManifest.photos.length;
+    const { effectiveManifest, savedSourceIndices, skippedSourceIndices } = buildFinalizedManifest(
+      finalManifest,
+      task.savedPhotoIds,
+      task.skippedPhotoIds,
+    );
+    const finalTotal = effectiveManifest.photos.length;
+    const skippedCount = skippedSourceIndices.length;
+    if (finalTotal === 0) {
+      throw new OfflinePhotoSaveError('original_unavailable', {
+        status: 404,
+        detail: 'offline_photo_original_unavailable',
+      });
+    }
     task.phase = 'saving';
     task.percent = 99;
     publishPhotoTask(task);
 
     if (useIdbV2) {
-      const coverPhotoId = finalManifest.photos[finalManifest.coverIndex].id;
+      const coverPhotoId = effectiveManifest.photos[effectiveManifest.coverIndex].id;
       const cover = await readSinglePhotoItem(task.id, coverPhotoId);
       if (!cover) {
         throw new OfflinePhotoSaveError('photo_incomplete');
       }
       await finalizeV2Album(
-        finalManifest,
+        effectiveManifest,
         cover,
         task.bytesLoaded,
         task.epoch,
         () => task.cancelledByUser || task.pausedByUser || task.suspendedBySystem || controller.signal.aborted,
+        {
+          skippedCount,
+          sourceTotalCount: sourceTotal,
+          savedSourceIndices,
+          skippedSourceIndices,
+        },
       );
     } else {
-      const completeImages: PhotoBytes[] = finalManifest.photos.map((p) => {
+      const completeImages: PhotoBytes[] = effectiveManifest.photos.map((p) => {
         const entry = task.memoryImages?.get(p.id);
         if (!entry) throw new OfflinePhotoSaveError('photo_incomplete');
         return entry;
@@ -2287,24 +2687,34 @@ async function runPhotoTaskLoop(task: InternalPhotoTask): Promise<void> {
             return;
           }
           albums.put({
-            ...finalManifest,
-            isNsfw: Boolean(finalManifest.isNsfw),
-            cover: completeImages[finalManifest.coverIndex],
+            ...effectiveManifest,
+            isNsfw: Boolean(effectiveManifest.isNsfw),
+            cover: completeImages[effectiveManifest.coverIndex],
             totalBytes,
             storageFormat: 'v1_array',
+            skippedCount,
+            sourceTotalCount: sourceTotal,
+            savedSourceIndices,
+            skippedSourceIndices,
           });
           originals.put(completeImages, task.id);
         });
       }
     }
 
+    setCompletedAlbumIndexCache(task.id, savedSourceIndices, skippedSourceIndices);
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent(OFFLINE_PHOTOS_CHANGED_EVENT));
     }
 
     task.status = 'completed';
+    task.saved = finalTotal;
+    task.skipped = skippedCount;
+    task.savedIndices = new Set<number>(savedSourceIndices);
+    task.skippedIndices = new Set<number>(skippedSourceIndices);
     task.percent = 100;
     task.savedPhotoIds.clear();
+    task.skippedPhotoIds.clear();
     task.memoryImages = undefined;
     task.manifest = undefined;
     publishPhotoTask(task);
@@ -2313,7 +2723,10 @@ async function runPhotoTaskLoop(task: InternalPhotoTask): Promise<void> {
     emitBackgroundNotification({
       type: 'success',
       title: c.savedTitle,
-      message: `${c.saved} ${c.savedMsg(finalTotal, formatSimpleBytes(task.bytesLoaded), task.title)}`,
+      message:
+        skippedCount > 0
+          ? c.savedPartialMsg(finalTotal, sourceTotal, formatSimpleBytes(task.bytesLoaded), task.title, skippedCount)
+          : `${c.saved} ${c.savedMsg(finalTotal, formatSimpleBytes(task.bytesLoaded), task.title)}`,
       linkViewId: 'album-detail',
       linkAlbumId: task.id,
       isNsfw: task.isNsfw,
@@ -2339,6 +2752,7 @@ async function runPhotoTaskLoop(task: InternalPhotoTask): Promise<void> {
     if (task.cancelledByUser || getSaveEpoch(task.id) !== task.epoch) {
       task.status = 'cancelled';
       task.savedPhotoIds.clear();
+      task.skippedPhotoIds.clear();
       task.memoryImages = undefined;
       task.manifest = undefined;
       await deleteAlbumTempData(task.id);
@@ -2361,8 +2775,20 @@ async function runPhotoTaskLoop(task: InternalPhotoTask): Promise<void> {
         ? firstError
         : err;
     if ((effectiveErr as { name?: string })?.name === 'AbortError') {
+      if (!task.cancelledByUser && getSaveEpoch(task.id) === task.epoch && task.savedPhotoIds.size > 0 && task.manifest) {
+        // Unexpected AbortError after partial progress: pause non-destructively instead of wiping.
+        task.status = 'paused';
+        if (useIdbV2) {
+          await persistPendingTaskRecord(toPersistedTask(task), task.epoch).catch((persistErr) => {
+            console.warn('[photoOfflineDb] failed to persist paused task on abort', task.id, persistErr);
+          });
+        }
+        publishPhotoTask(task);
+        return;
+      }
       task.status = 'cancelled';
       task.savedPhotoIds.clear();
+      task.skippedPhotoIds.clear();
       task.memoryImages = undefined;
       task.manifest = undefined;
       await deleteAlbumTempData(task.id);
@@ -2402,9 +2828,18 @@ async function runPhotoTaskLoop(task: InternalPhotoTask): Promise<void> {
       if (useIdbV2) {
         await persistPendingTaskRecord(toPersistedTask(task), task.epoch).catch(() => {});
       }
+    } else if (task.savedPhotoIds.size > 0 && task.manifest) {
+      // Zero data loss: NEVER delete already-downloaded photos or GIFs when a later item fails.
+      task.status = 'failed';
+      if (useIdbV2) {
+        await persistPendingTaskRecord(toPersistedTask(task), task.epoch).catch((persistErr) => {
+          console.warn('[photoOfflineDb] failed to persist partial failed task', task.id, persistErr);
+        });
+      }
     } else {
       task.status = 'failed';
       task.savedPhotoIds.clear();
+      task.skippedPhotoIds.clear();
       task.memoryImages = undefined;
       task.manifest = undefined;
       await deleteAlbumTempData(task.id);
@@ -2450,7 +2885,14 @@ export function startOfflinePhotoSave(
   if (!id) return;
   const existing = photoTasks.get(id);
   if (existing?.running) return;
-  if (existing && (existing.status === 'paused' || existing.status === 'queued') && existing.manifest) {
+  if (
+    existing &&
+    (existing.status === 'paused' || existing.status === 'queued' || (existing.status === 'failed' && existing.savedPhotoIds.size > 0)) &&
+    existing.manifest
+  ) {
+    if (existing.status === 'failed') {
+      existing.status = 'paused';
+    }
     void resumeOfflinePhotoSave(id);
     return;
   }
@@ -2461,10 +2903,14 @@ export function startOfflinePhotoSave(
     status: 'queued',
     phase: 'manifest',
     saved: 0,
+    skipped: 0,
     total: meta?.photoCount || existing?.total || 0,
     bytesLoaded: 0,
     percent: 0,
+    savedIndices: EMPTY_INDEX_SET,
+    skippedIndices: EMPTY_INDEX_SET,
     savedPhotoIds: new Set<string>(),
+    skippedPhotoIds: new Set<string>(),
     controller: null,
     loopPromise: null,
     pausedByUser: false,
@@ -2515,7 +2961,13 @@ export function resumeOfflinePhotoSave(id: string): void {
     }
     return;
   }
-  if (task.status !== 'paused' && task.status !== 'queued') return;
+  if (
+    task.status !== 'paused' &&
+    task.status !== 'queued' &&
+    !(task.status === 'failed' && task.savedPhotoIds.size > 0 && task.manifest)
+  ) {
+    return;
+  }
   task.pendingResume = false;
   task.pausedByUser = false;
   task.suspendedBySystem = false;
@@ -2550,6 +3002,7 @@ export function cancelOfflinePhotoSave(id: string): void {
   } else {
     task.status = 'cancelled';
     task.savedPhotoIds.clear();
+    task.skippedPhotoIds.clear();
     task.memoryImages = undefined;
     task.manifest = undefined;
     publishPhotoTask(task);
@@ -2592,6 +3045,7 @@ export async function restartOfflinePhotoSaveFromScratch(id: string): Promise<vo
       ]);
     }
     existing.savedPhotoIds.clear();
+    existing.skippedPhotoIds.clear();
     existing.memoryImages = undefined;
     existing.manifest = undefined;
     if (activePhotoTask === existing) {
@@ -2717,8 +3171,18 @@ export async function hydratePendingOfflinePhotoSaves(): Promise<number> {
         reconciledIds.add(pid);
       }
     }
+    const reconciledSkippedIds = new Set<string>();
+    if (Array.isArray(row.skippedPhotoIds)) {
+      for (const pid of row.skippedPhotoIds) {
+        if (typeof pid !== 'string' || reconciledIds.has(pid)) continue;
+        if (!validManifestIds || validManifestIds.has(pid)) {
+          reconciledSkippedIds.add(pid);
+        }
+      }
+    }
     const total = row.manifest?.photos?.length || row.total || 0;
     const saved = reconciledIds.size;
+    const skipped = reconciledSkippedIds.size;
     const bytesLoaded =
       saved > 0 ? await computeBytesLoadedForPhotoIds(row.id, reconciledIds) : 0;
 
@@ -2739,14 +3203,18 @@ export async function hydratePendingOfflinePhotoSaves(): Promise<number> {
       status: 'paused',
       phase: 'downloading',
       saved,
+      skipped,
       total,
       bytesLoaded,
-      percent: total > 0 ? Math.min(96, Math.round((saved / total) * 96)) : 0,
+      percent: total > 0 ? Math.min(96, Math.round(((saved + skipped) / total) * 96)) : 0,
+      savedIndices: EMPTY_INDEX_SET,
+      skippedIndices: EMPTY_INDEX_SET,
       errorCode: isQuota ? 'quota' : row.errorCode,
       errorStatus: row.errorStatus,
       errorMessage: message,
       manifest: row.manifest,
       savedPhotoIds: reconciledIds,
+      skippedPhotoIds: reconciledSkippedIds,
       controller: null,
       loopPromise: null,
       pausedByUser: wasPausedByUser,

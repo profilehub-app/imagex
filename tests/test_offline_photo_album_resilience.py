@@ -199,3 +199,45 @@ def test_single_flight_and_winerror_32_still_returns_200(tmp_path: Path, monkeyp
     with patch("src.server.server.os.replace", side_effect=always_locked), patch("src.server.server.time.sleep"):
         r_ok = client2.get(f"/api/albums/sess_test_1/offline/{m2['photos'][0]['id']}?revision={m2['revision']}")
     assert r_ok.status_code == 200
+
+
+def test_preserves_410_and_logs_structured_origin_failure(tmp_path: Path, monkeypatch, caplog):
+    import logging
+
+    url = "https://cdn.example.com/album/deleted_photo.jpg"
+    client, _ = _setup_app(tmp_path, monkeypatch, url)
+    manifest = client.get("/api/albums/sess_test_1/offline").json()
+    pid = manifest["photos"][0]["id"]
+    rev = manifest["revision"]
+
+    class Fake404:
+        async def get(self, *_a, **_kw):
+            return httpx.Response(404)
+
+    class Fake410:
+        async def get(self, *_a, **_kw):
+            return httpx.Response(410)
+
+    caplog.set_level(logging.WARNING)
+    monkeypatch.setattr(server, "get_image_proxy_client", lambda: Fake404())
+    r404 = client.get(f"/api/albums/sess_test_1/offline/{pid}?revision={rev}")
+    assert r404.status_code == 404
+    assert r404.json()["detail"] == "offline_photo_original_unavailable"
+    assert any(
+        "offline_photo_origin_failed" in rec.message
+        and "status=404" in rec.message
+        and url in rec.message
+        for rec in caplog.records
+    )
+
+    caplog.clear()
+    monkeypatch.setattr(server, "get_image_proxy_client", lambda: Fake410())
+    r410 = client.get(f"/api/albums/sess_test_1/offline/{pid}?revision={rev}")
+    assert r410.status_code == 410
+    assert r410.json()["detail"] == "offline_photo_original_unavailable"
+    assert any(
+        "offline_photo_origin_failed" in rec.message
+        and "status=410" in rec.message
+        and url in rec.message
+        for rec in caplog.records
+    )

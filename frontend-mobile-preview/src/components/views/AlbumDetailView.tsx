@@ -52,6 +52,7 @@ import {
   listOfflinePhotoAlbumIds,
   loadOfflinePhotoAlbumAsAlbum,
   removeOfflinePhotoAlbum,
+  useOfflinePhotoItemStates,
   type OfflinePhotoAlbumSummary,
 } from '../../services/photoOfflineDb';
 import { isAndroidEmbeddedApp, isServerConfigured } from '../../services/apiBase';
@@ -567,6 +568,7 @@ const AlbumMediaCard: React.FC<{
   addNotification: (notif: any) => void;
   checkItemSavedStatus: (params: any) => any;
   getVideoResolutionInfo: (img: any) => { label: string; dimensions: string; badgeClass: string };
+  offlineItemStatus?: 'saved' | 'skipped' | 'none';
 }> = React.memo(({
   img,
   idx,
@@ -593,8 +595,11 @@ const AlbumMediaCard: React.FC<{
   addNotification,
   checkItemSavedStatus,
   getVideoResolutionInfo,
+  offlineItemStatus = 'none',
 }) => {
-  const isEn = useAppStore((state) => state.settings.language === 'en-US');
+  const language = useAppStore((state) => state.settings.language);
+  const isEn = language === 'en-US';
+  const localT = translations[language].localLibrary;
   useAppStore((state) => state.videos);
   useAppStore((state) => state.optimisticSavedItems);
   const [localDims, setLocalDims] = useState<{ w: number; h: number } | null>(null);
@@ -1378,9 +1383,30 @@ const AlbumMediaCard: React.FC<{
         })()}
 
         {!isVideo && (
-          <div className="absolute bottom-2.5 left-2.5 px-2 py-0.5 rounded bg-black/70 text-[10px] font-mono text-amber-400 flex items-center gap-1 font-bold">
-            <Star size={10} className="fill-amber-400" />
-            {img.aestheticScore}
+          <div className="absolute bottom-2.5 left-2.5 z-10 flex items-center gap-1.5 pointer-events-none">
+            <div className="h-[22px] px-2 rounded bg-black/70 text-[10px] font-mono text-amber-400 inline-flex items-center gap-1 font-bold leading-tight">
+              <Star size={10} className="fill-amber-400 shrink-0" />
+              <span>{img.aestheticScore}</span>
+            </div>
+            {offlineItemStatus !== 'none' && (
+              <span
+                data-testid={offlineItemStatus === 'saved' ? 'card-offline-saved-badge' : 'card-offline-skipped-badge'}
+                role="img"
+                aria-label={offlineItemStatus === 'saved' ? localT.itemSavedOffline : localT.itemUnavailableOffline}
+                title={offlineItemStatus === 'saved' ? localT.itemSavedOffline : localT.itemUnavailableOffline}
+                className={`w-[22px] h-[22px] shrink-0 rounded-full backdrop-blur-md border shadow-sm inline-flex items-center justify-center cute-badge-pop pointer-events-auto ${
+                  offlineItemStatus === 'saved'
+                    ? 'bg-slate-950/75 border-emerald-400/55 text-emerald-300'
+                    : 'bg-slate-950/75 border-amber-400/55 text-amber-300'
+                }`}
+              >
+                {offlineItemStatus === 'saved' ? (
+                  <Check size={12} strokeWidth={2.75} aria-hidden="true" />
+                ) : (
+                  <AlertCircle size={12} strokeWidth={2.4} aria-hidden="true" />
+                )}
+              </span>
+            )}
           </div>
         )}
         {isVideo && img.durationSeconds && !isInlinePlaying && (
@@ -1647,6 +1673,7 @@ export const AlbumDetailView: React.FC = () => {
     photoCount: album?.images?.length || 0,
     isNsfw: Boolean(album?.contentSafety?.isNsfw),
   });
+  const offlineItemStates = useOfflinePhotoItemStates(album?.id || '');
   const albumMediaSummary = album ? getAlbumMediaSummary(album) : null;
   const canSaveCurrentAlbumOffline = Boolean(
     album &&
@@ -2829,6 +2856,10 @@ export const AlbumDetailView: React.FC = () => {
       >
         {(() => {
           const albumImages = album.images || [];
+          const originalIndexByItem = new Map<ImageItem, number>();
+          albumImages.forEach((item, originalIdx) => {
+            originalIndexByItem.set(item, originalIdx);
+          });
           const filteredImages = albumImages.filter(img => {
             const category = getMediaCategory(img);
             if (mediaFilter === 'photos' && category !== 'photo') return false;
@@ -2862,36 +2893,49 @@ export const AlbumDetailView: React.FC = () => {
             );
           }
 
-          return deduplicatedImages.map((img, idx) => (
-            <AlbumMediaCard
-              key={img.id}
-              img={img}
-              idx={idx}
-              album={album}
-              isSelected={selectedImageIds.includes(img.id)}
-              cardViewMode={cardViewMode}
-              isInlinePlaying={Boolean(playingVideoIds.includes(img.id))}
-              refreshingStreamId={refreshingStreamId}
-              savingVideoId={savingVideoId}
-              coverUpdatingId={coverUpdatingId}
-              jobs={jobs}
-              toggleSelectImage={toggleSelectImage}
-              toggleFavoriteImage={toggleFavoriteImage}
-              openLightbox={openLightbox}
-              toggleInlinePlay={toggleInlinePlay}
-              closeInlinePlay={closeInlinePlay}
-              handleRefreshSingleVideo={handleRefreshSingleVideo}
-              handleInitiateSaveSingleVideo={handleInitiateSaveSingleVideo}
-              setActivePlayingVideo={setActivePlayingVideo}
-              setAlbumCover={setAlbumCover}
-              setCoverUpdatingId={setCoverUpdatingId}
-              handleOpenRename={handleOpenRename}
-              removeImagesFromAlbum={removeImagesFromAlbum}
-              addNotification={addNotification}
-              checkItemSavedStatus={checkItemSavedStatus}
-              getVideoResolutionInfo={getVideoResolutionInfo}
-            />
-          ));
+          return deduplicatedImages.map((img, idx) => {
+            const origIdx = originalIndexByItem.get(img) ?? idx;
+            const offlineItemStatus: 'saved' | 'skipped' | 'none' = isVideoMedia(img)
+              ? 'none'
+              : album.sourceDomain === 'offline'
+              ? 'saved'
+              : offlineItemStates.savedIndices.has(origIdx)
+              ? 'saved'
+              : offlineItemStates.skippedIndices.has(origIdx)
+              ? 'skipped'
+              : 'none';
+            return (
+              <AlbumMediaCard
+                key={img.id}
+                img={img}
+                idx={idx}
+                album={album}
+                isSelected={selectedImageIds.includes(img.id)}
+                cardViewMode={cardViewMode}
+                isInlinePlaying={Boolean(playingVideoIds.includes(img.id))}
+                refreshingStreamId={refreshingStreamId}
+                savingVideoId={savingVideoId}
+                coverUpdatingId={coverUpdatingId}
+                jobs={jobs}
+                toggleSelectImage={toggleSelectImage}
+                toggleFavoriteImage={toggleFavoriteImage}
+                openLightbox={openLightbox}
+                toggleInlinePlay={toggleInlinePlay}
+                closeInlinePlay={closeInlinePlay}
+                handleRefreshSingleVideo={handleRefreshSingleVideo}
+                handleInitiateSaveSingleVideo={handleInitiateSaveSingleVideo}
+                setActivePlayingVideo={setActivePlayingVideo}
+                setAlbumCover={setAlbumCover}
+                setCoverUpdatingId={setCoverUpdatingId}
+                handleOpenRename={handleOpenRename}
+                removeImagesFromAlbum={removeImagesFromAlbum}
+                addNotification={addNotification}
+                checkItemSavedStatus={checkItemSavedStatus}
+                getVideoResolutionInfo={getVideoResolutionInfo}
+                offlineItemStatus={offlineItemStatus}
+              />
+            );
+          });
         })()}
       </div>
 

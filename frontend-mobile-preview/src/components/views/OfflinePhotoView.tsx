@@ -52,6 +52,7 @@ export interface OfflinePhotoSaveState {
   progress: OfflinePhotoProgress | null;
   errorMessage: string;
   statusMessage: string;
+  completedSummary?: { saved: number; total: number; skipped: number } | null;
   startSave: () => Promise<void>;
   pauseSave: () => void;
   resumeSave: () => void;
@@ -86,6 +87,7 @@ export function useOfflinePhotoSave({
       ? {
           phase: task.phase,
           saved: task.saved,
+          skipped: task.skipped,
           total: task.total,
           bytesLoaded: task.bytesLoaded,
           percent: task.percent,
@@ -93,9 +95,18 @@ export function useOfflinePhotoSave({
       : null;
 
   const errorMessage = task && task.status === 'failed' ? (task.errorMessage || t.saveError) : '';
+  const completedSummary =
+    task && task.status === 'completed'
+      ? { saved: task.saved, total: task.total, skipped: task.skipped }
+      : null;
   const statusMessage =
     task && task.status === 'completed'
-      ? t.saved
+      ? (task.skipped > 0 && t.savedPartialBanner
+          ? t.savedPartialBanner
+              .replace('{saved}', String(task.saved))
+              .replace('{total}', String(task.total))
+              .replace('{skipped}', String(task.skipped))
+          : t.saved)
       : task && task.status === 'failed'
       ? errorMessage
       : task && task.status === 'paused'
@@ -135,6 +146,7 @@ export function useOfflinePhotoSave({
     progress,
     errorMessage,
     statusMessage,
+    completedSummary,
     startSave,
     pauseSave,
     resumeSave,
@@ -185,10 +197,20 @@ export function OfflinePhotoProgressPanel({
           </div>
           <div className="flex flex-wrap items-center gap-1.5 shrink-0">
             {progress.total > 0 && (
-              <span className="text-[11px] font-mono text-slate-300 tabular-nums whitespace-nowrap mr-1">
-                {progress.saved}/{progress.total}
-                {progress.bytesLoaded > 0 ? ` · ${formatFileSize(progress.bytesLoaded)}` : ''}
-                {!isIndeterminate ? ` · ${progress.percent}%` : ''}
+              <span className="text-[11px] font-mono text-slate-300 tabular-nums whitespace-nowrap mr-1 inline-flex items-center gap-1.5">
+                <span>
+                  {progress.saved}/{progress.total}
+                  {progress.bytesLoaded > 0 ? ` · ${formatFileSize(progress.bytesLoaded)}` : ''}
+                  {!isIndeterminate ? ` · ${progress.percent}%` : ''}
+                </span>
+                {typeof progress.skipped === 'number' && progress.skipped > 0 && (
+                  <span
+                    data-testid="offline-progress-skipped"
+                    className="text-amber-300 font-semibold"
+                  >
+                    · {(t.skippedProgress || '{count} unavailable').replace('{count}', String(progress.skipped))}
+                  </span>
+                )}
               </span>
             )}
             {paused ? (
@@ -265,23 +287,35 @@ export function OfflinePhotoProgressPanel({
     );
   }
 
-  if (state.statusMessage === t.saved) {
+  if (state.completedSummary) {
+    const isPartial = state.completedSummary.skipped > 0;
     return (
       <div
         role="status"
         aria-live="polite"
-        className={`rounded-2xl border border-emerald-500/35 bg-emerald-950/30 px-3.5 py-2.5 flex items-center justify-between gap-2 text-emerald-200 text-xs font-medium ${className}`}
+        data-testid={isPartial ? 'offline-photo-partial-saved' : 'offline-photo-saved-banner'}
+        className={`rounded-2xl border px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs font-medium ${
+          isPartial
+            ? 'border-amber-500/40 bg-amber-950/35 text-amber-200'
+            : 'border-emerald-500/35 bg-emerald-950/30 text-emerald-200'
+        } ${className}`}
       >
         <div className="flex items-center gap-2 min-w-0">
-          <CheckCircle2 size={15} className="text-emerald-400 shrink-0" aria-hidden="true" />
-          <span className="truncate">{t.saved}</span>
+          {isPartial ? (
+            <AlertCircle size={15} className="text-amber-400 shrink-0" aria-hidden="true" />
+          ) : (
+            <CheckCircle2 size={15} className="text-emerald-400 shrink-0" aria-hidden="true" />
+          )}
+          <span className={isPartial ? 'leading-snug' : 'truncate'}>{state.statusMessage}</span>
         </div>
         <button
           type="button"
           onClick={clearError}
           aria-label={t.close}
           title={t.close}
-          className="h-7 w-7 rounded-lg inline-flex items-center justify-center border border-transparent hover:bg-white/10 text-emerald-200 transition-colors cursor-pointer shrink-0"
+          className={`h-7 w-7 rounded-lg inline-flex items-center justify-center border border-transparent hover:bg-white/10 transition-colors cursor-pointer shrink-0 ${
+            isPartial ? 'text-amber-200' : 'text-emerald-200'
+          }`}
         >
           <X size={13} aria-hidden="true" />
         </button>

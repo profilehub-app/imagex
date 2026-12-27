@@ -240,3 +240,190 @@ test('runtime plain-text non-HTML 502 Bad Gateway maps to proxy/Tailscale messag
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('mixed 200/GIF/404/410 album skips dead originals, preserves saved photos & GIFs, and updates per-card indices', async () => {
+  const { mod, tmpDir } = await bundlePhotoOfflineDb();
+  try {
+    await withMockedBrowserEnv(async () => {
+      const p0 = '1'.repeat(64); // cover -> 404
+      const p1 = '2'.repeat(64); // valid JPEG
+      const p2 = '3'.repeat(64); // valid GIF89a
+      const p3 = '4'.repeat(64); // 410 Gone
+      const rev = '5'.repeat(64);
+
+      const validJpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, ...new Array(32).fill(1)]);
+      const validGif = new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, ...new Array(32).fill(2)]);
+
+      globalThis.fetch = async (url) => {
+        const s = String(url);
+        if (s.endsWith('/offline')) {
+          return new Response(
+            JSON.stringify({
+              id: 'alb-skip',
+              title: 'Mixed Skip Album',
+              revision: rev,
+              coverIndex: 0,
+              isNsfw: false,
+              photos: [
+                { id: p0, title: 'dead-cover' },
+                { id: p1, title: 'ok-jpeg' },
+                { id: p2, title: 'ok-gif' },
+                { id: p3, title: 'gone-410' },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (s.includes(p0)) {
+          return new Response(JSON.stringify({ detail: 'offline_photo_original_unavailable' }), {
+            status: 404,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (s.includes(p1)) {
+          return new Response(validJpeg, {
+            status: 200,
+            headers: { 'Content-Type': 'image/jpeg', 'Content-Length': String(validJpeg.byteLength) },
+          });
+        }
+        if (s.includes(p2)) {
+          return new Response(validGif, {
+            status: 200,
+            headers: { 'Content-Type': 'image/gif', 'Content-Length': String(validGif.byteLength) },
+          });
+        }
+        return new Response(JSON.stringify({ detail: 'offline_photo_original_unavailable' }), {
+          status: 410,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      };
+
+      mod.startOfflinePhotoSave('alb-skip', { title: 'Mixed Skip Album', photoCount: 4 });
+      const snap = await waitForTaskDone(mod, 'alb-skip');
+      assert.equal(snap.status, 'completed');
+      assert.equal(snap.saved, 2);
+      assert.equal(snap.skipped, 2);
+      assert.equal(snap.percent, 100);
+
+      const itemStates = mod.getOfflinePhotoItemStates('alb-skip');
+      assert.equal(itemStates.isComplete, true);
+      assert.deepEqual(Array.from(itemStates.savedIndices).sort(), [1, 2]);
+      assert.deepEqual(Array.from(itemStates.skippedIndices).sort(), [0, 3]);
+    });
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('100% unavailable album fails cleanly without completing an empty album', async () => {
+  const { mod, tmpDir } = await bundlePhotoOfflineDb();
+  try {
+    await withMockedBrowserEnv(async () => {
+      const p0 = '6'.repeat(64);
+      const p1 = '7'.repeat(64);
+      const rev = '8'.repeat(64);
+
+      globalThis.fetch = async (url) => {
+        const s = String(url);
+        if (s.endsWith('/offline')) {
+          return new Response(
+            JSON.stringify({
+              id: 'alb-all-dead',
+              title: 'All Dead Album',
+              revision: rev,
+              coverIndex: 0,
+              isNsfw: false,
+              photos: [
+                { id: p0, title: 'dead-0' },
+                { id: p1, title: 'dead-1' },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response(JSON.stringify({ detail: 'offline_photo_original_unavailable' }), {
+          status: 404,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      };
+
+      mod.startOfflinePhotoSave('alb-all-dead', { title: 'All Dead Album', photoCount: 2 });
+      const snap = await waitForTaskDone(mod, 'alb-all-dead');
+      assert.equal(snap.status, 'failed');
+      assert.equal(snap.saved, 0);
+      assert.equal(snap.errorCode, 'original_unavailable');
+    });
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('permanent 403 after saving photo 0 preserves saved item and resumes without re-downloading it', async () => {
+  const { mod, tmpDir } = await bundlePhotoOfflineDb();
+  try {
+    await withMockedBrowserEnv(async () => {
+      const p0 = 'a'.repeat(64);
+      const p1 = 'b'.repeat(64);
+      const rev = 'c'.repeat(64);
+      const validJpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, ...new Array(32).fill(9)]);
+      let phase = 1;
+      const fetchedIds = [];
+
+      globalThis.fetch = async (url) => {
+        const s = String(url);
+        if (s.endsWith('/offline')) {
+          return new Response(
+            JSON.stringify({
+              id: 'alb-keep-on-err',
+              title: 'Keep On Error Album',
+              revision: rev,
+              coverIndex: 0,
+              isNsfw: false,
+              photos: [
+                { id: p0, title: 'p0' },
+                { id: p1, title: 'p1' },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (s.includes(p0)) {
+          fetchedIds.push('p0');
+          return new Response(validJpeg, {
+            status: 200,
+            headers: { 'Content-Type': 'image/jpeg', 'Content-Length': String(validJpeg.byteLength) },
+          });
+        }
+        fetchedIds.push('p1');
+        if (phase === 1) {
+          return new Response(JSON.stringify({ detail: 'offline_photo_original_unavailable' }), {
+            status: 403,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(validJpeg, {
+          status: 200,
+          headers: { 'Content-Type': 'image/jpeg', 'Content-Length': String(validJpeg.byteLength) },
+        });
+      };
+
+      mod.startOfflinePhotoSave('alb-keep-on-err', { title: 'Keep On Error Album', photoCount: 2 });
+      const snap1 = await waitForTaskDone(mod, 'alb-keep-on-err');
+      assert.equal(snap1.status, 'failed');
+      assert.equal(snap1.saved, 1);
+      assert.deepEqual(Array.from(snap1.savedIndices), [0]);
+
+      // Now retry — photo 0 MUST NOT be re-downloaded!
+      phase = 2;
+      fetchedIds.length = 0;
+      mod.startOfflinePhotoSave('alb-keep-on-err', { title: 'Keep On Error Album', photoCount: 2 });
+      const snap2 = await waitForTaskDone(mod, 'alb-keep-on-err');
+      assert.equal(snap2.status, 'completed');
+      assert.equal(snap2.saved, 2);
+      assert.equal(fetchedIds.includes('p0'), false, 'p0 must not be re-downloaded after being preserved');
+      assert.equal(fetchedIds.includes('p1'), true);
+    });
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

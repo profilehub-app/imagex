@@ -11327,12 +11327,20 @@ async def get_offline_photo_album_image(session_id: str, photo_id: str, revision
                                         "Cache-Control": "private, no-store",
                                     },
                                 )
-                            if candidate.status_code in (404, 500, 502, 503, 504):
+                            if candidate.status_code in (404, 410, 500, 502, 503, 504):
                                 break
                             if candidate.status_code not in (401, 403) and not (candidate.status_code == 200 and not cand_valid):
                                 break
 
                         if result is None:
+                            logger.warning(
+                                "offline_photo_origin_failed session=%s photo_id=%s status=%s url=%s reason=%s",
+                                session_id,
+                                photo_id[:12],
+                                504 if isinstance(last_exc, httpx.TimeoutException) else 502,
+                                url,
+                                "timeout" if isinstance(last_exc, httpx.TimeoutException) else type(last_exc).__name__ if last_exc else "unreachable",
+                            )
                             if isinstance(last_exc, httpx.TimeoutException):
                                 return JSONResponse(
                                     status_code=504,
@@ -11341,6 +11349,12 @@ async def get_offline_photo_album_image(session_id: str, photo_id: str, revision
                                 )
                             raise HTTPException(502, "offline_photo_origin_unreachable") from last_exc
                         if result.status_code == 503:
+                            logger.warning(
+                                "offline_photo_origin_failed session=%s photo_id=%s status=503 url=%s",
+                                session_id,
+                                photo_id[:12],
+                                url,
+                            )
                             resp_headers = {"Cache-Control": "private, no-store"}
                             raw_ra = result.headers.get("Retry-After") or result.headers.get("retry-after")
                             if raw_ra:
@@ -11351,17 +11365,37 @@ async def get_offline_photo_album_image(session_id: str, photo_id: str, revision
                                 headers=resp_headers,
                             )
                         if result.status_code == 504:
+                            logger.warning(
+                                "offline_photo_origin_failed session=%s photo_id=%s status=504 url=%s",
+                                session_id,
+                                photo_id[:12],
+                                url,
+                            )
                             return JSONResponse(
                                 status_code=504,
                                 content={"detail": "offline_photo_origin_timeout"},
                                 headers={"Cache-Control": "private, no-store"},
                             )
                         if result.status_code != 200:
+                            logger.warning(
+                                "offline_photo_origin_failed session=%s photo_id=%s status=%s url=%s",
+                                session_id,
+                                photo_id[:12],
+                                result.status_code,
+                                url,
+                            )
                             raise HTTPException(
-                                result.status_code if result.status_code in (401, 403, 404) else 502,
+                                result.status_code if result.status_code in (401, 403, 404, 410) else 502,
                                 "offline_photo_original_unavailable",
                             )
                         if not valid:
+                            logger.warning(
+                                "offline_photo_origin_failed session=%s photo_id=%s status=%s url=%s reason=invalid_image",
+                                session_id,
+                                photo_id[:12],
+                                result.status_code,
+                                url,
+                            )
                             raise HTTPException(502, "offline_photo_original_invalid")
 
                         resolved_mime = media_type or "application/octet-stream"
