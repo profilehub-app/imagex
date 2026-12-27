@@ -16,6 +16,7 @@ import {
 } from '../engine/playerOverlayStack';
 import { closeWithExitTransition, isReducedMotionPreferred } from '../engine/playerMotion';
 import { formatQualityLabel, type StreamQualityCandidate } from '../engine/videoPlayerCore';
+import { shouldHideKeyboardShortcuts, useClientPlatform } from '../../../services/clientPlatform';
 import { translations } from '../../../i18n/translations';
 import type { Language } from '../../../types';
 
@@ -60,6 +61,8 @@ export const PlayerSettingsSheet: React.FC<PlayerSettingsSheetProps> = ({
   onToggleAmbientGlow,
   onOpenShortcuts,
 }) => {
+  const platform = useClientPlatform();
+  const hideKeyboardShortcuts = shouldHideKeyboardShortcuts(platform);
   const [section, setSection] = useState<SettingsSection>(initialSection);
   const [sectionDirection, setSectionDirection] = useState<'forward' | 'back'>('forward');
   const sheetRef = useRef<HTMLElement | null>(null);
@@ -387,7 +390,7 @@ export const PlayerSettingsSheet: React.FC<PlayerSettingsSheetProps> = ({
           )}
 
           {/* Keyboard Shortcuts Trigger */}
-          {onOpenShortcuts && (
+          {onOpenShortcuts && !hideKeyboardShortcuts && (
             <button
               type="button"
               data-settings-shortcuts

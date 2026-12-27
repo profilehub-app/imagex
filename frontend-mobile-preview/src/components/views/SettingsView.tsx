@@ -59,6 +59,8 @@ import { SafeModeSettingsSection } from '../settings/SafeModeSettingsSection';
 import { NotificationsSettingsSection } from '../settings/NotificationsSettingsSection';
 import { TailscaleRemoteAccessCard } from '../settings/TailscaleRemoteAccessCard';
 import { AndroidServerSettingsCard } from '../settings/AndroidServerSettingsCard';
+import { PcServerAdvancedSection } from '../common/PcServerAdvancedSection';
+import { useClientPlatform } from '../../services/clientPlatform';
 import { OFFLINE_VIDEO_QUALITY_OPTIONS } from '../common/OfflineVideoQualityDialog';
 import { isAndroidEmbeddedApp } from '../../services/apiBase';
 import {
@@ -93,6 +95,7 @@ export const SettingsView: React.FC = () => {
     setUpdateModalOpen
   } = useAppStore();
 
+  const platform = useClientPlatform();
   const updaterT: any = translations[settings.language]?.updater || translations['pt-BR']?.updater || {};
 
   const t: any = translations[settings.language].settings || {};
@@ -373,7 +376,11 @@ export const SettingsView: React.FC = () => {
         </p>
       </div>
 
-            {/* System Updates Card */}
+            {/* System Updates Card (Host PC server update — collapsed on mobile/remote) */}
+      <PcServerAdvancedSection
+        testId="settings-pc-updates-advanced"
+        title={isEn ? 'Advanced: PC Server Updates' : 'Avançado: Atualizações do Servidor PC'}
+      >
       <div className="glass-panel p-4 sm:p-6 rounded-3xl border border-brand-500/30 bg-gradient-to-r from-brand-950/20 via-surface/60 to-surface/90 space-y-4 shadow-glow-brand">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-3">
@@ -449,10 +456,18 @@ export const SettingsView: React.FC = () => {
             </button>
           )}
         </div>
+        {platform.isMobile && (
+          <p className="text-[11px] leading-relaxed text-amber-300/90">
+            {isEn
+              ? 'Updating the PC server will temporarily disconnect this mobile device until the server restarts.'
+              : 'Atualizar o servidor PC desconectará temporariamente este dispositivo até o servidor reiniciar.'}
+          </p>
+        )}
       </div>
+      </PcServerAdvancedSection>
 
       {/* Android-ONLY PC Server Configuration (never rendered on Desktop or Web/PWA) */}
-      {isAndroidEmbeddedApp() && <AndroidServerSettingsCard />}
+      {platform.isAndroidApk && <AndroidServerSettingsCard />}
 
       {/* Safe Mode & NSFW Content Lock */}
       <SafeModeSettingsSection />
@@ -461,7 +476,12 @@ export const SettingsView: React.FC = () => {
       <NotificationsSettingsSection />
 
       {/* Private Mobile Remote Access (Tailscale HTTPS Serve) */}
-      <TailscaleRemoteAccessCard variant="settings" />
+      <PcServerAdvancedSection
+        testId="settings-pc-tailscale-advanced"
+        title={isEn ? 'Advanced: PC Remote Access (Tailscale)' : 'Avançado: Acesso Remoto do PC (Tailscale)'}
+      >
+        <TailscaleRemoteAccessCard variant="settings" />
+      </PcServerAdvancedSection>
 
       {/* Offline Video Quality Preference */}
       <div className="glass-panel p-4 sm:p-6 rounded-3xl border border-border space-y-4">
@@ -661,7 +681,11 @@ export const SettingsView: React.FC = () => {
         </div>
       </div>
 
-      {/* Section 0: Secure API Keys & Cloud Connections */}
+      {/* Section 0 + 0.5: Host PC API Keys, Hugging Face & Local Ollama */}
+      <PcServerAdvancedSection
+        testId="settings-pc-ai-keys-advanced"
+        title={isEn ? 'Advanced: PC Server API Keys & Local AI (Ollama)' : 'Avançado: Chaves de API & IA Local (Ollama)'}
+      >
       <div className="glass-panel p-4 sm:p-6 rounded-3xl border border-border space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div>
@@ -1215,6 +1239,7 @@ export const SettingsView: React.FC = () => {
           </div>
         </div>
       </div>
+      </PcServerAdvancedSection>
 
       {/* Section 2: Audio, Sounds & Concentration Mode */}
       <div className="glass-panel p-4 sm:p-6 rounded-3xl border border-border space-y-4">
@@ -2204,7 +2229,11 @@ export const SettingsView: React.FC = () => {
         </div>
       </div>
 
-      {/* Section 5: Color Vision & On-Disk Metadata Maintenance (Fase 5 do Roadmap) */}
+      {/* Section 5: Color Vision & On-Disk Metadata Maintenance (Host PC disk operation) */}
+      <PcServerAdvancedSection
+        testId="settings-pc-palette-advanced"
+        title={isEn ? 'Advanced: PC Server Disk Palette Repair' : 'Avançado: Reparo de Paletas no Servidor PC'}
+      >
       <div className="glass-panel p-4 sm:p-6 rounded-3xl border border-border space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <h3 className="font-bold text-sm text-slate-100 flex items-center gap-2">
@@ -2267,6 +2296,7 @@ export const SettingsView: React.FC = () => {
           </div>
         )}
       </div>
+      </PcServerAdvancedSection>
     </div>
   );
 };

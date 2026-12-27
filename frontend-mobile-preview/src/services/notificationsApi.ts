@@ -81,6 +81,7 @@ export interface DispatchTestResponse {
   webPushSent: number;
   webPushPruned: number;
   ntfySent: boolean;
+  desktopOsSent?: boolean;
   errors?: string[];
 }
 
@@ -289,7 +290,7 @@ export const notificationsApi = {
     });
   },
 
-  sendTest(channel: 'web_push' | 'ntfy' | 'all' = 'all'): Promise<DispatchTestResponse> {
+  sendTest(channel: 'web_push' | 'ntfy' | 'desktop_os' | 'all' = 'all'): Promise<DispatchTestResponse> {
     return requestJson<DispatchTestResponse>('/api/notifications/test', {
       method: 'POST',
       body: JSON.stringify({ channel }),

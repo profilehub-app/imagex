@@ -7,11 +7,12 @@
  */
 
 import { MusicToggleSwitch } from './MusicToggleSwitch';
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Bell, BellOff, Moon } from 'lucide-react';
 import { useAppStore } from '../../../../store/useAppStore';
 import { useMusicStore } from '../../../../store/useMusicStore';
 import { translations } from '../../../../i18n/translations';
+import { useClientPlatform } from '../../../../services/clientPlatform';
 import {
   fetchMusicNotificationPreferences,
   getBrowserPushPermissionState,
@@ -21,6 +22,7 @@ import {
 } from '../../../../services/musicNotifications';
 
 export const MusicNotificationSettings: React.FC = () => {
+  const platform = useClientPlatform();
   const language = useAppStore((s) => s.settings.language || 'pt-BR') as 'pt-BR' | 'en-US';
   const savedArtists = useMusicStore((s) => s.savedArtists);
   const t = translations[language]?.musicHub || translations['pt-BR'].musicHub;
@@ -45,15 +47,37 @@ export const MusicNotificationSettings: React.FC = () => {
     refreshPrefs();
   }, [refreshPrefs, watchedArtistsCount]);
 
+  const recheckTimerRef = useRef<number | null>(null);
+
   useEffect(() => {
     if (typeof window === 'undefined') return undefined;
-    const onFocus = () => {
-      refreshPrefs();
-      setPushState(getBrowserPushPermissionState());
+    const scheduleRecheck = () => {
+      if (recheckTimerRef.current !== null) {
+        window.clearTimeout(recheckTimerRef.current);
+      }
+      recheckTimerRef.current = window.setTimeout(() => {
+        recheckTimerRef.current = null;
+        refreshPrefs();
+        if (!platform.isDesktopApp && !platform.isAndroidApk) {
+          setPushState(getBrowserPushPermissionState());
+        }
+      }, 250);
     };
-    window.addEventListener('focus', onFocus);
-    return () => window.removeEventListener('focus', onFocus);
-  }, [refreshPrefs]);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        scheduleRecheck();
+      }
+    };
+    window.addEventListener('focus', scheduleRecheck);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('focus', scheduleRecheck);
+      document.removeEventListener('visibilitychange', onVisibility);
+      if (recheckTimerRef.current !== null) {
+        window.clearTimeout(recheckTimerRef.current);
+      }
+    };
+  }, [refreshPrefs, platform.isDesktopApp, platform.isAndroidApk]);
 
   const handleUpdate = async (patch: Partial<MusicNotificationPreferences>) => {
     setSaving(true);
@@ -74,6 +98,14 @@ export const MusicNotificationSettings: React.FC = () => {
 
   const isQuiet = Boolean(prefs.musicQuietUntil && Date.parse(prefs.musicQuietUntil) > Date.now());
 
+  const showBrowserPushBtn =
+    !platform.isDesktopApp &&
+    !platform.isAndroidApk &&
+    platform.id !== 'ios_safari' &&
+    pushState !== 'unsupported' &&
+    pushState !== 'granted';
+  const notifT = (translations[language]?.notifications || translations['pt-BR']?.notifications) as Record<string, string | undefined>;
+
   return (
     <section className="rounded-2xl p-4 sm:p-5 bg-[var(--tl-surface-elevated,rgba(30,41,59,0.55))] border border-[var(--tl-border,rgba(148,163,184,0.16))] space-y-4">
       <div className="flex items-center justify-between gap-2">
@@ -81,7 +113,7 @@ export const MusicNotificationSettings: React.FC = () => {
           <Bell size={18} className="text-[var(--music-accent-strong)]" />
           <h3 className="text-base font-bold text-[var(--tl-text-primary,#f1f5f9)]">{nt.title}</h3>
         </div>
-        {pushState !== 'unsupported' && pushState !== 'granted' && (
+        {showBrowserPushBtn && (
           <button
             type="button"
             onClick={() => void requestBrowserPushPermission().then(setPushState)}
@@ -91,6 +123,11 @@ export const MusicNotificationSettings: React.FC = () => {
           </button>
         )}
       </div>
+      {platform.id === 'ios_safari' && notifT?.hintIosHomeScreen && (
+        <p className="text-xs leading-relaxed text-amber-300/90">
+          {notifT.hintIosHomeScreen}
+        </p>
+      )}
 
       <div className="space-y-3">
         {(

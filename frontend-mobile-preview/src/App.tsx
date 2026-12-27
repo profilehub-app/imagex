@@ -80,6 +80,7 @@ import { MusicDriveMode } from './components/music/player/MusicDriveMode';
 import { isOfflineAuthorizationExplicitlyDenied, SAFETY_HYDRATION_OFFLINE_GRACE_MS, resolveBootSurface, type SafetyConnection } from './services/offlineBootPolicy';
 import { canReadOfflineMusic, musicAccessChanged } from './services/musicApi';
 import { ANDROID_SERVER_CHANGED_EVENT, isAndroidEmbeddedApp, isIosStandalonePwa, isServerConfigured } from './services/apiBase';
+import { useClientPlatform } from './services/clientPlatform';
 import { AndroidServerStatusBanner } from './components/layout/AndroidServerStatusBanner';
 import { IosSecureContextNotice } from './components/layout/IosSecureContextNotice';
 import { OverlayNotificationsShell } from './components/layout/OverlayNotificationsShell';
@@ -263,6 +264,7 @@ const AppShell: React.FC<AppShellProps> = ({
   safetyTimeoutElapsed,
   safetyHydrate,
 }) => {
+  const clientPlatform = useClientPlatform();
   const {
     currentView,
     navigateToView,
@@ -1144,7 +1146,9 @@ const AppShell: React.FC<AppShellProps> = ({
       </ErrorBoundary>
       <FolderModal />
       <SafeModePinModal />
-      <CloseBehaviorModal />
+      {clientPlatform.isDesktopApp && clientPlatform.desktopWindowRole !== 'overlay' && (
+        <CloseBehaviorModal />
+      )}
       <AiChatDrawer />
       <AddToPlaylistModal />
       <AppShellCacheToast />

@@ -15,6 +15,7 @@ import {
   type DesktopOverlayConflictError,
 } from '../../services/desktopOverlayApi';
 import { useAppStore } from '../../store/useAppStore';
+import { useClientPlatform } from '../../services/clientPlatform';
 
 function formatKeyboardEventToBinding(e: KeyboardEvent): string | null {
   const rawKey = e.key;
@@ -83,6 +84,8 @@ function formatMouseEventToBinding(e: MouseEvent): string | null {
 }
 
 export const OverlayHotkeySettingsCard: React.FC = () => {
+  const platform = useClientPlatform();
+  const isWindowsDesktopApp = platform.id === 'windows_desktop_app';
   const language = useAppStore((s) => s.settings.language);
   const isEn = language === 'en-US';
 
@@ -98,6 +101,10 @@ export const OverlayHotkeySettingsCard: React.FC = () => {
   recordingRef.current = recording;
 
   const loadConfig = useCallback(async () => {
+    if (!isWindowsDesktopApp) {
+      setConfig(null);
+      return;
+    }
     try {
       const cfg = await desktopOverlayApi.getConfig();
       setConfig(cfg);
@@ -113,11 +120,12 @@ export const OverlayHotkeySettingsCard: React.FC = () => {
     } catch {
       setConfig(null);
     }
-  }, [isEn]);
+  }, [isEn, isWindowsDesktopApp]);
 
   useEffect(() => {
+    if (!isWindowsDesktopApp) return;
     void loadConfig();
-  }, [loadConfig]);
+  }, [loadConfig, isWindowsDesktopApp]);
 
   const applyCandidateBinding = useCallback(
     async (candidate: string) => {
@@ -258,6 +266,10 @@ export const OverlayHotkeySettingsCard: React.FC = () => {
       // Ignore if running in browser preview
     }
   };
+
+  if (!isWindowsDesktopApp || !config?.supported) {
+    return null;
+  }
 
   const currentBinding = config?.binding || 'Alt+N';
   const isMouseBind = config?.bindingType === 'mouse';

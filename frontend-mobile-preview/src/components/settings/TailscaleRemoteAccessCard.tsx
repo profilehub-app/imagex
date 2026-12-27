@@ -12,6 +12,8 @@ import {
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
 import { renderQrSvgString } from '../../services/musicQrSvg';
+import { useClientPlatform } from '../../services/clientPlatform';
+import { translations } from '../../i18n/translations';
 
 export interface TailscaleRemoteStatus {
   installed: boolean;
@@ -36,8 +38,10 @@ interface TailscaleRemoteAccessCardProps {
 export const TailscaleRemoteAccessCard: React.FC<TailscaleRemoteAccessCardProps> = ({
   variant = 'settings',
 }) => {
+  const platform = useClientPlatform();
   const language = useAppStore((s) => s.settings?.language || 'pt-BR');
   const isEn = language === 'en-US';
+  const notifT = (translations[language]?.notifications || translations['pt-BR']?.notifications) as Record<string, string | undefined>;
 
   const [status, setStatus] = useState<TailscaleRemoteStatus | null>(null);
   const [loading, setLoading] = useState(true);
@@ -46,11 +50,8 @@ export const TailscaleRemoteAccessCard: React.FC<TailscaleRemoteAccessCardProps>
   const [showQr, setShowQr] = useState(false);
   const [requestError, setRequestError] = useState<string | null>(null);
 
-  const isLocalHost = useMemo(() => {
-    if (typeof window === 'undefined') return true;
-    const h = window.location.hostname.toLowerCase();
-    return h === 'localhost' || h === '127.0.0.1' || h === '::1';
-  }, []);
+  const isLocalHost = platform.networkContext === 'loopback';
+  const canShowQr = !platform.isMobile && isLocalHost;
 
   const fetchStatus = useCallback(async () => {
     setLoading(true);
@@ -319,23 +320,31 @@ export const TailscaleRemoteAccessCard: React.FC<TailscaleRemoteAccessCardProps>
                 <span>{copied ? (isEn ? 'Copied!' : 'Copiado!') : (isEn ? 'Copy link' : 'Copiar link')}</span>
               </button>
 
-              <button
-                type="button"
-                onClick={() => setShowQr((prev) => !prev)}
-                aria-expanded={showQr}
-                className={`inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border px-3 text-xs font-bold cursor-pointer transition-colors ${
-                  showQr
-                    ? 'border-[var(--tl-accent-border,rgba(56,189,248,0.5))] bg-[var(--tl-accent-soft,rgba(56,189,248,0.16))] text-[var(--tl-accent-text-strong,#7dd3fc)]'
-                    : 'border-[var(--tl-border-strong,rgba(148,163,184,0.28))] text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))]'
-                }`}
-              >
-                <QrCode size={14} aria-hidden="true" />
-                <span>QR Code</span>
-              </button>
+              {canShowQr && (
+                <button
+                  type="button"
+                  onClick={() => setShowQr((prev) => !prev)}
+                  aria-expanded={showQr}
+                  className={`inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border px-3 text-xs font-bold cursor-pointer transition-colors ${
+                    showQr
+                      ? 'border-[var(--tl-accent-border,rgba(56,189,248,0.5))] bg-[var(--tl-accent-soft,rgba(56,189,248,0.16))] text-[var(--tl-accent-text-strong,#7dd3fc)]'
+                      : 'border-[var(--tl-border-strong,rgba(148,163,184,0.28))] text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))]'
+                  }`}
+                >
+                  <QrCode size={14} aria-hidden="true" />
+                  <span>QR Code</span>
+                </button>
+              )}
             </div>
           </div>
 
-          {showQr && qrDataUrl && (
+          {platform.isMobile && platform.networkContext === 'lan_http' && notifT?.tailscaleLanHint && (
+            <p className="text-xs leading-relaxed text-[var(--tl-text-secondary,#94a3b8)]">
+              {notifT.tailscaleLanHint}
+            </p>
+          )}
+
+          {canShowQr && showQr && qrDataUrl && (
             <div className="flex flex-col sm:flex-row items-center gap-4 rounded-2xl border border-[var(--tl-border,rgba(148,163,184,0.18))] bg-[var(--tl-bg,#0b0f19)]/80 p-4">
               <div className="rounded-xl bg-white p-2 shadow-sm shrink-0">
                 <img

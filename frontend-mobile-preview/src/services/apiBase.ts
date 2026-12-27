@@ -9,6 +9,7 @@
  * `window.ImageXAndroidBridge` (with localStorage fallback for browser-based simulation tests).
  */
 
+import { getClientPlatform } from './clientPlatform';
 import { isIosWebKit } from './musicAudioGraph';
 export { isIosWebKit };
 
@@ -91,30 +92,24 @@ export function isServerNotConfiguredError(err: unknown): boolean {
 
 export function isAndroidEmbeddedApp(): boolean {
   if (typeof window === 'undefined') return false;
-  try {
-    if (window.ImageXAndroidBridge && typeof window.ImageXAndroidBridge.isAndroidApp === 'function') {
-      if (window.ImageXAndroidBridge.isAndroidApp()) return true;
-    }
-  } catch {
-    // Ignore bridge invocation errors and check fallback flag.
-  }
-  return Boolean(window.__IMAGEX_ANDROID_APP__);
+  return getClientPlatform().isAndroidApk;
 }
 
 export function isStandalonePwa(): boolean {
   if (typeof window === 'undefined') return false;
-  const nav = window.navigator as Navigator & { standalone?: boolean };
-  return Boolean(nav.standalone || window.matchMedia?.('(display-mode: standalone)')?.matches);
+  return getClientPlatform().isStandalonePwa;
 }
 
 export function isIosStandalonePwa(): boolean {
   if (typeof window === 'undefined') return false;
-  return !isAndroidEmbeddedApp() && isIosWebKit() && isStandalonePwa();
+  const p = getClientPlatform();
+  return !p.isAndroidApk && p.isIos && p.isStandalonePwa;
 }
 
 export function isIosInsecureHttp(): boolean {
   if (typeof window === 'undefined') return false;
-  return !isAndroidEmbeddedApp() && isIosWebKit() && !window.isSecureContext;
+  const p = getClientPlatform();
+  return !p.isAndroidApk && p.isIos && !p.isSecureContext;
 }
 
 export function normalizeServerUrl(raw: string): string {

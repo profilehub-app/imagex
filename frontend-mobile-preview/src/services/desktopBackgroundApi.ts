@@ -5,14 +5,18 @@ export type DesktopBackgroundAction = 'show_window' | 'hide_to_tray' | 'quit';
 export interface DesktopBackgroundConfig {
   closeBehavior: DesktopCloseBehavior;
   startWithWindows: boolean;
+  startWithSystem?: boolean;
   desktopOsNotificationsEnabled: boolean;
   windowsSupported: boolean;
+  linuxSupported?: boolean;
+  osFamily?: string;
   desktopHostActive: boolean;
 }
 
 export interface DesktopBackgroundConfigUpdate {
   closeBehavior?: DesktopCloseBehavior;
   startWithWindows?: boolean;
+  startWithSystem?: boolean;
   desktopOsNotificationsEnabled?: boolean;
 }
 

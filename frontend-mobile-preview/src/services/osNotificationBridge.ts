@@ -8,11 +8,13 @@
 
 import type { NotificationCategory, ViewId } from '../types';
 import {
-  isAndroidEmbeddedApp,
   isIosStandalonePwa as detectIosStandalonePwa,
-  isStandalonePwa,
 } from './apiBase';
 import { getAppShellOfflineReadiness } from './appShellSw';
+import {
+  getClientPlatform,
+  showAndroidNativeNotification,
+} from './clientPlatform';
 import { notificationsApi, type DispatchClientEventPayload } from './notificationsApi';
 import { isSafeModeLocked, SAFE_MODE_SENSITIVE_VIEWS } from './safeModeRuntime';
 import {
@@ -41,10 +43,10 @@ export interface ImageXAndroidNotificationsBridge {
     category: string,
     tag: string,
     targetUrl: string,
-  ) => void;
+  ) => boolean | void;
   hasPermission?: () => boolean;
   requestPermission?: () => void;
-  setServerUrl?: (url: string) => void;
+  setServerUrl?: (url: string) => string | void;
 }
 
 declare global {
@@ -107,11 +109,7 @@ export function isIosStandalonePwa(): boolean {
 
 function detectIsIosDevice(): boolean {
   if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
-  if (isAndroidEmbeddedApp()) return false;
-  const ua = navigator.userAgent || '';
-  if (/iPhone|iPad|iPod/i.test(ua)) return true;
-  // iPadOS 13+ Safari reports a Macintosh UA with multi-touch support.
-  return /Macintosh/i.test(ua) && (navigator.maxTouchPoints || 0) > 1;
+  return getClientPlatform().isIos;
 }
 
 function stableHashHex(input: string): string {
@@ -184,13 +182,18 @@ export async function getIosNotificationDiagnostics(options?: {
   serverEndpoints?: string[];
 }): Promise<IosNotificationDiagnostics> {
   const hasBrowser = typeof window !== 'undefined' && typeof navigator !== 'undefined';
-  const isIos = detectIsIosDevice();
-  const standalone = isIos ? isIosStandalonePwa() : isStandalonePwa();
+  const platform = getClientPlatform();
+  const isIos = platform.isIos;
+  const standalone = platform.isStandalonePwa;
   const readiness = getAppShellOfflineReadiness();
   const isSecureContext = readiness.isSecureContext;
   const pushSupport = detectPushSupport();
   const permission: NotificationPermission | 'unsupported' =
-    hasBrowser && 'Notification' in window ? Notification.permission : 'unsupported';
+    platform.isDesktopApp || platform.isAndroidApk
+      ? 'unsupported'
+      : hasBrowser && 'Notification' in window
+        ? Notification.permission
+        : 'unsupported';
 
   let swRegistered = false;
   let currentEndpoint: string | null = null;
@@ -256,7 +259,13 @@ export async function dispatchOsNotification(event: OsNotificationEvent): Promis
   try {
     if (!event || event.silent) return;
     if (typeof window === 'undefined' || typeof navigator === 'undefined') return;
-    if (!isOsNotificationsEnabled()) return;
+
+    const platform = getClientPlatform();
+
+    // On Desktop App (PyWebView/WebView2), native OS notifications are governed solely
+    // by the Python backend (`desktopOsNotificationsEnabled`) — never let legacy
+    // browser `localStorage` (`osNotifEnabled`) silence them or fire duplicate Web API toasts.
+    if (!platform.isDesktopApp && !isOsNotificationsEnabled()) return;
 
     const safeLocked = isSafeModeLocked();
     if (safeLocked && event.isNsfw) return;
@@ -282,23 +291,22 @@ export async function dispatchOsNotification(event: OsNotificationEvent): Promis
       offlineKind: event.offlineKind,
     });
 
-    // Android APK native bridge takes priority so notifications appear natively without double toasts.
-    const androidBridge = window.ImageXAndroidNotifications;
-    if (androidBridge && typeof androidBridge.showNotification === 'function') {
-      try {
-        androidBridge.showNotification(title, message, category, tag, targetUrl);
-      } catch {
-        // Ignore Android bridge errors so app operations never break.
-      }
+    // Android APK native bridge takes priority (synchronous @JavascriptInterface).
+    if (platform.isAndroidApk || platform.hasAndroidNotifBridge) {
+      showAndroidNativeNotification(title, message, category, tag, targetUrl);
       if (!event.forceExternal) return;
     }
 
     const isVisible =
       typeof document === 'undefined' || document.visibilityState === 'visible';
     const isOfflineSave = Boolean(event.offlineKind);
-    const shouldDispatchExternal = !isVisible || Boolean(event.forceExternal);
+    // In Desktop App, skip local browser Notification API completely; only forward
+    // explicit `forceExternal` events to the backend dispatcher.
+    const shouldDispatchExternal = platform.isDesktopApp
+      ? Boolean(event.forceExternal)
+      : !isVisible || Boolean(event.forceExternal);
 
-    if (isVisible && !event.forceExternal) {
+    if (!platform.isDesktopApp && !platform.isAndroidApk && isVisible && !event.forceExternal) {
       const hasPermission = 'Notification' in window && Notification.permission === 'granted';
       if (hasPermission && window.isSecureContext && 'serviceWorker' in navigator) {
         try {

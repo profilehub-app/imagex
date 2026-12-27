@@ -1,3 +1,5 @@
+import { getClientPlatform } from './clientPlatform';
+
 export type PushSupportReason =
   | 'supported'
   | 'insecure_http'
@@ -11,6 +13,9 @@ export interface PushEnvironment {
   hasNotification: boolean;
   userAgent: string;
   isStandalone: boolean;
+  maxTouchPoints?: number;
+  isDesktopApp?: boolean;
+  isAndroidApk?: boolean;
 }
 
 export interface PushCapability {
@@ -28,23 +33,41 @@ function readBrowserEnvironment(): PushEnvironment {
       hasNotification: false,
       userAgent: '',
       isStandalone: false,
+      maxTouchPoints: 0,
+      isDesktopApp: false,
+      isAndroidApk: false,
     };
   }
-  const nav = navigator as Navigator & { standalone?: boolean };
-  const standaloneMedia =
-    typeof window.matchMedia === 'function' && window.matchMedia('(display-mode: standalone)').matches;
+  const platform = getClientPlatform();
   return {
-    isSecureContext: Boolean(window.isSecureContext),
+    isSecureContext: platform.isSecureContext,
     hasServiceWorker: 'serviceWorker' in navigator,
     hasPushManager: 'PushManager' in window,
     hasNotification: 'Notification' in window,
     userAgent: navigator.userAgent || '',
-    isStandalone: Boolean(nav.standalone || standaloneMedia),
+    isStandalone: platform.isStandalonePwa,
+    maxTouchPoints: navigator.maxTouchPoints || 0,
+    isDesktopApp: platform.isDesktopApp,
+    isAndroidApk: platform.isAndroidApk,
   };
 }
 
-function inferDeviceLabel(ua: string, isStandalone: boolean): string {
-  if (/iPhone|iPad|iPod/i.test(ua)) return isStandalone ? 'iOS PWA' : 'iOS Safari';
+function isIosUaOrIpadOs(ua: string, maxTouchPoints = 0): boolean {
+  return /iPhone|iPad|iPod/i.test(ua) || (/Macintosh/i.test(ua) && maxTouchPoints > 1);
+}
+
+function inferDeviceLabel(
+  ua: string,
+  isStandalone: boolean,
+  opts?: { maxTouchPoints?: number; isDesktopApp?: boolean; isAndroidApk?: boolean },
+): string {
+  if (opts?.isDesktopApp) {
+    if (/Linux/i.test(ua) && !/Windows/i.test(ua)) return 'Linux Desktop App';
+    if (/Macintosh|Mac OS X/i.test(ua)) return 'macOS Desktop App';
+    return 'Windows Desktop App';
+  }
+  if (opts?.isAndroidApk) return 'Android App';
+  if (isIosUaOrIpadOs(ua, opts?.maxTouchPoints ?? 0)) return isStandalone ? 'iOS PWA' : 'iOS Safari';
   if (/Android/i.test(ua)) return /Chrome/i.test(ua) ? 'Android Chrome' : 'Android Browser';
   if (/Macintosh|Mac OS X/i.test(ua)) return /Safari/i.test(ua) && !/Chrome/i.test(ua) ? 'macOS Safari' : 'macOS Browser';
   if (/Linux/i.test(ua)) return 'Linux Browser';
@@ -55,8 +78,18 @@ function inferDeviceLabel(ua: string, isStandalone: boolean): string {
 export function detectPushSupport(env?: PushEnvironment): PushCapability {
   const active = env ?? readBrowserEnvironment();
   const ua = active.userAgent || '';
-  const deviceLabel = inferDeviceLabel(ua, active.isStandalone);
-  const isIos = /iPhone|iPad|iPod/i.test(ua);
+  const maxTouchPoints = active.maxTouchPoints ?? 0;
+  const deviceLabel = inferDeviceLabel(ua, active.isStandalone, {
+    maxTouchPoints,
+    isDesktopApp: active.isDesktopApp,
+    isAndroidApk: active.isAndroidApk,
+  });
+
+  if (active.isDesktopApp || active.isAndroidApk) {
+    return { supported: false, reason: 'unsupported_webview', deviceLabel };
+  }
+
+  const isIos = isIosUaOrIpadOs(ua, maxTouchPoints);
 
   if (!active.isSecureContext) {
     return { supported: false, reason: 'insecure_http', deviceLabel };

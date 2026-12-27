@@ -6,6 +6,7 @@
 SPA React 18 / TypeScript 5.6 / Vite 6 / Tailwind CSS v3.4 (`frontend-mobile-preview/src/App.tsx`, 23 views hash-synced `#/<view>`, 15 stores Zustand) + PWA standalone (`frontend-mobile-preview/public/sw.js`, `frontend-mobile-preview/public/manifest.webmanifest`) + bundle embutido do APK Android e Overlay Windows (`#/overlay-notifications`).
 
 ## Reutilizar Obrigatoriamente (Fonte da Verdade)
+- **Plataforma do cliente (6+ ambientes, `INV-029`):** `frontend-mobile-preview/src/services/clientPlatform.ts` (`getClientPlatform`, `useClientPlatform`, `shouldCollapsePcServerControls`, `shouldHideKeyboardShortcuts`) e `frontend-mobile-preview/src/components/common/PcServerAdvancedSection.tsx`.
 - **URLs Android/Remoto & ambiente:** `frontend-mobile-preview/src/services/apiBase.ts` (`resolveApiUrl`, `isAndroidEmbeddedApp`, `isIosStandalonePwa`, `installAndroidFetchInterceptor`).
 - **Offline (OPFS / IDB):** `frontend-mobile-preview/src/services/videoOfflineDb.ts` + `frontend-mobile-preview/src/services/videoOfflineOpfsWorker.ts`, `frontend-mobile-preview/src/services/photoOfflineDb.ts`, `frontend-mobile-preview/src/services/musicOfflineDb.ts`, `frontend-mobile-preview/src/services/timelinePlaylistOffline.ts`.
 - **Concorrência HTTP/1.1 & Atividades:** `frontend-mobile-preview/src/services/networkPriorityGate.ts` (reserva sockets para áudio) e `frontend-mobile-preview/src/services/backgroundActivityStore.ts` (pub-sub sem ciclo de stores).
@@ -24,6 +25,7 @@ Nenhuma tela, modal, drawer ou player novo pode ser estático. Reaproveite o mot
 | Transições & Micro-interações | `getViewTransitionClass`, `getOpenAnimationClass`, `getDrawerAnimationClass`, `.cute-press`, `.cute-card-lift` | `frontend-mobile-preview/src/services/motionConfig.ts`, `frontend-mobile-preview/src/services/haptics.ts`, `docs/motion-system.md` |
 
 - **Armadilhas táteis:** nunca criar tela/modal/drawer estático ignorando `motionConfig.ts`/`motionGestures.ts`; nunca omitir `getEdgeBackGuardPx` em gestos horizontais (colide com o edge-back nativo do iOS Safari); nunca degradar animações mobile; sempre respeitar `isGlobalMotionDisabled()`.
+- **Checklist Mobile-First (`INV-029`):** projete e valide primeiro em `390×844` e `375×667`; consulte `useClientPlatform()` (nunca `bgConfig.windowsSupported` ou regex solta em `userAgent`); garanta alvos `>= 44×44px`, `env(safe-area-inset-*)`, `touch-action` explícito, zero vazamento de controles de PC/teclado/QR no touch e bump de `APP_SHELL_CACHE` em `frontend-mobile-preview/public/sw.js`.
 
 ## NÃO Fazer (Armadilhas Reais)
 - **Não** omitir `resolveApiUrl(...)` em `<img src>`, `<video src>` ou `<audio src>` — o interceptor `window.fetch` do Android APK só reescreve chamadas `fetch('/api/...')`.

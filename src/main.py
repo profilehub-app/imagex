@@ -4,6 +4,7 @@ Supports launching the web server or running CLI investigation on target URLs.
 """
 
 from datetime import datetime
+import json
 import multiprocessing
 import os
 from pathlib import Path
@@ -14,6 +15,7 @@ import traceback
 import argparse
 import asyncio
 import socket
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 import uvicorn
 
 if not getattr(sys, "frozen", False):
@@ -502,9 +504,56 @@ def main():
             _configure_windows_app_identity()
             desktop_api = DesktopApi()
 
+            def _resolve_desktop_os_key() -> str:
+                if sys.platform == "win32":
+                    return "windows"
+                if sys.platform == "darwin":
+                    return "macos"
+                if sys.platform.startswith("linux"):
+                    return "linux"
+                return "windows"
+
+            def _append_desktop_host_query(base_url: str, os_key: str, role: str) -> str:
+                parts = urlsplit(base_url)
+                query_pairs = [
+                    (k, v)
+                    for (k, v) in parse_qsl(parts.query, keep_blank_values=True)
+                    if k not in ("imagex_desktop", "imagex_role")
+                ]
+                query_pairs.append(("imagex_desktop", os_key))
+                query_pairs.append(("imagex_role", role))
+                path = parts.path or "/"
+                return urlunsplit((parts.scheme, parts.netloc, path, urlencode(query_pairs), parts.fragment))
+
+            def _build_host_bootstrap_js(os_key: str, role: str, app_version: str = "") -> str:
+                payload = json.dumps(
+                    {
+                        "platform": "desktop",
+                        "os": os_key,
+                        "windowRole": role,
+                        "hostVersion": app_version,
+                        "source": "pywebview_inject",
+                    },
+                    ensure_ascii=False,
+                )
+                return (
+                    "(function(){try{"
+                    f"var host={payload};"
+                    "window.__IMAGEX_HOST__=host;"
+                    "try{window.sessionStorage.setItem('imagex_desktop_host',JSON.stringify(host));}catch(_e){}"
+                    "try{window.dispatchEvent(new CustomEvent('imagex:host-ready',{detail:host}));}catch(_e){}"
+                    "}catch(_e){}})();"
+                )
+
+            desktop_os_key = _resolve_desktop_os_key()
+            try:
+                from src.server.server import APP_VERSION as _desktop_app_version
+            except Exception:
+                _desktop_app_version = ""
+
             win = webview.create_window(
                 title="IMAGEX - Media Suite",
-                url=f"http://127.0.0.1:{desktop_server.port}",
+                url=_append_desktop_host_query(f"http://127.0.0.1:{desktop_server.port}/", desktop_os_key, "main"),
                 width=1280,
                 height=800,
                 resizable=True,
@@ -523,7 +572,11 @@ def main():
                     # with zero visible ghost window on the Windows Desktop.
                     overlay_win = webview.create_window(
                         title="IMAGEX Overlay",
-                        url=f"http://127.0.0.1:{desktop_server.port}/#/overlay-notifications",
+                        url=_append_desktop_host_query(
+                            f"http://127.0.0.1:{desktop_server.port}/#/overlay-notifications",
+                            desktop_os_key,
+                            "overlay",
+                        ),
                         width=404,
                         height=840,
                         x=0,
@@ -562,9 +615,16 @@ def main():
             def _mark_gui_ready(*_args, **_kwargs) -> None:
                 gui_ready.set()
 
+            def _on_main_loaded(*_args, **_kwargs) -> None:
+                gui_ready.set()
+                try:
+                    win.evaluate_js(_build_host_bootstrap_js(desktop_os_key, "main", str(_desktop_app_version or "")))
+                except Exception:
+                    pass
+
             if hasattr(win, "events"):
                 if hasattr(win.events, "loaded"):
-                    win.events.loaded += _mark_gui_ready
+                    win.events.loaded += _on_main_loaded
                 if hasattr(win.events, "shown"):
                     win.events.shown += _mark_gui_ready
 
@@ -1479,6 +1539,13 @@ def main():
 
             def _on_overlay_loaded(*_args, **_kwargs) -> None:
                 overlay_loaded.set()
+                try:
+                    if overlay_win is not None:
+                        overlay_win.evaluate_js(
+                            _build_host_bootstrap_js(desktop_os_key, "overlay", str(_desktop_app_version or ""))
+                        )
+                except Exception:
+                    pass
                 _log_overlay_diag("overlay_event_loaded", f"warmed_up={overlay_state['warmed_up']} visible={overlay_state['visible']}")
                 _spawn_deferred_warmup("overlay_loaded")
 

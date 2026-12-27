@@ -44,6 +44,8 @@ import {
   setDesktopMusicLanAccess,
   updateLocalFolderApi,
 } from '../../../../services/musicApi';
+import { shouldHideKeyboardShortcuts, useClientPlatform } from '../../../../services/clientPlatform';
+import { PcServerAdvancedSection } from '../../../common/PcServerAdvancedSection';
 import { detectDefaultMusicMarket } from '../../../../services/musicMarket';
 import {
   listSubRegionsForMarket,
@@ -64,6 +66,8 @@ export const MusicPreferences: React.FC<MusicPreferencesProps> = ({
   onNavigate,
   onOpenShortcuts,
 }) => {
+  const platform = useClientPlatform();
+  const hideKeyboardShortcuts = shouldHideKeyboardShortcuts(platform);
   const language = useAppStore((s) => s.settings.language || 'pt-BR') as 'pt-BR' | 'en-US';
   const t = translations[language]?.musicHub || translations['pt-BR'].musicHub;
   const pr = t.preferences;
@@ -421,6 +425,7 @@ export const MusicPreferences: React.FC<MusicPreferencesProps> = ({
           </label>
 
           {/* Local Folders list connected to /api/music/local-folders */}
+          <PcServerAdvancedSection testId="music-pc-local-folders-advanced">
           <form onSubmit={(e) => void handleAddFolder(e)} className="flex flex-col sm:flex-row gap-2">
             <input
               type="text"
@@ -483,6 +488,7 @@ export const MusicPreferences: React.FC<MusicPreferencesProps> = ({
               ))}
             </div>
           )}
+          </PcServerAdvancedSection>
         </section>
 
         {/* 4. Display & Explicit Content */}
@@ -699,21 +705,25 @@ export const MusicPreferences: React.FC<MusicPreferencesProps> = ({
             {pairingFailed && <p role="status" className="text-sm text-rose-400">{t.connect.pairingCodeUnavailable}</p>}
           </div>
 
-          <TailscaleRemoteAccessCard variant="music" />
+          <PcServerAdvancedSection testId="music-pc-tailscale-advanced">
+            <TailscaleRemoteAccessCard variant="music" />
+          </PcServerAdvancedSection>
 
-          <div className="rounded-2xl p-4 bg-[var(--tl-surface-elevated,rgba(30,41,59,0.55))] border border-[var(--tl-border,rgba(148,163,184,0.16))] flex items-center justify-between gap-3">
-            <span className="text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)] inline-flex items-center gap-2">
-              <Keyboard size={16} className="text-[var(--music-accent-strong)]" />
-              {t.shortcuts.title}
-            </span>
-            <button
-              type="button"
-              onClick={onOpenShortcuts}
-              className="min-h-[38px] px-4 rounded-full text-xs font-bold border border-[var(--tl-border-strong,rgba(148,163,184,0.28))] text-[var(--tl-text-primary,#f1f5f9)]"
-            >
-              {pr.viewShortcutsBtn} (?)
-            </button>
-          </div>
+          {!hideKeyboardShortcuts && (
+            <div className="rounded-2xl p-4 bg-[var(--tl-surface-elevated,rgba(30,41,59,0.55))] border border-[var(--tl-border,rgba(148,163,184,0.16))] flex items-center justify-between gap-3">
+              <span className="text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)] inline-flex items-center gap-2">
+                <Keyboard size={16} className="text-[var(--music-accent-strong)]" />
+                {t.shortcuts.title}
+              </span>
+              <button
+                type="button"
+                onClick={onOpenShortcuts}
+                className="min-h-[38px] px-4 rounded-full text-xs font-bold border border-[var(--tl-border-strong,rgba(148,163,184,0.28))] text-[var(--tl-text-primary,#f1f5f9)]"
+              >
+                {pr.viewShortcutsBtn} (?)
+              </button>
+            </div>
+          )}
         </section>
       </div>
     </div>

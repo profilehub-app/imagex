@@ -1,6 +1,7 @@
 # IMAGEX — Arquitetura Permanente de UI/UX, Movimento "Híbrida Viva", Som e Anti-Regressão
 
 > **Identidade Central:** O **IMAGEX** é um app multiplataforma **animado e tátil** (**Windows Desktop + Android APK + iOS Safari PWA**). Animações fluidas, física de mola 120Hz e gestos de swipe nativos são parte **obrigatória** de todo o aplicativo (Music Hub, Profile Hub, Shorts, Extratores, Modais, Drawers, Players e Configurações) — nunca os omita ou degrade.
+> **Prioridade Mobile-First & Multiplataforma Adaptativo (`INV-029`):** Toda tela nasce para mobile (`390×844`/`375×667`) com visual limpo, gestos 120Hz e recursos nativos; consulte sempre `frontend-mobile-preview/src/services/clientPlatform.ts` (`useClientPlatform()`) separando `clientPlatform` de `serverHost` — nunca vaze controles de PC/Windows/teclado/QR no celular nem exiba erro Web Push `"Blocked"` no Desktop App/APK.
 
 > **Context & Harness Engineering:** Leia também [`AGENTS.context.md`](AGENTS.context.md), [`docs/motion-system.md`](docs/motion-system.md), [`docs/architecture/CAPABILITY_INDEX.md`](docs/architecture/CAPABILITY_INDEX.md) e [`docs/architecture/INVARIANTS_AND_ADRS.md`](docs/architecture/INVARIANTS_AND_ADRS.md).
 

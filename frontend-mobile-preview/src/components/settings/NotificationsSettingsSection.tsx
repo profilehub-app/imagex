@@ -44,7 +44,13 @@ import {
   type WatchEventRecord,
   type WatchTargetSummary,
 } from '../../services/notificationsApi';
-import { isAndroidEmbeddedApp, resolveApiUrl } from '../../services/apiBase';
+import { resolveApiUrl } from '../../services/apiBase';
+import {
+  hasAndroidNativeNotificationPermission,
+  requestAndroidNativeNotificationPermission,
+  showAndroidNativeNotification,
+  useClientPlatform,
+} from '../../services/clientPlatform';
 import {
   desktopBackgroundApi,
   type DesktopBackgroundConfig,
@@ -387,7 +393,9 @@ export const NotificationsSettingsSection: React.FC = () => {
   const pressCls = noAnim ? '' : `cute-press ${speedClass}`;
   const iconBtnCls = noAnim ? '' : `cute-press cute-icon-btn ${speedClass}`;
 
+  const platform = useClientPlatform();
   const sectionRef = useRef<HTMLElement>(null);
+  const permRecheckTimerRef = useRef<number | null>(null);
   const [config, setConfig] = useState<ServerNotificationsConfig | null>(null);
   const [health, setHealth] = useState<NotificationHealthResponse | null>(null);
   const [bgConfig, setBgConfig] = useState<DesktopBackgroundConfig | null>(null);
@@ -399,6 +407,9 @@ export const NotificationsSettingsSection: React.FC = () => {
   const [quietStart, setQuietStart] = useState('23:00');
   const [quietEnd, setQuietEnd] = useState('07:00');
   const [iosDiag, setIosDiag] = useState<IosNotificationDiagnostics | null>(null);
+  const [androidPermGranted, setAndroidPermGranted] = useState<boolean>(() =>
+    hasAndroidNativeNotificationPermission(),
+  );
   const [osNotifEnabled, setOsNotifEnabled] = useState<boolean>(() => isOsNotificationsEnabled());
   const [targets, setTargets] = useState<NormalizedTarget[]>([]);
   const [xSession, setXSession] = useState<{ connected: boolean; hasSavedProfile: boolean; tier: string } | null>(null);
@@ -417,6 +428,51 @@ export const NotificationsSettingsSection: React.FC = () => {
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
   const pushSupport = detectPushSupport();
+
+  const getPermissionUnblockHint = (): string => {
+    if (platform.isAndroidApk) return t.notifUnblockAndroidApk || t.iosPermissionDeniedMsg;
+    if (platform.isIos) return t.notifUnblockIosPwa || t.iosPermissionDeniedMsg;
+    if (platform.browserFamily === 'chrome') return t.notifUnblockChrome || t.notifUnblockUnknown;
+    if (platform.browserFamily === 'edge') return t.notifUnblockEdge || t.notifUnblockUnknown;
+    if (platform.browserFamily === 'firefox') return t.notifUnblockFirefox || t.notifUnblockUnknown;
+    if (platform.browserFamily === 'safari') return t.notifUnblockSafari || t.notifUnblockUnknown;
+    return t.notifUnblockUnknown || t.iosPermissionDeniedMsg;
+  };
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const schedulePermissionRecheck = () => {
+      if (permRecheckTimerRef.current !== null) {
+        window.clearTimeout(permRecheckTimerRef.current);
+      }
+      permRecheckTimerRef.current = window.setTimeout(() => {
+        permRecheckTimerRef.current = null;
+        if (platform.isAndroidApk) {
+          setAndroidPermGranted(hasAndroidNativeNotificationPermission());
+        } else if (!platform.isDesktopApp) {
+          void getIosNotificationDiagnostics({
+            serverEndpoints: subscriptions.map((s) => s.endpoint),
+          })
+            .then(setIosDiag)
+            .catch(() => undefined);
+        }
+      }, 250);
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        schedulePermissionRecheck();
+      }
+    };
+    window.addEventListener('focus', schedulePermissionRecheck);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('focus', schedulePermissionRecheck);
+      document.removeEventListener('visibilitychange', onVisibility);
+      if (permRecheckTimerRef.current !== null) {
+        window.clearTimeout(permRecheckTimerRef.current);
+      }
+    };
+  }, [platform.isAndroidApk, platform.isDesktopApp, subscriptions]);
 
   const triggerPulse = (msg?: string) => {
     setSavedPulse(true);
@@ -447,16 +503,19 @@ export const NotificationsSettingsSection: React.FC = () => {
 
   const refreshState = async () => {
     try {
+      const skipWebPushDiag = platform.isDesktopApp || platform.isAndroidApk;
       const [cfg, subs, endpoint, desktopBg, healthRes] = await Promise.all([
         notificationsApi.getConfig(),
         notificationsApi.listSubscriptions().catch(() => []),
-        getCurrentPushEndpoint(),
+        skipWebPushDiag ? Promise.resolve(null) : getCurrentPushEndpoint(),
         desktopBackgroundApi.getConfig().catch(() => null),
         notificationsApi.getHealth().catch(() => null),
       ]);
-      const diag = await getIosNotificationDiagnostics({
-        serverEndpoints: subs.map((s) => s.endpoint),
-      }).catch(() => null);
+      const diag = skipWebPushDiag
+        ? null
+        : await getIosNotificationDiagnostics({
+            serverEndpoints: subs.map((s) => s.endpoint),
+          }).catch(() => null);
       setConfig(cfg);
       setQuietStart(cfg.quietHoursStart || '23:00');
       setQuietEnd(cfg.quietHoursEnd || '07:00');
@@ -467,10 +526,15 @@ export const NotificationsSettingsSection: React.FC = () => {
       setSubscriptions(subs);
       setCurrentEndpoint(endpoint);
       setIosDiag(diag);
+      if (platform.isAndroidApk) {
+        setAndroidPermGranted(hasAndroidNativeNotificationPermission());
+      }
       void refreshTargets();
     } catch {
-      const diag = await getIosNotificationDiagnostics().catch(() => null);
-      if (diag) setIosDiag(diag);
+      if (!platform.isDesktopApp && !platform.isAndroidApk) {
+        const diag = await getIosNotificationDiagnostics().catch(() => null);
+        if (diag) setIosDiag(diag);
+      }
       // Backend might be offline during isolated preview
     }
   };
@@ -501,14 +565,23 @@ export const NotificationsSettingsSection: React.FC = () => {
   };
 
   const patchDesktopBg = async (updates: DesktopBackgroundConfigUpdate) => {
+    const prevConfig = bgConfig;
     setBusy(true);
     soundEffects.click(settings.soundEnabled);
+    if (prevConfig) {
+      setBgConfig({ ...prevConfig, ...updates });
+    }
     try {
       const updated = await desktopBackgroundApi.updateConfig(updates);
       setBgConfig(updated);
       triggerPulse(t.desktopBgSavedNotice);
     } catch (err) {
-      setStatusMessage(err instanceof Error ? err.message : t.desktopBgSaveError);
+      if (prevConfig) setBgConfig(prevConfig);
+      const fallbackErr =
+        updates.desktopOsNotificationsEnabled !== undefined
+          ? t.notifDesktopToggleError || t.desktopBgSaveError
+          : t.desktopBgSaveError;
+      setStatusMessage(err instanceof Error && err.message ? `${fallbackErr} (${err.message})` : fallbackErr);
     } finally {
       setBusy(false);
     }
@@ -564,7 +637,7 @@ export const NotificationsSettingsSection: React.FC = () => {
       setIosDiag(res.diagnostics);
       if (!res.ok) {
         if (res.error === 'permission_denied') {
-          setStatusMessage(t.iosPermissionDeniedMsg);
+          setStatusMessage(getPermissionUnblockHint());
         } else if (res.error === 'insecure_http') {
           setStatusMessage(t.hintInsecureHttp);
         } else if (res.error === 'ios_needs_homescreen') {
@@ -582,18 +655,70 @@ export const NotificationsSettingsSection: React.FC = () => {
     }
   };
 
-  const handleSendTest = async (channel: 'web_push' | 'ntfy' | 'all') => {
+  const handleAndroidNativeTest = () => {
+    soundEffects.click(settings.soundEnabled);
+    const permitted = hasAndroidNativeNotificationPermission();
+    setAndroidPermGranted(permitted);
+    if (!permitted) {
+      requestAndroidNativeNotificationPermission();
+      setStatusMessage(t.notifUnblockAndroidApk || t.iosPermissionDeniedMsg);
+      return;
+    }
+    const isPt = settings.language !== 'en-US';
+    const shown = showAndroidNativeNotification(
+      isPt ? 'Teste do ImageX' : 'ImageX Test Alert',
+      isPt
+        ? 'Notificações nativas do Android funcionando corretamente.'
+        : 'Native Android notifications are working properly.',
+      'local',
+      `imagex-android-test-${Date.now()}`,
+      '/#/settings',
+    );
+    setStatusMessage(shown ? (t.notifTestAndroidNativeSent || t.testSentOk) : (t.notifUnblockAndroidApk || t.testSentFail));
+  };
+
+  const handleSendTest = async (channel: 'web_push' | 'ntfy' | 'desktop_os' | 'all') => {
     setBusy(true);
     soundEffects.click(settings.soundEnabled);
     try {
+      let androidLocalShown = false;
+      if (platform.isAndroidApk && channel === 'all') {
+        if (hasAndroidNativeNotificationPermission()) {
+          const isPt = settings.language !== 'en-US';
+          androidLocalShown = showAndroidNativeNotification(
+            isPt ? 'Teste do ImageX' : 'ImageX Test Alert',
+            isPt
+              ? 'Notificações nativas do Android funcionando corretamente.'
+              : 'Native Android notifications are working properly.',
+            'local',
+            `imagex-android-test-${Date.now()}`,
+            '/#/settings',
+          );
+        }
+      }
       const res = await notificationsApi.sendTest(channel);
+      const desktopSent = Boolean(res.desktopOsSent);
+      const webSent = (res.webPushSent ?? 0) > 0;
+      const ntfySent = Boolean(res.ntfySent);
       const delivered =
-        channel === 'web_push'
-          ? res.webPushSent > 0
-          : channel === 'ntfy'
-            ? res.ntfySent
-            : res.webPushSent > 0 || res.ntfySent;
-      setStatusMessage(delivered ? t.testSentOk : res.errors?.[0] || t.testSentFail);
+        channel === 'desktop_os'
+          ? desktopSent
+          : channel === 'web_push'
+            ? webSent
+            : channel === 'ntfy'
+              ? ntfySent
+              : desktopSent || webSent || ntfySent || androidLocalShown;
+      if (delivered) {
+        if (channel === 'desktop_os' || (desktopSent && !webSent && !ntfySent && !androidLocalShown)) {
+          setStatusMessage(t.notifTestDesktopOsSent || t.testSentOk);
+        } else if (androidLocalShown && !webSent && !ntfySent) {
+          setStatusMessage(t.notifTestAndroidNativeSent || t.testSentOk);
+        } else {
+          setStatusMessage(t.testSentOk);
+        }
+      } else {
+        setStatusMessage(res.errors?.[0] || t.testSentFail);
+      }
     } catch (err) {
       setStatusMessage(err instanceof Error ? err.message : t.testSentFail);
     } finally {
@@ -770,18 +895,15 @@ export const NotificationsSettingsSection: React.FC = () => {
   };
 
   const bgConfigAny = bgConfig as (DesktopBackgroundConfig & { linuxSupported?: boolean; osFamily?: string }) | null;
-  const isAndroidApkHost =
-    typeof window !== 'undefined' && (isAndroidEmbeddedApp() || Boolean(window.ImageXAndroidNotifications));
-  const isIosPwaHost = Boolean(iosDiag?.isIos && iosDiag?.isStandalonePwa);
-  const isTailscaleHost =
-    typeof window !== 'undefined' &&
-    (/\.ts\.net$/i.test(window.location.hostname || '') || (window.isSecureContext && window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1'));
+  const isAndroidApkHost = platform.isAndroidApk;
+  const isIosPwaHost = platform.id === 'ios_pwa';
+  const isTailscaleHost = platform.networkContext === 'tailscale';
   const hostBadges: Array<{ id: string; label: string; active: boolean }> = [
-    ...(bgConfigAny?.windowsSupported ? [{ id: 'windows', label: t.healthHostWindows, active: Boolean(bgConfigAny.desktopHostActive) }] : []),
-    ...(bgConfigAny?.linuxSupported || bgConfigAny?.osFamily === 'linux' ? [{ id: 'linux', label: t.healthHostLinux, active: Boolean(bgConfigAny?.desktopHostActive) }] : []),
+    ...(platform.id === 'windows_desktop_app' ? [{ id: 'windows', label: t.healthHostWindows, active: Boolean(bgConfigAny?.desktopHostActive ?? true) }] : []),
+    ...(platform.id === 'linux_desktop_app' ? [{ id: 'linux', label: t.healthHostLinux, active: Boolean(bgConfigAny?.desktopHostActive ?? true) }] : []),
     ...(isTailscaleHost ? [{ id: 'tailscale', label: t.healthHostTailscale, active: true }] : []),
     ...(isIosPwaHost ? [{ id: 'ios-pwa', label: t.healthHostIosPwa, active: Boolean(iosDiag?.hasActiveSubscription) }] : []),
-    ...(isAndroidApkHost ? [{ id: 'android-apk', label: t.healthHostAndroidApk, active: true }] : []),
+    ...(isAndroidApkHost ? [{ id: 'android-apk', label: t.healthHostAndroidApk, active: androidPermGranted }] : []),
   ];
   if (hostBadges.length === 0) {
     hostBadges.push({
@@ -793,14 +915,20 @@ export const NotificationsSettingsSection: React.FC = () => {
 
   const isPublicNtfy = /^https:\/\/ntfy\.sh\/?$/i.test(ntfyServerUrl.trim());
   const isSubscribedThisDevice = Boolean(currentEndpoint);
-  const isIosDevice = Boolean(iosDiag?.isIos);
+  const isIosDevice = platform.isIos;
   const diagTitle = isIosDevice ? t.iosDiagTitle : t.deviceDiagTitle;
   const diagDesc = isIosDevice ? t.iosDiagDesc : t.deviceDiagDesc;
   const diagEnableLabel = isSubscribedThisDevice || iosDiag?.hasActiveSubscription
     ? (isIosDevice ? t.iosEnabledBtn : t.deviceEnabledBtn)
     : (isIosDevice ? t.iosEnableBtn : t.deviceEnableBtn);
   const diagNtfyFallbackDesc = isIosDevice ? t.iosNtfyFallbackDesc : t.deviceNtfyFallbackDesc;
-  const platformChecklist = [
+  const permStatusText =
+    iosDiag?.permission === 'granted'
+      ? (t.notifPermGranted || t.iosStatusOk)
+      : iosDiag?.permission === 'denied'
+        ? (t.notifPermDenied || t.iosStatusBlocked)
+        : (t.notifPermDefault || t.iosStatusPending);
+  const platformChecklist: Array<{ id: string; label: string; state: 'ok' | 'pending' | 'warn'; statusText?: string }> = [
     ...(isIosDevice
       ? [
           {
@@ -817,7 +945,7 @@ export const NotificationsSettingsSection: React.FC = () => {
     },
     {
       id: 'permission',
-      label: isIosDevice ? t.iosCheckPermission : t.deviceCheckPermission,
+      label: t.notifPermStatusLabel || (isIosDevice ? t.iosCheckPermission : t.deviceCheckPermission),
       state: (
         iosDiag?.permission === 'granted'
           ? 'ok'
@@ -825,6 +953,7 @@ export const NotificationsSettingsSection: React.FC = () => {
             ? 'warn'
             : 'pending'
       ) as 'ok' | 'pending' | 'warn',
+      statusText: permStatusText,
     },
     {
       id: 'subscription',
@@ -1412,8 +1541,8 @@ export const NotificationsSettingsSection: React.FC = () => {
         )}
       </div>
 
-      {/* In-Game Desktop Overlay Shortcut & Mouse Keybind */}
-      <OverlayHotkeySettingsCard />
+      {/* In-Game Desktop Overlay Shortcut & Mouse Keybind (Windows Desktop App ONLY) */}
+      {platform.id === 'windows_desktop_app' && <OverlayHotkeySettingsCard />}
 
       {/* Cross-Platform Delivery Channels */}
       <div className="space-y-3">
@@ -1421,89 +1550,125 @@ export const NotificationsSettingsSection: React.FC = () => {
           {t.deliveryHeading}
         </div>
 
-        {/* Built-in Web Push */}
-        <div className="rounded-2xl safe-surface-card border border-border p-3.5 space-y-3">
-          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
-            <div className="min-w-0 space-y-1">
-              <div className="text-xs font-bold text-[var(--text-primary)] flex items-center gap-1.5">
-                <Smartphone size={13} className="text-brand-400 shrink-0" aria-hidden="true" />
-                <span>{t.webPushTitle}</span>
+        {/* 1. Desktop App Native OS Notifications (Windows / Linux) — single authoritative switch, zero false WebView2 Blocked alarm */}
+        {platform.isDesktopApp && (
+          <div
+            data-testid="desktop-native-notifications-card"
+            className="rounded-2xl safe-surface-card border border-border p-3.5 space-y-3"
+          >
+            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+              <div className="min-w-0 space-y-1">
+                <div className="text-xs font-bold text-[var(--text-primary)] flex items-center gap-1.5">
+                  <Monitor size={13} className="text-brand-400 shrink-0" aria-hidden="true" />
+                  <span>
+                    {platform.id === 'linux_desktop_app'
+                      ? (t.notifLinuxCardTitle || t.desktopBgOsNotifTitle)
+                      : (t.notifDesktopCardTitle || t.desktopBgOsNotifTitle)}
+                  </span>
+                </div>
+                <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                  {t.notifDesktopCardDesc || t.desktopBgOsNotifDesc}
+                </p>
               </div>
-              <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">{t.webPushDesc}</p>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleSendTest('desktop_os')}
+                className={`inline-flex items-center justify-center gap-1.5 h-9 px-3 rounded-xl bg-surface border border-border text-xs font-semibold leading-tight text-[var(--text-primary)] hover:border-brand-500/40 cursor-pointer disabled:opacity-50 transition-colors shrink-0 ${iconBtnCls}`.trim()}
+              >
+                <Send size={12} className="shrink-0" />
+                <span>{t.iosSendTestBtn}</span>
+              </button>
             </div>
 
-            {pushSupport.supported && isSubscribedThisDevice && (
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleToggleWebPush()}
-                  className={`inline-flex items-center justify-center gap-1.5 h-9 px-3 rounded-xl bg-surface border border-border text-xs font-bold leading-tight text-[var(--text-primary)] hover:border-rose-500/40 shadow cursor-pointer disabled:opacity-50 ${iconBtnCls}`.trim()}
-                >
-                  <span>{t.disableWebPush}</span>
-                </button>
+            {bgConfig && (
+              <NotificationSwitchRow
+                icon={<BellRing size={13} />}
+                label={platform.id === 'linux_desktop_app' ? (t.notifLinuxCardTitle || t.desktopBgOsNotifTitle) : (t.notifDesktopCardTitle || t.desktopBgOsNotifTitle)}
+                description={t.desktopBgOsNotifDesc}
+                checked={Boolean(bgConfig.desktopOsNotificationsEnabled)}
+                disabled={busy}
+                noAnim={noAnim}
+                speedClass={speedClass}
+                onToggle={(next) => void patchDesktopBg({ desktopOsNotificationsEnabled: next })}
+              />
+            )}
+
+            {subscriptions.length > 0 && (
+              <div className="pt-2 border-t border-border/70 space-y-1.5">
+                <div className="text-[10.5px] font-semibold text-[var(--text-muted)]">
+                  {t.notifPushRemoteListTitle || t.subscribedDevicesTitle} ({subscriptions.length})
+                </div>
+                <div className="space-y-1">
+                  {subscriptions.map((sub) => (
+                    <div
+                      key={sub.endpoint}
+                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-surface border border-border text-[11px]"
+                    >
+                      <span className="font-medium text-[var(--text-primary)] truncate">
+                        {sub.deviceLabel || 'Browser'}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleRemoveSubscription(sub.endpoint)}
+                        className={`inline-flex items-center gap-1 text-[10.5px] text-[var(--text-muted)] hover:text-rose-400 cursor-pointer ${pressCls}`.trim()}
+                      >
+                        <Trash2 size={11} />
+                        <span>{t.removeDevice}</span>
+                      </button>
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
           </div>
+        )}
 
-          <NotificationSwitchRow
-            icon={<BellRing size={13} />}
-            label={t.osNotifMasterTitle}
-            description={t.osNotifMasterDesc}
-            checked={osNotifEnabled}
-            noAnim={noAnim}
-            speedClass={speedClass}
-            onToggle={handleToggleOsNotifMaster}
-          />
-
-          {!pushSupport.supported && !iosDiag?.needsNtfyFallback && (
-            <p className="text-[11px] text-amber-400 leading-relaxed">
-              {pushSupport.reason === 'ios_needs_homescreen'
-                ? t.hintIosHomeScreen
-                : t.hintUnsupportedWebview}
-            </p>
-          )}
-
-          {isSubscribedThisDevice && osNotifEnabled && (
-            <div className="text-[11px] text-emerald-400 font-medium">{t.webPushActive}</div>
-          )}
-
-          {/* Platform-Adaptive Native Notifications Diagnostics & Actions */}
+        {/* 2. Android Native APK Notifications Card */}
+        {platform.isAndroidApk && (
           <div
-            data-testid="ios-notification-diagnostics"
-            className="rounded-xl bg-surface/60 border border-border p-3 space-y-3"
+            data-testid="android-native-notifications-card"
+            className="rounded-2xl safe-surface-card border border-border p-3.5 space-y-3"
           >
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-              <div className="min-w-0 space-y-0.5">
-                <div className="text-[11.5px] font-bold text-[var(--text-primary)] flex items-center gap-1.5">
-                  <Smartphone size={12} className="text-brand-400 shrink-0" aria-hidden="true" />
-                  <span>{diagTitle}</span>
+            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+              <div className="min-w-0 space-y-1">
+                <div className="text-xs font-bold text-[var(--text-primary)] flex items-center gap-1.5">
+                  <Smartphone size={13} className="text-brand-400 shrink-0" aria-hidden="true" />
+                  <span>{t.notifAndroidCardTitle || t.osNotifMasterTitle}</span>
+                  <span
+                    className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                      androidPermGranted
+                        ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                        : 'bg-amber-500/15 border-amber-500/35 text-amber-300'
+                    }`}
+                  >
+                    {androidPermGranted ? (t.notifPermGranted || t.iosStatusOk) : (t.notifPermDenied || t.iosStatusBlocked)}
+                  </span>
                 </div>
                 <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
-                  {diagDesc}
+                  {t.notifAndroidCardDesc || t.osNotifMasterDesc}
                 </p>
               </div>
-
               <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {!androidPermGranted && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      requestAndroidNativeNotificationPermission();
+                      setStatusMessage(t.notifUnblockAndroidApk || t.iosPermissionDeniedMsg);
+                    }}
+                    className={`inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3.5 rounded-xl bg-brand-600 hover:bg-brand-500 text-xs font-bold text-white shadow cursor-pointer ${iconBtnCls}`.trim()}
+                  >
+                    <BellRing size={13} className="shrink-0" />
+                    <span>{t.deviceEnableBtn}</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={() => void handleEnableIosNotifications()}
-                  className={`inline-flex items-center justify-center gap-1.5 h-9 px-3 rounded-xl text-xs font-bold leading-tight border cursor-pointer disabled:opacity-50 transition-colors ${
-                    (isSubscribedThisDevice || iosDiag?.hasActiveSubscription) && osNotifEnabled
-                      ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300 hover:bg-emerald-500/20'
-                      : 'bg-brand-600 hover:bg-brand-500 border-transparent text-white shadow'
-                  } ${iconBtnCls}`.trim()}
-                >
-                  <BellRing size={13} className="shrink-0" />
-                  <span>{diagEnableLabel}</span>
-                </button>
-
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleSendTest('all')}
-                  className={`inline-flex items-center justify-center gap-1.5 h-9 px-3 rounded-xl bg-surface border border-border text-xs font-semibold leading-tight text-[var(--text-primary)] hover:border-brand-500/40 cursor-pointer disabled:opacity-50 transition-colors ${iconBtnCls}`.trim()}
+                  onClick={handleAndroidNativeTest}
+                  className={`inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3.5 rounded-xl bg-surface border border-border text-xs font-semibold text-[var(--text-primary)] hover:border-brand-500/40 cursor-pointer disabled:opacity-50 ${iconBtnCls}`.trim()}
                 >
                   <Send size={12} className="shrink-0" />
                   <span>{t.iosSendTestBtn}</span>
@@ -1511,95 +1676,243 @@ export const NotificationsSettingsSection: React.FC = () => {
               </div>
             </div>
 
-            {!osNotifEnabled && (
-              <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
-                {t.osNotifPausedHint}
+            {!androidPermGranted && (
+              <p className="text-[11px] leading-relaxed text-amber-300/90">
+                {t.notifUnblockAndroidApk}
               </p>
             )}
 
-            {iosDiag?.needsNtfyFallback && (
-              <div
-                role="note"
-                className="flex items-start gap-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 p-2.5"
-              >
-                <AlertTriangle size={14} className="text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
-                <div className="min-w-0 space-y-0.5">
-                  <div className="text-[11px] font-bold text-amber-300">{t.iosNtfyFallbackTitle}</div>
-                  <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
-                    {diagNtfyFallbackDesc}
-                  </p>
+            {subscriptions.length > 0 && (
+              <div className="pt-2 border-t border-border/70 space-y-1.5">
+                <div className="text-[10.5px] font-semibold text-[var(--text-muted)]">
+                  {t.notifPushRemoteListTitle || t.subscribedDevicesTitle} ({subscriptions.length})
+                </div>
+                <div className="space-y-1">
+                  {subscriptions.map((sub) => (
+                    <div
+                      key={sub.endpoint}
+                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-surface border border-border text-[11px]"
+                    >
+                      <span className="font-medium text-[var(--text-primary)] truncate">
+                        {sub.deviceLabel || 'Browser'}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleRemoveSubscription(sub.endpoint)}
+                        className={`inline-flex items-center gap-1 text-[10.5px] text-[var(--text-muted)] hover:text-rose-400 cursor-pointer ${pressCls}`.trim()}
+                      >
+                        <Trash2 size={11} />
+                        <span>{t.removeDevice}</span>
+                      </button>
+                    </div>
+                  ))}
                 </div>
               </div>
             )}
-
-            <ul
-              className={`grid grid-cols-1 sm:grid-cols-2 gap-2 transition-opacity ${osNotifEnabled ? '' : 'opacity-60'}`.trim()}
-              aria-label={diagTitle}
-            >
-              {platformChecklist.map((item) => (
-                <li
-                  key={item.id}
-                  className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-surface border border-border text-[11px]"
-                >
-                  <span className="flex items-center gap-1.5 min-w-0 text-[var(--text-primary)]">
-                    {item.state === 'ok' ? (
-                      <CheckCircle2 size={13} className="text-emerald-400 shrink-0" aria-hidden="true" />
-                    ) : item.state === 'warn' ? (
-                      <XCircle size={13} className="text-amber-400 shrink-0" aria-hidden="true" />
-                    ) : (
-                      <Clock size={13} className="text-[var(--text-muted)] shrink-0" aria-hidden="true" />
-                    )}
-                    <span className="truncate">{item.label}</span>
-                  </span>
-                  <span
-                    className={`text-[10px] font-bold shrink-0 ${
-                      item.state === 'ok'
-                        ? 'text-emerald-400'
-                        : item.state === 'warn'
-                          ? 'text-amber-400'
-                          : 'text-[var(--text-muted)]'
-                    }`}
-                  >
-                    {item.state === 'ok'
-                      ? t.iosStatusOk
-                      : item.state === 'warn'
-                        ? t.iosStatusBlocked
-                        : t.iosStatusPending}
-                  </span>
-                </li>
-              ))}
-            </ul>
           </div>
+        )}
 
-          {subscriptions.length > 0 && (
-            <div className="pt-2 border-t border-border/70 space-y-1.5">
-              <div className="text-[10.5px] font-semibold text-[var(--text-muted)]">
-                {t.subscribedDevicesTitle} ({subscriptions.length})
+        {/* 3. Built-in Browser / PWA Web Push (Desktop Browser, Android Web/PWA, iOS Safari/PWA) */}
+        {!platform.isDesktopApp && !platform.isAndroidApk && (
+          <div className="rounded-2xl safe-surface-card border border-border p-3.5 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+              <div className="min-w-0 space-y-1">
+                <div className="text-xs font-bold text-[var(--text-primary)] flex items-center gap-1.5">
+                  <Smartphone size={13} className="text-brand-400 shrink-0" aria-hidden="true" />
+                  <span>{t.webPushTitle}</span>
+                </div>
+                <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">{t.webPushDesc}</p>
               </div>
-              <div className="space-y-1">
-                {subscriptions.map((sub) => (
-                  <div
-                    key={sub.endpoint}
-                    className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-surface border border-border text-[11px]"
+
+              {pushSupport.supported && isSubscribedThisDevice && (
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleToggleWebPush()}
+                    className={`inline-flex items-center justify-center gap-1.5 h-9 px-3 rounded-xl bg-surface border border-border text-xs font-bold leading-tight text-[var(--text-primary)] hover:border-rose-500/40 shadow cursor-pointer disabled:opacity-50 ${iconBtnCls}`.trim()}
                   >
-                    <span className="font-medium text-[var(--text-primary)] truncate">
-                      {sub.deviceLabel || 'Browser'}
-                    </span>
+                    <span>{t.disableWebPush}</span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {platform.id !== 'ios_safari' && (
+              <NotificationSwitchRow
+                icon={<BellRing size={13} />}
+                label={t.osNotifMasterTitle}
+                description={t.osNotifMasterDesc}
+                checked={osNotifEnabled}
+                noAnim={noAnim}
+                speedClass={speedClass}
+                onToggle={handleToggleOsNotifMaster}
+              />
+            )}
+
+            {!pushSupport.supported && !iosDiag?.needsNtfyFallback && (
+              <p className="text-[11px] text-amber-400 leading-relaxed">
+                {platform.id === 'ios_safari' || pushSupport.reason === 'ios_needs_homescreen'
+                  ? t.hintIosHomeScreen
+                  : t.hintUnsupportedWebview}
+              </p>
+            )}
+
+            {isSubscribedThisDevice && osNotifEnabled && (
+              <div className="text-[11px] text-emerald-400 font-medium">{t.webPushActive}</div>
+            )}
+
+            {/* Platform-Adaptive Native Notifications Diagnostics & Actions */}
+            <div
+              data-testid="ios-notification-diagnostics"
+              className="rounded-xl bg-surface/60 border border-border p-3 space-y-3"
+            >
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div className="min-w-0 space-y-0.5">
+                  <div className="text-[11.5px] font-bold text-[var(--text-primary)] flex items-center gap-1.5">
+                    <Smartphone size={12} className="text-brand-400 shrink-0" aria-hidden="true" />
+                    <span>{diagTitle}</span>
+                  </div>
+                  <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                    {diagDesc}
+                  </p>
+                </div>
+
+                {platform.id !== 'ios_safari' && (
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
                     <button
                       type="button"
                       disabled={busy}
-                      onClick={() => void handleRemoveSubscription(sub.endpoint)}
-                      className={`inline-flex items-center gap-1 text-[10.5px] text-[var(--text-muted)] hover:text-rose-400 cursor-pointer ${pressCls}`.trim()}
+                      onClick={() => void handleEnableIosNotifications()}
+                      className={`inline-flex items-center justify-center gap-1.5 h-9 px-3 rounded-xl text-xs font-bold leading-tight border cursor-pointer disabled:opacity-50 transition-colors ${
+                        (isSubscribedThisDevice || iosDiag?.hasActiveSubscription) && osNotifEnabled
+                          ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300 hover:bg-emerald-500/20'
+                          : 'bg-brand-600 hover:bg-brand-500 border-transparent text-white shadow'
+                      } ${iconBtnCls}`.trim()}
                     >
-                      <Trash2 size={11} />
-                      <span>{t.removeDevice}</span>
+                      <BellRing size={13} className="shrink-0" />
+                      <span>{diagEnableLabel}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleSendTest('all')}
+                      className={`inline-flex items-center justify-center gap-1.5 h-9 px-3 rounded-xl bg-surface border border-border text-xs font-semibold leading-tight text-[var(--text-primary)] hover:border-brand-500/40 cursor-pointer disabled:opacity-50 transition-colors ${iconBtnCls}`.trim()}
+                    >
+                      <Send size={12} className="shrink-0" />
+                      <span>{t.iosSendTestBtn}</span>
                     </button>
                   </div>
-                ))}
+                )}
               </div>
+
+              {iosDiag?.permission === 'denied' && (
+                <p className="text-[11px] leading-relaxed text-amber-300/90">
+                  {getPermissionUnblockHint()}
+                </p>
+              )}
+
+              {platform.id !== 'ios_safari' && !osNotifEnabled && (
+                <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                  {t.osNotifPausedHint}
+                </p>
+              )}
+
+              {iosDiag?.needsNtfyFallback && (
+                <div
+                  role="note"
+                  className="flex items-start gap-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 p-2.5"
+                >
+                  <AlertTriangle size={14} className="text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="text-[11px] font-bold text-amber-300">{t.iosNtfyFallbackTitle}</div>
+                    <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                      {diagNtfyFallbackDesc}
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              <ul
+                className={`grid grid-cols-1 sm:grid-cols-2 gap-2 transition-opacity ${osNotifEnabled ? '' : 'opacity-60'}`.trim()}
+                aria-label={diagTitle}
+              >
+                {platformChecklist.map((item) => (
+                  <li
+                    key={item.id}
+                    className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-surface border border-border text-[11px]"
+                  >
+                    <span className="flex items-center gap-1.5 min-w-0 text-[var(--text-primary)]">
+                      {item.state === 'ok' ? (
+                        <CheckCircle2 size={13} className="text-emerald-400 shrink-0" aria-hidden="true" />
+                      ) : item.state === 'warn' ? (
+                        <XCircle size={13} className="text-amber-400 shrink-0" aria-hidden="true" />
+                      ) : (
+                        <Clock size={13} className="text-[var(--text-muted)] shrink-0" aria-hidden="true" />
+                      )}
+                      <span className="truncate">{item.label}</span>
+                    </span>
+                    <span
+                      className={`text-[10px] font-bold shrink-0 ${
+                        item.state === 'ok'
+                          ? 'text-emerald-400'
+                          : item.state === 'warn'
+                            ? 'text-amber-400'
+                            : 'text-[var(--text-muted)]'
+                      }`}
+                    >
+                      {item.statusText ||
+                        (item.state === 'ok'
+                          ? t.iosStatusOk
+                          : item.state === 'warn'
+                            ? t.iosStatusBlocked
+                            : t.iosStatusPending)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
             </div>
-          )}
-        </div>
+
+            {subscriptions.length > 0 && (
+              <div className="pt-2 border-t border-border/70 space-y-1.5">
+                <div className="text-[10.5px] font-semibold text-[var(--text-muted)]">
+                  {t.subscribedDevicesTitle} ({subscriptions.length})
+                </div>
+                <div className="space-y-1">
+                  {subscriptions.map((sub) => {
+                    const isCurrent = Boolean(currentEndpoint && sub.endpoint === currentEndpoint);
+                    return (
+                      <div
+                        key={sub.endpoint}
+                        className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-surface border border-border text-[11px]"
+                      >
+                        <span className="font-medium text-[var(--text-primary)] truncate inline-flex items-center gap-1.5 min-w-0">
+                          <span className="truncate">{sub.deviceLabel || 'Browser'}</span>
+                          {isCurrent && (
+                            <span className="shrink-0 text-[9.5px] font-bold px-1.5 py-0.5 rounded-full bg-brand-500/15 border border-brand-500/35 text-brand-300">
+                              {t.notifPushThisDeviceBadge}
+                            </span>
+                          )}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleRemoveSubscription(sub.endpoint)}
+                          className={`inline-flex items-center gap-1 text-[10.5px] text-[var(--text-muted)] hover:text-rose-400 cursor-pointer shrink-0 ${pressCls}`.trim()}
+                        >
+                          <Trash2 size={11} />
+                          <span>{t.removeDevice}</span>
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Optional ntfy Relay */}
         <div className="rounded-2xl safe-surface-card border border-border p-3.5 space-y-3">
@@ -1721,9 +2034,12 @@ export const NotificationsSettingsSection: React.FC = () => {
         </div>
       </div>
 
-      {/* Windows Background Tray & Startup */}
-      {bgConfig?.windowsSupported && (
-        <div className="space-y-3 pt-2 border-t border-border/70">
+      {/* Windows Background Tray & Startup (Desktop App ONLY — never leaked to mobile/remote) */}
+      {platform.isDesktopApp && bgConfig?.windowsSupported && (
+        <div
+          data-testid="windows-desktop-background-section"
+          className="space-y-3 pt-2 border-t border-border/70"
+        >
           <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
             {t.desktopBgHeading}
           </div>
@@ -1804,17 +2120,6 @@ export const NotificationsSettingsSection: React.FC = () => {
               {t.desktopBgStartWithWindowsWhy}
             </p>
           </div>
-
-          <NotificationSwitchRow
-            icon={<BellRing size={13} />}
-            label={t.desktopBgOsNotifTitle}
-            description={t.desktopBgOsNotifDesc}
-            checked={Boolean(bgConfig.desktopOsNotificationsEnabled)}
-            disabled={busy}
-            noAnim={noAnim}
-            speedClass={speedClass}
-            onToggle={(next) => void patchDesktopBg({ desktopOsNotificationsEnabled: next })}
-          />
         </div>
       )}
     </section>

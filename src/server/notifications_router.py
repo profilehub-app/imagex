@@ -135,7 +135,7 @@ class PushSubscriptionDeleteRequest(BaseModel):
 
 
 class TestNotificationRequest(BaseModel):
-    channel: Literal["web_push", "ntfy", "all"] = "all"
+    channel: Literal["web_push", "ntfy", "desktop_os", "all"] = "all"
 
 
 class DispatchClientEventRequest(BaseModel):

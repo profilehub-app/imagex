@@ -24,6 +24,8 @@ import { useAppStore } from '../../store/useAppStore';
 import { PinModalPurpose, useContentSafetyStore } from '../../store/useContentSafetyStore';
 import { translations } from '../../i18n/translations';
 import { getSpeedClass, getViewTransitionClass } from '../../services/motionConfig';
+import { shouldHideKeyboardShortcuts, useClientPlatform } from '../../services/clientPlatform';
+import { PcServerAdvancedSection } from '../common/PcServerAdvancedSection';
 import { backendApi } from '../../services/realApi';
 import { soundEffects } from '../../services/soundEffects';
 import type {
@@ -205,6 +207,8 @@ export const SafeModeSettingsPanel: React.FC<SafeModeSettingsPanelProps> = ({
   onRefreshAudit,
   onScanLibraryDomains,
 }) => {
+  const platform = useClientPlatform();
+  const hideKeyboardShortcuts = shouldHideKeyboardShortcuts(platform);
   const t = translations[lang]?.safeMode || translations['pt-BR'].safeMode;
   const noAnim = Boolean(disableAllAnimations);
   const speedClass = noAnim ? '' : getSpeedClass(animationSpeed);
@@ -284,7 +288,9 @@ export const SafeModeSettingsPanel: React.FC<SafeModeSettingsPanelProps> = ({
             <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
               {t.sectionDesc}
             </p>
-            <p className="text-[11px] font-mono text-[var(--text-muted)]">{t.shortcutHint}</p>
+            {!hideKeyboardShortcuts && (
+              <p className="text-[11px] font-mono text-[var(--text-muted)]">{t.shortcutHint}</p>
+            )}
           </div>
         </div>
 
@@ -466,15 +472,17 @@ export const SafeModeSettingsPanel: React.FC<SafeModeSettingsPanelProps> = ({
               onToggle={(next) => onUpdatePolicy('strictUnratedConnectors', next)}
             />
 
-            <PolicySwitchRow
-              label={t.policyQuickShortcutLabel}
-              description={t.policyQuickShortcutDesc}
-              checked={policies.quickLockShortcutEnabled}
-              disabled={busy}
-              noAnim={noAnim}
-              speedClass={speedClass}
-              onToggle={(next) => onUpdatePolicy('quickLockShortcutEnabled', next)}
-            />
+            {!hideKeyboardShortcuts && (
+              <PolicySwitchRow
+                label={t.policyQuickShortcutLabel}
+                description={t.policyQuickShortcutDesc}
+                checked={policies.quickLockShortcutEnabled}
+                disabled={busy}
+                noAnim={noAnim}
+                speedClass={speedClass}
+                onToggle={(next) => onUpdatePolicy('quickLockShortcutEnabled', next)}
+              />
+            )}
 
             <PolicySwitchRow
               label={t.policyAllowMusicHubLabel}
@@ -486,54 +494,56 @@ export const SafeModeSettingsPanel: React.FC<SafeModeSettingsPanelProps> = ({
               onToggle={(next) => onUpdatePolicy('allowMusicHubInSafeMode', next)}
             />
 
-            {/* OS File Hiding Mode */}
-            <div className="rounded-2xl safe-surface-card border border-border p-3.5 space-y-2.5">
-              <div className="flex items-start gap-2">
-                <FolderLock size={14} className="text-brand-500 shrink-0 mt-0.5" aria-hidden="true" />
-                <div className="space-y-0.5 min-w-0">
-                  <div className="text-xs font-bold text-[var(--text-primary)]">
-                    {t.policyOsHidingLabel}
+            {/* OS File Hiding Mode (host PC OS setting) */}
+            <PcServerAdvancedSection testId="safemode-pc-os-hiding-advanced">
+              <div className="rounded-2xl safe-surface-card border border-border p-3.5 space-y-2.5">
+                <div className="flex items-start gap-2">
+                  <FolderLock size={14} className="text-brand-500 shrink-0 mt-0.5" aria-hidden="true" />
+                  <div className="space-y-0.5 min-w-0">
+                    <div className="text-xs font-bold text-[var(--text-primary)]">
+                      {t.policyOsHidingLabel}
+                    </div>
+                    <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                      {t.policyOsHidingDesc}
+                    </p>
                   </div>
-                  <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
-                    {t.policyOsHidingDesc}
-                  </p>
                 </div>
-              </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                {(
-                  [
-                    { value: 'hidden_and_system', label: t.policyOsHidingHiddenSystem },
-                    { value: 'hidden_only', label: t.policyOsHidingHiddenOnly },
-                    { value: 'off', label: t.policyOsHidingOff },
-                  ] as const
-                ).map((opt) => {
-                  const selected = policies.osFileHidingMode === opt.value;
-                  return (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      disabled={busy || !osFileHidingSupported}
-                      aria-pressed={selected}
-                      onClick={() => onUpdatePolicy('osFileHidingMode', opt.value)}
-                      className={`px-3 py-2 rounded-xl border text-center text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-50 ${
-                        selected
-                          ? 'bg-brand-500/15 border-brand-500 text-[var(--text-primary)]'
-                          : 'bg-surface border-border text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                      } ${rowBtnCls}`.trim()}
-                    >
-                      {opt.label}
-                    </button>
-                  );
-                })}
-              </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  {(
+                    [
+                      { value: 'hidden_and_system', label: t.policyOsHidingHiddenSystem },
+                      { value: 'hidden_only', label: t.policyOsHidingHiddenOnly },
+                      { value: 'off', label: t.policyOsHidingOff },
+                    ] as const
+                  ).map((opt) => {
+                    const selected = policies.osFileHidingMode === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        disabled={busy || !osFileHidingSupported}
+                        aria-pressed={selected}
+                        onClick={() => onUpdatePolicy('osFileHidingMode', opt.value)}
+                        className={`px-3 py-2 rounded-xl border text-center text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-50 ${
+                          selected
+                            ? 'bg-brand-500/15 border-brand-500 text-[var(--text-primary)]'
+                            : 'bg-surface border-border text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                        } ${rowBtnCls}`.trim()}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
 
-              {!osFileHidingSupported && (
-                <p className="text-[11px] font-semibold text-amber-500">
-                  {t.policyOsUnsupportedNotice}
-                </p>
-              )}
-            </div>
+                {!osFileHidingSupported && (
+                  <p className="text-[11px] font-semibold text-amber-500">
+                    {t.policyOsUnsupportedNotice}
+                  </p>
+                )}
+              </div>
+            </PcServerAdvancedSection>
 
             <PolicySwitchRow
               label={t.policyHideUnattributedLocalLabel}

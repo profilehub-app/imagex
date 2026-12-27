@@ -315,6 +315,33 @@ def test_dispatch_client_event_discreet_lock_screen_redacts_payload(tmp_path: Pa
     assert "private-creator-tag-99" not in combined
 
 
+def test_send_test_notification_desktop_os_and_all(tmp_path: Path, monkeypatch):
+    client, svc = _make_app(tmp_path)
+    monkeypatch.setattr(svc, "_is_safe_mode_locked", lambda override=None: False)
+    monkeypatch.setattr(svc, "_is_music_safe_mode_locked", lambda safe_mode_enabled=None: False)
+    web_calls, ntfy_calls, desktop_calls = _install_channel_spies(monkeypatch)
+
+    resp_desktop = client.post("/api/notifications/test", json={"channel": "desktop_os"})
+    assert resp_desktop.status_code == 200
+    body_desktop = resp_desktop.json()
+    assert body_desktop["ok"] is True
+    assert body_desktop["desktopOsSent"] is True
+    assert body_desktop["webPushSent"] == 0
+    assert body_desktop["ntfySent"] is False
+    assert len(desktop_calls) == 1
+    assert desktop_calls[0][0] == "ImageX Test Alert"
+    assert web_calls == []
+    assert ntfy_calls == []
+
+    resp_all = client.post("/api/notifications/test", json={"channel": "all"})
+    assert resp_all.status_code == 200
+    body_all = resp_all.json()
+    assert body_all["ok"] is True
+    assert body_all["desktopOsSent"] is True
+    assert len(desktop_calls) == 2
+    assert desktop_calls[1][0] == "ImageX Test Alert"
+
+
 def test_dispatch_client_event_safe_mode_enabled_also_redacts_non_nsfw(tmp_path: Path, monkeypatch):
     client, svc = _make_app(tmp_path)
     monkeypatch.setattr(svc, "_is_safe_mode_locked", lambda override=None: True)

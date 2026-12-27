@@ -17,10 +17,11 @@ Este arquivo é apenas uma **ponte (Single Source of Truth)** para evitar duplic
 3. `PROJECT_RULES.md` — Módulos imutáveis e regra de i18n 100%.
 4. `docs/motion-system.md` — Sistema de movimento, `motionConfig.ts` e gestos de swipe 120Hz.
 5. `docs/architecture/CAPABILITY_INDEX.md` — Capacidades já existentes (reusar antes de criar).
-6. `docs/architecture/INVARIANTS_AND_ADRS.md` — Invariantes intocáveis (`INV-001`..`INV-024`).
+6. `docs/architecture/INVARIANTS_AND_ADRS.md` — Invariantes intocáveis (`INV-001`..`INV-029`).
 7. `AGENTS.md` local da pasta editada (ex.: `frontend-mobile-preview/AGENTS.md`).
 
 ## Regras Críticas de Execução
+- **Mobile-First & Multiplataforma Adaptativo (`INV-029`):** projete e valide primeiro em mobile (`390×844`/`375×667`) consultando `frontend-mobile-preview/src/services/clientPlatform.ts` (`useClientPlatform()`) e separando `clientPlatform` de `serverHost`.
 - Nunca remova, simplifique ou desative animações táteis ou gestos de swipe no Android APK ou iOS Safari PWA.
 - Nunca altere módulos marcados como imutáveis nem quebre invariantes `INV-*` ou paridade bilíngue (`pt-BR`/`en-US`).
 - Ao concluir alterações relevantes, valide com os gates oficiais do repositório.
