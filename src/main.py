@@ -246,7 +246,7 @@ def main():
         if args.server or getattr(args, "no_window", False):
             try:
                 from src.server.tailscale_remote_service import get_tailscale_remote_service
-                ts_status = get_tailscale_remote_service(default_port=args.port).reconcile_on_startup(port=args.port)
+                ts_status = get_tailscale_remote_service(default_port=args.port).reconcile_on_startup(port=args.port, blocking=False)
                 if ts_status.get("serve_active") and ts_status.get("url"):
                     ts_url = ts_status["url"]
             except Exception:
@@ -273,6 +273,7 @@ def main():
                     break
                 except Exception as e:
                     print(f"\n[Server] Reiniciando uvicorn após erro: {e}", flush=True)
+                    _log_startup_error(f"[Server] uvicorn error: {e}\n{traceback.format_exc()}", background=True)
                     time.sleep(1)
         else:
             import webview
