@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from src.core.runtime_paths import get_app_base_dir
 from src.updater.updater import check_for_updates, get_repo_name, parse_version
 from .connector_registry import find_connector_for_url, native_adapter_for_url
 from .content_safety_service import get_content_safety_service
@@ -764,17 +765,52 @@ def _format_single_item_message(
     return "1 novo item publicado." if is_pt else "Posted 1 new item."
 
 
+def _load_saved_directory_urls() -> set[str]:
+    """Read-only lookup of saved/pinned profile directory URLs so reconciliation never pauses them."""
+    dirs_path = get_app_base_dir() / "data" / "saved_profile_directories.json"
+    if not dirs_path.exists():
+        return set()
+    try:
+        raw = json.loads(dirs_path.read_text(encoding="utf-8"))
+        if not isinstance(raw, list):
+            return set()
+        out: set[str] = set()
+        for entry in raw:
+            if isinstance(entry, dict):
+                norm = _normalize_url(str(entry.get("url") or ""))
+                if norm:
+                    out.add(norm)
+        return out
+    except Exception:
+        return set()
+
+
 def sync_watch_targets_from_favorites(service: NotificationsService) -> int:
     """Reconcile Profile Hub favorites (including hidden NSFW) into SQLite watch_targets."""
     store = getattr(service, "store", None)
     if store is None or not hasattr(store, "upsert_target"):
         return 0
-    if hasattr(store, "deduplicate_youtube_watch_targets"):
+    if hasattr(store, "deduplicate_watch_targets"):
+        try:
+            store.deduplicate_watch_targets()
+        except Exception as exc:
+            logger.debug("deduplicate_watch_targets skipped: %s", exc)
+    elif hasattr(store, "deduplicate_youtube_watch_targets"):
         try:
             store.deduplicate_youtube_watch_targets()
         except Exception as exc:
             logger.debug("deduplicate_youtube_watch_targets skipped: %s", exc)
-    favorites = load_favorite_profiles(strict=False, include_hidden=True)
+
+    favs_loaded_strict = False
+    try:
+        favorites = load_favorite_profiles(strict=True, include_hidden=True)
+        favs_loaded_strict = True
+    except Exception as exc:
+        logger.debug("Strict load_favorite_profiles failed; skipping orphan reconciliation: %s", exc)
+        favorites = load_favorite_profiles(strict=False, include_hidden=True)
+
+    active_norm_urls: set[str] = set()
+    active_channel_ids: set[str] = set()
     synced = 0
     now_iso = datetime.now(timezone.utc).isoformat()
     for profile in favorites:
@@ -784,6 +820,10 @@ def sync_watch_targets_from_favorites(service: NotificationsService) -> int:
         norm_url = _normalize_url(raw_url)
         if not norm_url or raw_url.startswith("demo:"):
             continue
+        active_norm_urls.add(norm_url)
+        cid_match = _YOUTUBE_CHANNEL_ID_PATH_RE.search(urlsplit(raw_url).path or "")
+        if cid_match:
+            active_channel_ids.add(cid_match.group(1))
         if not is_http_watchable_creator(profile):
             continue
         source = str(profile.get("source") or profile.get("platform") or profile.get("site") or "").strip().lower()
@@ -794,7 +834,6 @@ def sync_watch_targets_from_favorites(service: NotificationsService) -> int:
         target_key = f"creator:{norm_url}"
         existing = _safe_store_get_target(store, target_key)
         if existing is None and adapter == "youtube_atom" and hasattr(store, "find_youtube_target_by_channel_id"):
-            cid_match = _YOUTUBE_CHANNEL_ID_PATH_RE.search(urlsplit(raw_url).path or "")
             if cid_match:
                 try:
                     by_cid = store.find_youtube_target_by_channel_id(cid_match.group(1))
@@ -824,8 +863,50 @@ def sync_watch_targets_from_favorites(service: NotificationsService) -> int:
             kwargs["next_check_at"] = now_iso
             kwargs["paused"] = False
             kwargs["last_status"] = "pending"
+        elif bool(existing.get("paused")) and str(existing.get("last_status") or "") == "orphaned":
+            # Re-favorited previously orphaned target: restore polling cleanly without touching user-muted targets.
+            kwargs["paused"] = False
+            kwargs["last_status"] = "pending"
+            kwargs["last_error"] = ""
+            kwargs["next_check_at"] = now_iso
         _safe_store_upsert_target(store, target_key, **kwargs)
         synced += 1
+
+    # Reconcile orphaned creator targets safely (pause instead of deleting seen_items history).
+    # Guard against corrupt/empty favorites reads so active targets are never paused accidentally.
+    if favs_loaded_strict and active_norm_urls and hasattr(store, "list_targets"):
+        saved_dir_urls = _load_saved_directory_urls()
+        try:
+            for row in store.list_targets(kind="creator"):
+                if bool(row.get("paused")):
+                    continue
+                tk = str(row.get("target_key") or "").strip()
+                row_url = str(row.get("url_or_id") or "").strip()
+                row_norm = _normalize_url(row_url or tk.removeprefix("creator:"))
+                row_cid = str(row.get("resolved_channel_id") or "").strip()
+                if (row_norm and row_norm in active_norm_urls) or (row_norm and row_norm in saved_dir_urls):
+                    continue
+                if row_cid and row_cid in active_channel_ids:
+                    continue
+                _safe_store_upsert_target(
+                    store,
+                    tk,
+                    paused=True,
+                    last_status="orphaned",
+                    last_error="favorite_removed",
+                    next_check_at="",
+                )
+                _safe_store_record_event(
+                    store,
+                    target_key=tk,
+                    provider=str(row.get("source") or row.get("adapter") or "unknown"),
+                    adapter=str(row.get("adapter") or ""),
+                    event_type="orphaned",
+                    detail="paused: absent from active favorites",
+                    created_at=now_iso,
+                )
+        except Exception as exc:
+            logger.debug("Orphan watch target reconciliation skipped: %s", exc)
     return synced
 
 
@@ -1341,6 +1422,16 @@ async def poll_creator_watch(
             is_deferred = err_msg in ("deferred", "redirected_to_listing", "syndication_rate_limited")
             if fetcher is None and not is_deferred:
                 backoff_sec = governor.record_error(raw_url, status_code=None, now=ref_now)
+            elif err_msg == "syndication_rate_limited":
+                prev_err_msg = str((target_row or {}).get("last_error") or "").strip()
+                prev_cadence = int((target_row or {}).get("cadence_seconds") or 0)
+                _, syn_rem = (
+                    governor.is_backed_off("https://syndication.twitter.com/", now=ref_now)
+                    if fetcher is None
+                    else (False, 0)
+                )
+                escalated = min(3600, max(900, prev_cadence * 2)) if prev_err_msg == "syndication_rate_limited" else 900
+                backoff_sec = max(int(syn_rem or 0), escalated)
             else:
                 backoff_sec = 0
             cadence = max(backoff_sec, _compute_next_cadence_seconds(eff_tier, eff_adapter, base_cadence=base_cadence))
@@ -1393,9 +1484,16 @@ async def poll_creator_watch(
             continue
 
         if not recent_items:
-            cadence = _compute_next_cadence_seconds(eff_tier, eff_adapter, base_cadence=base_cadence)
+            prev_status = str((target_row or {}).get("last_status") or "").strip().lower()
+            prev_cadence = int((target_row or {}).get("cadence_seconds") or 0)
+            prev_seen_total = _safe_store_count_seen(store, tk)
+            if prev_status == "empty" or (prev_status == "ok" and prev_seen_total == 0):
+                cadence = min(3600, max(900, prev_cadence * 2)) if prev_status == "empty" else 900
+                last_status = "empty"
+            else:
+                cadence = _compute_next_cadence_seconds(eff_tier, eff_adapter, base_cadence=base_cadence)
+                last_status = "ok"
             next_at = (ref_now + timedelta(seconds=cadence)).isoformat()
-            last_status = "ok"
             last_target_row = _safe_store_upsert_target(
                 store,
                 tk,
@@ -1418,7 +1516,7 @@ async def poll_creator_watch(
                 resolved_feed_url=eff_feed_url,
                 last_known_page=eff_last_page,
                 consecutive_304=0,
-                last_status="ok",
+                last_status=last_status,
                 cadence_seconds=cadence,
             )
             _safe_store_record_event(
@@ -1431,6 +1529,7 @@ async def poll_creator_watch(
                 duration_ms=duration_ms,
                 items_scanned=0,
                 fresh_count=0,
+                detail="empty channel" if last_status == "empty" else "",
                 created_at=ref_now_iso,
             )
             continue
@@ -2009,8 +2108,17 @@ class NotificationsScheduler:
                 continue
             delta = (dt - now).total_seconds()
             if delta <= 0:
-                # Avoid 15s tight spin if a target failed/deferred and remained overdue
-                if str(trow.get("last_status") or "") in ("error", "channel_not_found", "deferred", "cooldown", "quota_skip", "auth_required"):
+                # Avoid 15s tight spin if a target failed/deferred/empty/orphaned and remained overdue
+                if str(trow.get("last_status") or "") in (
+                    "error",
+                    "channel_not_found",
+                    "deferred",
+                    "cooldown",
+                    "quota_skip",
+                    "auth_required",
+                    "empty",
+                    "orphaned",
+                ):
                     continue
                 delta = 60.0
             if earliest_delta is None or delta < earliest_delta:

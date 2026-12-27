@@ -13,7 +13,7 @@ import logging
 import re
 import time
 from typing import Any, Sequence
-from urllib.parse import urljoin, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 import xml.etree.ElementTree as ET
 
 import httpx
@@ -231,11 +231,29 @@ HOST_BACKOFF = _HostBackoffTracker()
 _YOUTUBE_CHANNEL_ID_CACHE: "OrderedDict[str, str]" = OrderedDict()
 
 
+_URL_KEY_TRACKING_PARAMS = frozenset({
+    "fbclid", "gclid", "igshid", "mc_cid", "mc_eid",
+    "pkey", "pp", "ref", "ref_src", "ref_url", "si",
+    "feature", "yclid", "spm",
+})
+
+
 def _normalize_url_key(url: str) -> str:
-    parts = urlsplit((url or "").strip())
+    raw = (url or "").strip()
+    parts = urlsplit(raw)
     if parts.scheme in ("http", "https") and parts.netloc:
-        return f"{parts.scheme}://{parts.netloc.lower()}{parts.path.rstrip('/')}"
-    return (url or "").strip().rstrip("/")
+        path = parts.path.rstrip("/")
+        if parts.query:
+            kept = [
+                (k, v)
+                for k, v in parse_qsl(parts.query, keep_blank_values=False)
+                if k and not k.lower().startswith("utm_") and k.lower() not in _URL_KEY_TRACKING_PARAMS
+            ]
+            if kept:
+                kept.sort(key=lambda kv: (kv[0].lower(), kv[0], kv[1]))
+                return f"{parts.scheme.lower()}://{parts.netloc.lower()}{path}?{urlencode(kept, doseq=True)}"
+        return f"{parts.scheme.lower()}://{parts.netloc.lower()}{path}"
+    return raw.rstrip("/")
 
 
 def _ensure_utc(dt: datetime) -> datetime:
@@ -1707,6 +1725,74 @@ async def fetch_generic_portal_head(
                         tier="tier_a",
                         http_status=200,
                     )
+
+    # Fast-path 2: XVideos /videos/new/0 JSON endpoints even when auto-discovered connectors
+    # lack videosJsonPathTemplate (supports /models/, /pornstars/, /profiles/, /channels/,
+    # /amateur-channels/, and bare channel slugs like /cum4k-1 or /pornworld).
+    if VideoPortalDescriptor is not None and isinstance(conn, VideoPortalDescriptor) and not (conn.profile or {}).get("videosJsonPathTemplate"):
+        from .profile_hub_recent import (
+            _build_xvideos_json_candidates,
+            _is_xvideos_host,
+            _normalize_xvideos_json_payload,
+        )
+
+        if _is_xvideos_host(url):
+            entity_base = normalize_portal_entity_base_url(url, conn) or url
+            xv_candidates: list[str] = []
+            if known_feed_url:
+                xv_candidates.append(known_feed_url)
+            for cand in _build_xvideos_json_candidates(entity_base, sort_mode="new", page=1):
+                if cand not in xv_candidates:
+                    xv_candidates.append(cand)
+            for xv_url in xv_candidates:
+                xv_resp = await _conditional_get(
+                    xv_url,
+                    client=client,
+                    etag=etag if xv_url == known_feed_url else "",
+                    last_modified=last_modified if xv_url == known_feed_url else "",
+                    extra_headers={"Accept": "application/json"},
+                )
+                if xv_resp is None:
+                    continue
+                new_etag = xv_resp.headers.get("ETag") or xv_resp.headers.get("etag") or etag
+                new_lm = xv_resp.headers.get("Last-Modified") or xv_resp.headers.get("last-modified") or last_modified
+                if xv_resp.status_code == 304:
+                    return CreatorFetchResult(
+                        items=[],
+                        etag=new_etag,
+                        last_modified=new_lm,
+                        not_modified=True,
+                        adapter="generic_portal",
+                        is_chronological=True,
+                        section_orders={"videos": "verified_latest"},
+                        resolved_feed_url=xv_url,
+                        tier="tier_a",
+                        http_status=304,
+                    )
+                if xv_resp.status_code == 200:
+                    try:
+                        raw_payload = xv_resp.json()
+                    except Exception:
+                        raw_payload = None
+                    norm_payload = _normalize_xvideos_json_payload(raw_payload)
+                    if norm_payload is not None:
+                        json_items = _watched_items_from_portal_json(
+                            norm_payload, entity_base, conn, kind="video", section="videos", now=now
+                        )
+                        if json_items:
+                            json_items = _hydrate_items_from_cache(json_items, now=now)
+                            return CreatorFetchResult(
+                                items=json_items,
+                                etag=new_etag,
+                                last_modified=new_lm,
+                                not_modified=False,
+                                adapter="generic_portal",
+                                is_chronological=True,
+                                section_orders={"videos": "verified_latest"},
+                                resolved_feed_url=xv_url,
+                                tier="tier_a",
+                                http_status=200,
+                            )
 
     profile_url = _normalize_portal_profile_subtab(url)
     from .profile_directory_transport import host_priority_gate

@@ -730,6 +730,129 @@ def _merge_root_identity(result: dict, root_url: str, root_html: str) -> dict:
     return result
 
 
+_PORTAL_MODERN_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/131.0.0.0 Safari/537.36"
+)
+_XV_PROF_CLICK_RE = re.compile(
+    r"^/prof-video-click/[^/]+/[^/]+/([a-z0-9]+)/([^/?#]+)",
+    re.IGNORECASE,
+)
+_XV_ENTITY_PREFIXES = ("/models/", "/pornstars/", "/profiles/", "/channels/", "/amateur-channels/")
+_XV_RESERVED_SLUGS = frozenset({
+    "new", "best", "verified", "tags", "tag", "categories", "category",
+    "channels", "amateur-channels", "models", "pornstars", "profiles",
+    "videos", "video", "search", "history", "favorites", "playlists",
+    "account", "login", "signup", "embedframe", "prof-video-click",
+    "lang", "about", "privacy", "terms", "contact", "c", "k",
+})
+
+
+def _is_pornhub_host(url: str, conn_id: str = "") -> bool:
+    host = (urlsplit(url or "").hostname or "").lower()
+    if host == "pornhub.com" or host.endswith(".pornhub.com"):
+        return True
+    return str(conn_id or "").lower().startswith("pornhub")
+
+
+def _is_xvideos_host(url: str) -> bool:
+    host = (urlsplit(url or "").hostname or "").lower()
+    return host == "xvideos.com" or host.endswith(".xvideos.com")
+
+
+def _build_pornhub_chronological_urls(final_base: str, final_clean_path: str) -> list[str]:
+    base = final_base.rstrip("/")
+    path_low = (final_clean_path or "").lower().rstrip("/")
+    if path_low.startswith("/channels/"):
+        return [f"{base}/videos?o=da", f"{base}/?o=da"]
+    if path_low.startswith(("/model/", "/pornstar/", "/users/")):
+        return [f"{base}/videos?o=cm", f"{base}/?o=cm"]
+    return []
+
+
+def _build_xvideos_json_candidates(
+    entity_url: str,
+    *,
+    sort_mode: str = "new",
+    page: int = 1,
+) -> list[str]:
+    if not _is_xvideos_host(entity_url):
+        return []
+    parts = urlsplit(entity_url.strip())
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        return []
+    origin = urlunsplit((parts.scheme, parts.netloc, "", "", ""))
+    clean_path = re.sub(
+        r"/(?:videos|shorts|photos|galleries|playlists|about|newest|best)(?:/[^/?#]+){0,2}/?$",
+        "",
+        (parts.path or "").rstrip("/"),
+        flags=re.I,
+    )
+    clean_path = re.sub(r"/\d+/?$", "", clean_path).rstrip("/")
+    if not clean_path or clean_path == "/":
+        return []
+    xv_sort = "new" if sort_mode in ("new", "latest", "newest") else "best"
+    page_zero = max(0, int(page) - 1)
+    base = f"{origin}{clean_path}"
+    low_path = clean_path.lower()
+    if any(low_path.startswith(pref) for pref in _XV_ENTITY_PREFIXES):
+        return [f"{base}/videos/{xv_sort}/{page_zero}"]
+    segs = [s for s in clean_path.split("/") if s]
+    if len(segs) == 1 and segs[0].lower() not in _XV_RESERVED_SLUGS:
+        slug = segs[0]
+        return [
+            f"{base}/videos/{xv_sort}/{page_zero}",
+            f"{origin}/channels/{slug}/videos/{xv_sort}/{page_zero}",
+            f"{origin}/amateur-channels/{slug}/videos/{xv_sort}/{page_zero}",
+        ]
+    return []
+
+
+def _normalize_xvideos_json_payload(payload: Any) -> dict[str, Any] | None:
+    if not isinstance(payload, dict) or "videos" not in payload:
+        return None
+    raw_videos = payload.get("videos")
+    rows: list[Any]
+    if isinstance(raw_videos, list):
+        rows = raw_videos
+    elif isinstance(raw_videos, dict):
+        keys = list(raw_videos.keys())
+        if all(str(k).isdigit() for k in keys):
+            rows = [raw_videos[k] for k in sorted(keys, key=lambda item: int(str(item)))]
+        else:
+            rows = list(raw_videos.values())
+    else:
+        return None
+
+    normalized_rows: list[dict[str, Any]] = []
+    for entry in rows:
+        if not isinstance(entry, dict):
+            continue
+        item = dict(entry)
+        raw_u = str(item.get("u") or "").strip()
+        if raw_u:
+            m_click = _XV_PROF_CLICK_RE.match(raw_u)
+            if m_click:
+                eid, slug = m_click.group(1), m_click.group(2)
+                if not item.get("eid"):
+                    item["eid"] = eid
+                item["u"] = f"/video.{eid}/{slug}"
+        normalized_rows.append(item)
+
+    result = dict(payload)
+    result["videos"] = normalized_rows
+    return result
+
+
+def _append_page_query_param(url: str, page_num: int) -> str:
+    parts = urlsplit(url)
+    from urllib.parse import parse_qsl
+    params = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k.lower() != "page"]
+    params.append(("page", str(page_num)))
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(params), ""))
+
+
 async def _read_recent_video_portal(
     safe: str,
     conn: VideoPortalDescriptor,
@@ -749,7 +872,16 @@ async def _read_recent_video_portal(
             if _parsed_p > 1:
                 page_num = _parsed_p
     entity_base = normalize_portal_entity_base_url(safe, conn) or safe
-    headers = {**DEFAULT_TRANSPORT_HEADERS, **conn.default_headers(entity_base)}
+    is_ph_conn = _is_pornhub_host(entity_base, conn.id)
+    conn_hdrs = dict(conn.default_headers(entity_base))
+    if is_ph_conn:
+        conn_hdrs.pop("Origin", None)
+        conn_hdrs.pop("Referer", None)
+    headers = {
+        **DEFAULT_TRANSPORT_HEADERS,
+        "User-Agent": _PORTAL_MODERN_UA,
+        **conn_hdrs,
+    }
     sort_mode = (sort or "best").strip().lower()
     if sort_mode not in ("best", "new", "latest", "newest", "rating", "views", "length"):
         sort_mode = "best"
@@ -782,13 +914,35 @@ async def _read_recent_video_portal(
             enriched.append(entry)
         return enriched
 
+    async def _fetch_portal_html(active_client: httpx.AsyncClient, target_url: str) -> httpx.Response:
+        resp = await active_client.get(target_url)
+        if is_ph_conn and resp.status_code == 200 and len(resp.text or "") < 4096:
+            retry_hdrs = {
+                "User-Agent": _PORTAL_MODERN_UA,
+                "Accept": DEFAULT_TRANSPORT_HEADERS["Accept"],
+                "Accept-Language": DEFAULT_TRANSPORT_HEADERS["Accept-Language"],
+            }
+            try:
+                async with httpx.AsyncClient(
+                    timeout=REQUEST_TIMEOUT,
+                    follow_redirects=True,
+                    headers=retry_hdrs,
+                    transport=PublicHTTPSHttpxTransport(),
+                ) as retry_client:
+                    retry_resp = await retry_client.get(target_url)
+                    if len(retry_resp.text or "") > len(resp.text or ""):
+                        return retry_resp
+            except Exception:
+                pass
+        return resp
+
     async with httpx.AsyncClient(
         timeout=REQUEST_TIMEOUT,
         follow_redirects=True,
         headers=headers,
         transport=PublicHTTPSHttpxTransport(),
     ) as client:
-        root_resp = await client.get(entity_base)
+        root_resp = await _fetch_portal_html(client, entity_base)
         root_resp.raise_for_status()
         final_url = str(root_resp.url)
         root_html = root_resp.text or ""
@@ -890,6 +1044,41 @@ async def _read_recent_video_portal(
             except Exception:
                 json_loaded = False
 
+        if not json_loaded and _is_xvideos_host(final_base or entity_base):
+            xv_candidates = _build_xvideos_json_candidates(
+                final_base or entity_base,
+                sort_mode=sort_mode,
+                page=page_num,
+            )
+            for xv_url in xv_candidates:
+                try:
+                    xv_resp = await client.get(xv_url, headers={"Accept": "application/json"})
+                    if xv_resp.status_code == 200 and xv_resp.text.lstrip().startswith("{"):
+                        norm_payload = _normalize_xvideos_json_payload(xv_resp.json())
+                        if norm_payload is not None:
+                            parsed_xv = parse_portal_video_json_items(
+                                norm_payload,
+                                final_base or ajax_base,
+                                conn,
+                                creator_name=name,
+                                creator_url=entity_base,
+                                creator_avatar=avatar_url,
+                            )
+                            if parsed_xv:
+                                videos = parsed_xv
+                                json_loaded = True
+                                sort_verified = sort_mode == "new"
+                                nb_tot = norm_payload.get(prof_cfg.get("totalVideosKey", "nb_videos"))
+                                nb_per = norm_payload.get(prof_cfg.get("perPageKey", "nb_per_page")) or len(videos) or 36
+                                if isinstance(nb_tot, (int, float)) and nb_tot >= 0:
+                                    total_videos_reported = int(nb_tot)
+                                    has_more = (page_num * int(nb_per)) < total_videos_reported
+                                else:
+                                    has_more = bool(videos) and len(videos) >= int(nb_per)
+                                break
+                except Exception:
+                    continue
+
         if not json_loaded:
             uses_videos_subpath = False
             listing_base = final_base
@@ -898,6 +1087,7 @@ async def _read_recent_video_portal(
             newest_sec = root_initials.get("newestVideoSectionComponent") if isinstance(root_initials.get("newestVideoSectionComponent"), dict) else {}
             newest_more_url = newest_sec.get("moreUrl") if isinstance(newest_sec.get("moreUrl"), str) and newest_sec.get("moreUrl").startswith(("http://", "https://")) else ""
             is_users_profile = bool(re.search(r"/users/[^/]+/?$", final_clean_path, re.I))
+            is_ph = _is_pornhub_host(final_base or entity_base, conn.id)
 
             if page_num == 1:
                 page_html = root_html
@@ -914,6 +1104,50 @@ async def _read_recent_video_portal(
                             sort_verified = True
                     except Exception:
                         pass
+                elif sort_mode == "new" and is_ph:
+                    for ph_tab_url in _build_pornhub_chronological_urls(final_base, final_clean_path):
+                        try:
+                            ph_resp = await _fetch_portal_html(client, ph_tab_url)
+                            if ph_resp.status_code == 200 and ph_resp.text:
+                                ph_videos = parse_portal_video_cards(ph_resp.text, str(ph_resp.url), conn)
+                                if ph_videos:
+                                    page_html = ph_resp.text
+                                    page_final_url = str(ph_resp.url)
+                                    listing_base = ph_tab_url
+                                    uses_videos_subpath = "/videos" in urlsplit(ph_tab_url).path.lower()
+                                    videos = ph_videos
+                                    sort_verified = True
+                                    break
+                        except Exception:
+                            continue
+                elif sort_mode == "new" and root_initials and not newest_more_url:
+                    xh_fallback_url = ""
+                    low_final_path = final_parsed.path.rstrip("/").lower()
+                    if is_users_profile and not low_final_path.endswith("/videos"):
+                        xh_fallback_url = f"{final_base.rstrip('/')}/videos"
+                    elif re.search(r"/(?:pornstars|channels|creators)/[^/]+/?$", final_clean_path, re.I) and not low_final_path.endswith("/newest"):
+                        xh_fallback_url = f"{final_base.rstrip('/')}/newest"
+                    if xh_fallback_url:
+                        try:
+                            n_resp = await client.get(xh_fallback_url)
+                            if n_resp.status_code == 200 and n_resp.text:
+                                n_final_url = str(n_resp.url)
+                                n_cards = parse_portal_video_cards(n_resp.text, n_final_url, conn)
+                                n_state, _ = extract_portal_state_videos_lexbor(n_final_url, n_resp.text)
+                                if n_cards or n_state:
+                                    page_html = n_resp.text
+                                    page_final_url = n_final_url
+                                    listing_base = xh_fallback_url.rstrip("/")
+                                    uses_videos_subpath = xh_fallback_url.rstrip("/").lower().endswith("/videos")
+                                    videos = n_cards
+                                    sort_verified = True
+                        except Exception:
+                            pass
+                    elif low_final_path.endswith("/newest"):
+                        n_state, _ = extract_portal_state_videos_lexbor(page_final_url, page_html)
+                        if videos or n_state:
+                            listing_base = page_final_url.rstrip("/")
+                            sort_verified = True
                 elif root_initials and (not videos or is_users_profile) and not final_parsed.path.rstrip("/").lower().endswith("/videos"):
                     v_tab_url = f"{final_base.rstrip('/')}/videos"
                     try:
@@ -1007,7 +1241,10 @@ async def _read_recent_video_portal(
             if has_more:
                 next_page = page_num + 1
                 if uses_videos_subpath:
-                    next_page_url = f"{listing_base.rstrip('/')}/{next_page}"
+                    if "?" in listing_base:
+                        next_page_url = _append_page_query_param(listing_base, next_page)
+                    else:
+                        next_page_url = f"{listing_base.rstrip('/')}/{next_page}"
                 elif sort_mode == "new" and newest_more_url:
                     next_page_url = f"{newest_more_url.rstrip('/')}/{next_page}"
                 elif "{#}" in root_tpl:
