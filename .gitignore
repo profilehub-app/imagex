@@ -410,3 +410,12 @@ docs/superpowers/
 /tests/test_unify_imagex_data.py
 /tests/test_video_scraper_title_extraction.py
 /tests/test_video_stream_renewal_safety.py
+
+# Local private planning notes (never commit/push to repo)
+/PLANO_CORRECAO_*.md
+/PLANO_NOTIFICACOES_*.md
+/PLANO_PLAYLISTS_*.md
+/plano_mestre_*.md
+/implementation_plan.md
+/music_plan_*.md
+/docs/music-plan-*.md

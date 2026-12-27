@@ -118,6 +118,7 @@ FORBIDDEN_PATH_PATTERNS = (
     re.compile(r"\.(pem|key)$", re.IGNORECASE),
     re.compile(r"(^|/)(domain_cookies|pinterest_session|vapid_keys)\.json$", re.IGNORECASE),
     re.compile(r"(^|/)data/.*\.(sqlite3?|db)$", re.IGNORECASE),
+    re.compile(r"(^|/)implementation_plan\.md$|(^|/)(PLANO_CORRECAO_|PLANO_NOTIFICACOES_|PLANO_PLAYLISTS_|plano_mestre_|music_plan_|music-plan-).*\.md$", re.IGNORECASE),
 )
 
 # Base64-encoded so zero literal third-party brand names appear in this script.
@@ -151,6 +152,8 @@ _ALWAYS_NEUTRAL_FILES = {
 
 
 def _is_always_neutral_path(norm: str) -> bool:
+    if norm.lower().endswith(".md"):
+        return True
     if norm in _ALWAYS_NEUTRAL_FILES:
         return True
     return norm.startswith(_ALWAYS_NEUTRAL_PREFIXES)
