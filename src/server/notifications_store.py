@@ -1512,6 +1512,329 @@ class NotificationsStore:
             "migratedKeys": migrated_keys,
         }
 
+    def deduplicate_watch_targets(
+        self,
+        canonicalizer: Callable[[str], str] | None = None,
+    ) -> dict[str, int]:
+        """Idempotently merge duplicate watch_targets across all sources without losing state or seen_items."""
+        yt_stats = self.deduplicate_youtube_watch_targets()
+
+        if canonicalizer is None:
+            from .notifications_service import canonicalize_watch_target_url
+
+            canonicalizer = canonicalize_watch_target_url
+
+        cols = (
+            "target_key", "kind", "url_or_id", "display_name", "source",
+            "enabled_at", "etag", "last_modified", "last_checked_at",
+            "next_check_at", "error_streak", "last_error", "watermark_published_at",
+            "avatar_url", "adapter", "tier", "is_nsfw", "paused", "watched_sections_json",
+            "resolved_feed_url", "resolved_channel_id", "last_known_page",
+            "head_anchors_json", "max_numeric_id_json", "pending_candidates_json",
+            "cadence_seconds", "last_new_item_at", "consecutive_304", "last_status",
+        )
+
+        def _min_iso(values: list[Any]) -> str | None:
+            parsed: list[tuple[datetime, str]] = []
+            for v in values:
+                dt = _parse_iso_dt(v)
+                if dt is not None:
+                    parsed.append((dt, str(v).strip()))
+            if parsed:
+                parsed.sort(key=lambda pair: pair[0])
+                return parsed[0][1]
+            return next((str(v).strip() for v in values if isinstance(v, str) and v.strip()), None)
+
+        def _max_iso(values: list[Any]) -> str | None:
+            parsed: list[tuple[datetime, str]] = []
+            for v in values:
+                dt = _parse_iso_dt(v)
+                if dt is not None:
+                    parsed.append((dt, str(v).strip()))
+            if parsed:
+                parsed.sort(key=lambda pair: pair[0])
+                return parsed[-1][1]
+            return next((str(v).strip() for v in values if isinstance(v, str) and v.strip()), None)
+
+        def _latest_key(row: dict[str, Any]) -> datetime:
+            return (
+                _parse_iso_dt(row.get("last_checked_at"))
+                or _parse_iso_dt(row.get("enabled_at"))
+                or datetime.min.replace(tzinfo=timezone.utc)
+            )
+
+        merged_groups = int(yt_stats.get("mergedGroups", 0))
+        removed_targets = int(yt_stats.get("removedTargets", 0))
+        migrated_keys = int(yt_stats.get("migratedKeys", 0))
+
+        with self._lock, closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                raw_rows = conn.execute(
+                    "SELECT * FROM watch_targets ORDER BY kind ASC, target_key ASC"
+                ).fetchall()
+                if not raw_rows:
+                    conn.rollback()
+                    return {
+                        "mergedGroups": merged_groups,
+                        "removedTargets": removed_targets,
+                        "migratedKeys": migrated_keys,
+                    }
+
+                groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
+                for r in raw_rows:
+                    row = dict(r)
+                    kind = str(row.get("kind") or "").strip()
+                    tk = str(row.get("target_key") or "").strip()
+                    u_raw = str(row.get("url_or_id") or "").strip()
+                    prefix = f"{kind}:" if kind else ""
+                    tk_body = tk[len(prefix):] if (prefix and tk.startswith(prefix)) else tk
+                    # Only canonicalize HTTP(S) URL-backed targets; leave opaque IDs (e.g. music artist IDs) intact.
+                    canon = canonicalizer(u_raw) or canonicalizer(tk_body)
+                    if not canon:
+                        continue
+                    groups.setdefault((kind, canon), []).append(row)
+
+                for (kind, canon_url), members in groups.items():
+                    surviving_key = f"{kind}:{canon_url}" if kind else canon_url
+                    if len(members) == 1 and str(members[0]["target_key"]) == surviving_key:
+                        continue
+
+                    if len(members) > 1:
+                        merged_groups += 1
+
+                    enabled_at = _min_iso([m.get("enabled_at") for m in members])
+                    watermark_published_at = _max_iso([m.get("watermark_published_at") for m in members])
+                    last_checked_at = _max_iso([m.get("last_checked_at") for m in members])
+                    last_new_item_at = _max_iso([m.get("last_new_item_at") for m in members])
+                    paused = 1 if any(bool(m.get("paused")) for m in members) else 0
+                    is_nsfw = 1 if any(bool(m.get("is_nsfw")) for m in members) else 0
+
+                    ordered_recent = sorted(members, key=_latest_key, reverse=True)
+                    healthy = [
+                        m
+                        for m in ordered_recent
+                        if str(m.get("last_status") or "").lower() in _YT_HEALTHY_STATUSES
+                        and int(m.get("error_streak") or 0) == 0
+                    ]
+                    state_src = healthy[0] if healthy else ordered_recent[0]
+                    priority_rows = [state_src] + [m for m in ordered_recent if m is not state_src]
+
+                    adapter = next(
+                        (
+                            str(m.get("adapter") or "").strip()
+                            for m in priority_rows
+                            if str(m.get("adapter") or "").strip() not in ("", "generic_portal", "custom")
+                        ),
+                        "",
+                    ) or next(
+                        (str(m.get("adapter") or "").strip() for m in priority_rows if str(m.get("adapter") or "").strip()),
+                        "generic_portal",
+                    )
+
+                    url_candidates = [str(m.get("url_or_id") or "").strip() for m in priority_rows]
+                    clean_url = next(
+                        (u for u in url_candidates if u and canonicalizer(u) == canon_url),
+                        "",
+                    ) or canon_url
+
+                    display_name = next(
+                        (str(m.get("display_name") or "").strip() for m in priority_rows if str(m.get("display_name") or "").strip()),
+                        "",
+                    )
+                    avatar_url = next(
+                        (str(m.get("avatar_url") or "").strip() for m in priority_rows if str(m.get("avatar_url") or "").strip()),
+                        "",
+                    )
+                    source = next(
+                        (str(m.get("source") or "").strip() for m in priority_rows if str(m.get("source") or "").strip()),
+                        adapter,
+                    )
+                    resolved_channel_id = next(
+                        (str(m.get("resolved_channel_id") or "").strip() for m in ordered_recent if str(m.get("resolved_channel_id") or "").strip()),
+                        "",
+                    )
+                    resolved_feed_url = next(
+                        (str(m.get("resolved_feed_url") or "").strip() for m in ordered_recent if str(m.get("resolved_feed_url") or "").strip()),
+                        "",
+                    )
+
+                    merged_sections: list[str] = []
+                    for m in members:
+                        for sec in _safe_json_loads(m.get("watched_sections_json"), []):
+                            s = str(sec).strip()
+                            if s and s not in merged_sections:
+                                merged_sections.append(s)
+
+                    # Merge head_anchors per section (most recent / state_src non-empty list wins per section)
+                    merged_anchors: dict[str, list[str]] = {}
+                    for m in priority_rows:
+                        anchors_map = _safe_json_loads(m.get("head_anchors_json"), {})
+                        if not isinstance(anchors_map, dict):
+                            continue
+                        for sec, val in anchors_map.items():
+                            sec_k = str(sec).strip()
+                            if not sec_k or sec_k in merged_anchors:
+                                continue
+                            if isinstance(val, list) and val:
+                                merged_anchors[sec_k] = [str(x) for x in val if str(x).strip()]
+
+                    # Merge max_numeric_id per section (keep empty for catalog_entity per INV-022)
+                    merged_max_nid: dict[str, int] = {}
+                    if adapter != "catalog_entity":
+                        for m in members:
+                            nid_map = _safe_json_loads(m.get("max_numeric_id_json"), {})
+                            if not isinstance(nid_map, dict):
+                                continue
+                            for sec, val in nid_map.items():
+                                sec_k = str(sec).strip()
+                                if sec_k and isinstance(val, int) and not isinstance(val, bool) and val > 0:
+                                    prev = merged_max_nid.get(sec_k, 0)
+                                    if val > prev:
+                                        merged_max_nid[sec_k] = val
+
+                    # Merge pending_candidates per section (earliest timestamp wins per item_id)
+                    merged_pending: dict[str, dict[str, str]] = {}
+                    for m in members:
+                        pend_map = _safe_json_loads(m.get("pending_candidates_json"), {})
+                        if not isinstance(pend_map, dict):
+                            continue
+                        for sec, items in pend_map.items():
+                            sec_k = str(sec).strip()
+                            if not sec_k or not isinstance(items, dict):
+                                continue
+                            dst_sec = merged_pending.setdefault(sec_k, {})
+                            for item_id, ts in items.items():
+                                ik = str(item_id).strip()
+                                ts_s = str(ts or "").strip()
+                                if not ik or not ts_s:
+                                    continue
+                                if ik not in dst_sec:
+                                    dst_sec[ik] = ts_s
+                                else:
+                                    cur_dt = _parse_iso_dt(dst_sec[ik])
+                                    new_dt = _parse_iso_dt(ts_s)
+                                    if new_dt is not None and (cur_dt is None or new_dt < cur_dt):
+                                        dst_sec[ik] = ts_s
+
+                    if healthy:
+                        error_streak = 0
+                        last_error = ""
+                        last_status = str(state_src.get("last_status") or "ok")
+                        etag = state_src.get("etag")
+                        last_modified = state_src.get("last_modified")
+                        consecutive_304 = int(state_src.get("consecutive_304") or 0)
+                        cadence_seconds = max(60, int(state_src.get("cadence_seconds") or 300))
+                        next_check_at = state_src.get("next_check_at")
+                    else:
+                        error_streak = max(int(m.get("error_streak") or 0) for m in members)
+                        last_error = next(
+                            (str(m.get("last_error") or "").strip() for m in priority_rows if str(m.get("last_error") or "").strip()),
+                            "",
+                        )
+                        last_status = str(state_src.get("last_status") or "pending")
+                        etag = state_src.get("etag")
+                        last_modified = state_src.get("last_modified")
+                        consecutive_304 = max(int(m.get("consecutive_304") or 0) for m in members)
+                        cadence_seconds = max(60, max(int(m.get("cadence_seconds") or 300) for m in members))
+                        next_check_at = _max_iso([m.get("next_check_at") for m in members])
+
+                    consolidated = {
+                        "target_key": surviving_key,
+                        "kind": kind,
+                        "url_or_id": clean_url,
+                        "display_name": display_name,
+                        "source": source,
+                        "enabled_at": enabled_at,
+                        "etag": etag,
+                        "last_modified": last_modified,
+                        "last_checked_at": last_checked_at,
+                        "next_check_at": next_check_at,
+                        "error_streak": error_streak,
+                        "last_error": last_error,
+                        "watermark_published_at": watermark_published_at,
+                        "avatar_url": avatar_url,
+                        "adapter": adapter,
+                        "tier": str(state_src.get("tier") or "tier_b"),
+                        "is_nsfw": is_nsfw,
+                        "paused": paused,
+                        "watched_sections_json": _encode_json(merged_sections),
+                        "resolved_feed_url": resolved_feed_url,
+                        "resolved_channel_id": resolved_channel_id,
+                        "last_known_page": max(1, max(int(m.get("last_known_page") or 1) for m in members)),
+                        "head_anchors_json": _encode_json(merged_anchors),
+                        "max_numeric_id_json": _encode_json(merged_max_nid),
+                        "pending_candidates_json": _encode_json(merged_pending),
+                        "cadence_seconds": cadence_seconds,
+                        "last_new_item_at": last_new_item_at,
+                        "consecutive_304": consecutive_304,
+                        "last_status": last_status,
+                    }
+
+                    old_keys = [str(m["target_key"]) for m in members if str(m["target_key"]) != surviving_key]
+                    existing_survivor = conn.execute(
+                        "SELECT 1 FROM watch_targets WHERE target_key = ?",
+                        (surviving_key,),
+                    ).fetchone()
+
+                    if existing_survivor is None:
+                        placeholders = ", ".join("?" for _ in cols)
+                        col_list = ", ".join(cols)
+                        conn.execute(
+                            f"INSERT INTO watch_targets ({col_list}) VALUES ({placeholders})",
+                            tuple(consolidated[c] for c in cols),
+                        )
+                        migrated_keys += 1
+                    else:
+                        update_cols = [c for c in cols if c != "target_key"]
+                        assignments = ", ".join(f"{c} = ?" for c in update_cols)
+                        conn.execute(
+                            f"UPDATE watch_targets SET {assignments} WHERE target_key = ?",
+                            (*[consolidated[c] for c in update_cols], surviving_key),
+                        )
+
+                    for old_key in old_keys:
+                        conn.execute(
+                            """
+                            INSERT OR IGNORE INTO seen_items (
+                                target_key, section, item_id, numeric_id, published_at, first_seen_at
+                            )
+                            SELECT ?, section, item_id, numeric_id, published_at, first_seen_at
+                            FROM seen_items
+                            WHERE target_key = ?
+                            """,
+                            (surviving_key, old_key),
+                        )
+                        old_meta_key = f"reseed_v5_done:{old_key}"
+                        old_meta = conn.execute(
+                            "SELECT value FROM store_meta WHERE key = ?",
+                            (old_meta_key,),
+                        ).fetchone()
+                        if old_meta is not None:
+                            conn.execute(
+                                "INSERT OR IGNORE INTO store_meta (key, value) VALUES (?, ?)",
+                                (f"reseed_v5_done:{surviving_key}", str(old_meta["value"])),
+                            )
+                            conn.execute("DELETE FROM store_meta WHERE key = ?", (old_meta_key,))
+                        conn.execute(
+                            "UPDATE watch_events SET target_key = ? WHERE target_key = ?",
+                            (surviving_key, old_key),
+                        )
+                        conn.execute("DELETE FROM seen_items WHERE target_key = ?", (old_key,))
+                        conn.execute("DELETE FROM watch_targets WHERE target_key = ?", (old_key,))
+                        removed_targets += 1
+
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+
+        return {
+            "mergedGroups": merged_groups,
+            "removedTargets": removed_targets,
+            "migratedKeys": migrated_keys,
+        }
+
     def get_health_summary(self, *, exclude_nsfw: bool = False) -> dict[str, Any]:
         with self._lock, closing(self._connect()) as conn:
             if exclude_nsfw:

@@ -637,26 +637,124 @@ def parse_portal_video_cards(
 
     parser = LexborHTMLParser(html)
     scope_root: Any = parser
+    effective_card_sel = card_sel
+    excluded_container_ids = frozenset({"hottestmenusection", "recommmenusection", "favouritevideosection"})
+
+    def _is_excluded_chrome(node: Any) -> bool:
+        if _is_inside_nav_chrome(node):
+            return True
+        anc = node
+        while anc is not None:
+            el_id = (anc.attributes.get("id") or "").strip().lower()
+            if el_id in excluded_container_ids:
+                return True
+            el_cls = (anc.attributes.get("class") or "").lower()
+            if "dropdownhottestvideos" in el_cls or "dropdownreccomendedvideos" in el_cls:
+                return True
+            anc = anc.parent
+        return False
+
     if strict_watch_scope and isinstance(container_sel, str) and container_sel.strip():
         scope_root = parser.css_first(container_sel.strip())
         if scope_root is None:
             return []
+    elif isinstance(container_sel, str) and container_sel.strip():
+        cand_scope = parser.css_first(container_sel.strip())
+        if cand_scope is not None and cand_scope.css(card_sel):
+            scope_root = cand_scope
+    else:
+        _main_grid_candidates: tuple[tuple[str, str | None], ...] = (
+            ("ul#mostRecentVideosSection", None),
+            ("ul#showAllChnlVideos", None),
+            ("ul#pornstarsVideoSection", None),
+            ("ul#modelMostRecentVideosSection", None),
+            ("ul#claimedRecentVideoSection", None),
+            ("ul#claimedUploadedVideoSection", None),
+            ("ul#moreData", None),
+            ("ul.videos.search-video-thumbs", None),
+            ("div#vidresults", ".mb"),
+            ("div#vidresultstop", ".mb"),
+            ("div#pf-shelf-videos", ".mb"),
+            ("ul.videos.row-3-thumbs", None),
+            ("div.videoUList", None),
+        )
+        for grid_sel, preferred_card_sel in _main_grid_candidates:
+            matched_scope = None
+            matched_card_sel = card_sel
+            for node in parser.css(grid_sel):
+                if _is_excluded_chrome(node):
+                    continue
+                if preferred_card_sel and node.css(preferred_card_sel):
+                    matched_scope = node
+                    matched_card_sel = preferred_card_sel
+                    break
+                if node.css(card_sel):
+                    matched_scope = node
+                    matched_card_sel = card_sel
+                    break
+            if matched_scope is not None:
+                scope_root = matched_scope
+                effective_card_sel = matched_card_sel
+                break
+
+    _non_video_kinds = frozenset({"creator", "channel", "category", "tag", "playlist", "directory"})
+    _video_href_hint_re = re.compile(
+        r"(?:/view_video\.php\?[^#]*viewkey=|/video[./-]|/videos/|/watch/|/shorties/|/clip/)",
+        re.IGNORECASE,
+    )
+
+    def _is_non_video_url(candidate_url: str) -> bool:
+        if not candidate_url:
+            return True
+        parsed_c = urlsplit(candidate_url)
+        if parsed_c.scheme not in ("http", "https"):
+            return True
+        path_c = parsed_c.path or "/"
+        path_low = path_c.lower().rstrip("/")
+        if path_low in ("", "/search", "/pornstars", "/models", "/channels", "/users"):
+            return True
+        if _video_href_hint_re.search(candidate_url):
+            return False
+        kind = detect_portal_entity_kind(candidate_url, desc)
+        if kind in _non_video_kinds:
+            return True
+        if _CARD_PROFILE_PATH_RE.match(path_c):
+            return True
+        return False
+
     results: list[dict[str, Any]] = []
     seen_urls: set[str] = set()
 
-    for card in scope_root.css(card_sel):
-        if strict_watch_scope and _is_inside_nav_chrome(card):
+    for card in scope_root.css(effective_card_sel):
+        if _is_excluded_chrome(card):
             continue
         title_node = card.css_first(title_sel) or card.css_first("a[href]")
         href = (title_node.attributes.get("href") if title_node else None) or ""
-        if not href:
-            thumb_link = card.css_first("a[href]")
-            href = (thumb_link.attributes.get("href") if thumb_link else None) or ""
-        if not href:
-            continue
+        canon_url = canonicalize_portal_url(href, desc) if href else ""
+        if not canon_url or _is_non_video_url(canon_url):
+            best_node = None
+            best_canon = ""
+            for a_cand in card.css("a[href]"):
+                a_href = (a_cand.attributes.get("href") or "").strip()
+                if not a_href or a_href.startswith(("javascript:", "mailto:", "#")):
+                    continue
+                a_canon = canonicalize_portal_url(a_href, desc)
+                if not a_canon or _is_non_video_url(a_canon):
+                    continue
+                if _video_href_hint_re.search(a_canon):
+                    best_node = a_cand
+                    best_canon = a_canon
+                    break
+                if best_node is None:
+                    best_node = a_cand
+                    best_canon = a_canon
+            if best_node is None or not best_canon:
+                continue
+            title_node = best_node
+            href = (best_node.attributes.get("href") or "").strip()
+            canon_url = best_canon
 
-        canon_url = canonicalize_portal_url(href, desc)
-        if not canon_url or canon_url in seen_urls:
+        if not canon_url or canon_url in seen_urls or _is_non_video_url(canon_url):
             continue
         seen_urls.add(canon_url)
 

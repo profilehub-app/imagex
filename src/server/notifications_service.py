@@ -248,31 +248,68 @@ def canonicalize_youtube_channel_url(url: str) -> str:
     return ""
 
 
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "[::1]"})
+
+
+def _strip_subdomains(hostname: str) -> str:
+    host = hostname.strip().lower()
+    while host.count(".") >= 2:
+        stripped = _LOCALE_SUBDOMAIN_RE.sub("", host, count=1)
+        if stripped == host:
+            break
+        host = stripped
+    return host
+
+
 def _normalize_url(url: str) -> str:
     value = (url or "").strip()
     yt_canon = canonicalize_youtube_channel_url(value)
     if yt_canon:
         return yt_canon
     parts = urlsplit(value)
-    if parts.scheme in ("http", "https") and parts.netloc:
-        host = _LOCALE_SUBDOMAIN_RE.sub("", parts.netloc.lower())
-        if host == "twitter.com":
-            host = "x.com"
+    scheme = parts.scheme.lower()
+    if scheme in ("http", "https") and parts.netloc:
+        hostname = (parts.hostname or "").lower()
+        if not hostname:
+            return value.rstrip("/")
+        if hostname not in _LOOPBACK_HOSTS and not re.match(r"^\d+\.\d+\.\d+\.\d+$", hostname):
+            hostname = _strip_subdomains(hostname)
+            if hostname == "twitter.com":
+                hostname = "x.com"
+        port = parts.port
+        host_with_port = f"[{hostname}]" if ":" in hostname else hostname
+        if port and not ((scheme == "http" and port == 80) or (scheme == "https" and port == 443)):
+            host_with_port = f"{host_with_port}:{port}"
         path = parts.path.rstrip("/")
-        if host == "x.com" and path:
+        if hostname == "x.com" and path:
             segs = path.split("/")
             if len(segs) >= 2 and segs[1]:
                 segs[1] = segs[1].lstrip("@").lower()
                 path = "/".join(segs)
-        elif host in ("youtube.com", "pinterest.com") and path:
+        elif hostname in ("youtube.com", "pinterest.com") and path:
             segs = path.split("/")
             if len(segs) >= 2 and segs[1].startswith("@"):
                 segs[1] = segs[1].lower()
                 path = "/".join(segs)
-        return f"{parts.scheme.lower()}://{host}{path}" + (
+        return f"{scheme}://{host_with_port}{path}" + (
             f"?{parts.query}" if parts.query else ""
         )
     return value.rstrip("/")
+
+
+def canonicalize_watch_target_url(url: str) -> str:
+    """Canonicalize any HTTP(S) watch target URL across all sources, preserving case-sensitive path IDs."""
+    norm = _normalize_url(url)
+    if not norm:
+        return ""
+    parts = urlsplit(norm)
+    scheme = parts.scheme.lower()
+    if scheme not in ("http", "https") or not parts.netloc:
+        return ""
+    hostname = (parts.hostname or "").lower()
+    if scheme == "http" and hostname not in _LOOPBACK_HOSTS and not re.match(r"^\d+\.\d+\.\d+\.\d+$", hostname):
+        return f"https://{parts.netloc}{parts.path}" + (f"?{parts.query}" if parts.query else "")
+    return norm
 
 
 def _validate_https_url(url: str) -> str:
@@ -328,9 +365,9 @@ class NotificationsService:
         self._state = self._sanitize_loaded_state(_load_json_dict(self.state_path, _default_state()))
         self.store = NotificationsStore(self.data_dir / "notifications.sqlite3")
         try:
-            self.store.deduplicate_youtube_watch_targets(canonicalizer=canonicalize_youtube_channel_url)
+            self.store.deduplicate_watch_targets(canonicalizer=canonicalize_watch_target_url)
         except Exception as exc:
-            logger.debug("Initial YouTube target deduplication skipped: %s", exc)
+            logger.debug("Initial watch target deduplication skipped: %s", exc)
         self._sse_subscribers: list[tuple[asyncio.AbstractEventLoop | None, asyncio.Queue[dict[str, Any]]]] = []
         self._wakeup_callbacks: list[Callable[..., Any]] = []
 
