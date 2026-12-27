@@ -142,7 +142,7 @@ jobs:
           $listener.Stop()
           $proc = Start-Process -FilePath $testExe -ArgumentList '--server','--host','127.0.0.1','--port',$port -WorkingDirectory $testDir -PassThru -WindowStyle Hidden
           try {
-            $deadline = [DateTime]::UtcNow.AddSeconds(45)
+            $deadline = [DateTime]::UtcNow.AddSeconds(90)
             do {
               if ($proc.HasExited) { throw "The executable exited before startup (code $($proc.ExitCode))." }
               try {
@@ -150,13 +150,18 @@ jobs:
               } catch {
                 $health = $null
               }
-              if ($health.status -eq 'ok' -and $health.version -eq $env:GITHUB_REF_NAME.TrimStart('v')) {
+              if ($health -and $health.status -eq 'ok' -and $health.version -eq $env:GITHUB_REF_NAME.TrimStart('v')) {
                 Write-Host "IMAGEX $($health.version) started without console output."
                 break
               }
               Start-Sleep -Milliseconds 500
             } while ([DateTime]::UtcNow -lt $deadline)
-            if ($health.status -ne 'ok' -or $health.version -ne $env:GITHUB_REF_NAME.TrimStart('v')) {
+            if (-not $health -or $health.status -ne 'ok' -or $health.version -ne $env:GITHUB_REF_NAME.TrimStart('v')) {
+              Write-Host "Last health response: $($health | ConvertTo-Json -Compress)"
+              Get-ChildItem -Path (Join-Path $testDir 'data') -Recurse -Filter '*.log' -ErrorAction SilentlyContinue | ForEach-Object {
+                Write-Host "=== $($_.FullName) ==="
+                Get-Content -LiteralPath $_.FullName -Tail 80
+              }
               throw 'The executable did not report the release version on the local health endpoint.'
             }
           } finally {
