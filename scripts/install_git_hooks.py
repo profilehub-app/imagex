@@ -62,6 +62,16 @@ def _build_hook_content(mode: str) -> str:
     )
 
 
+def _build_commit_msg_hook_content() -> str:
+    return (
+        "#!/bin/sh\n"
+        f"{MANAGED_MARKER}\n"
+        "# commit-msg source-name leakage guard\n"
+        "set -e\n"
+        'python scripts/verify_ai_guardrails.py --commit-msg "$1"\n'
+    )
+
+
 def _hook_is_managed(hook_path: Path) -> bool:
     if not hook_path.is_file():
         return False
@@ -92,12 +102,22 @@ def _cmd_install(hook_path: Path, mode: str, force: bool) -> int:
         return 1
     hook_path.parent.mkdir(parents=True, exist_ok=True)
     hook_path.write_text(_build_hook_content(mode), encoding="utf-8", newline="\n")
-    try:
-        current = os.stat(hook_path).st_mode
-        os.chmod(hook_path, current | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-    except OSError:
-        pass
-    print(f"INSTALLED: Managed pre-commit hook ({mode}) at {hook_path}")
+    commit_msg_hook = hook_path.parent / "commit-msg"
+    if commit_msg_hook.exists() and not _hook_is_managed(commit_msg_hook) and not force:
+        print(
+            f"REFUSED: An unmanaged commit-msg hook already exists at {commit_msg_hook}. "
+            "Pass --force to overwrite it.",
+            file=sys.stderr,
+        )
+        return 1
+    commit_msg_hook.write_text(_build_commit_msg_hook_content(), encoding="utf-8", newline="\n")
+    for hp in (hook_path, commit_msg_hook):
+        try:
+            current = os.stat(hp).st_mode
+            os.chmod(hp, current | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        except OSError:
+            pass
+    print(f"INSTALLED: Managed pre-commit ({mode}) and commit-msg hooks in {hook_path.parent}")
     return 0
 
 
@@ -112,7 +132,10 @@ def _cmd_uninstall(hook_path: Path) -> int:
         )
         return 1
     hook_path.unlink()
-    print(f"UNINSTALLED: Removed managed pre-commit hook at {hook_path}")
+    commit_msg_hook = hook_path.parent / "commit-msg"
+    if commit_msg_hook.exists() and _hook_is_managed(commit_msg_hook):
+        commit_msg_hook.unlink()
+    print(f"UNINSTALLED: Removed managed pre-commit and commit-msg hooks from {hook_path.parent}")
     return 0
 
 

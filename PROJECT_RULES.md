@@ -87,3 +87,14 @@
 - **Verificação obrigatória antes de concluir qualquer tarefa de interface:**
   - `node frontend-mobile-preview/node_modules/typescript/bin/tsc --noEmit --project frontend-mobile-preview/tsconfig.json`
   - Garantir que não existam strings hardcoded em português desprotegidas no modo `en-US`.
+
+---
+
+## 4. Política Estrita de Neutralidade de Fontes (Proibido Vazar Nomes de Sites)
+- **NENHUM agente, IA ou desenvolvedor está autorizado a escrever nomes literais de portais adultos ou fontes de vídeo de terceiros** em:
+  - Mensagens de commit (`git commit -m ...`), títulos/descrições de PRs ou tags;
+  - Documentação (`README.md`, `docs/**`, `AGENTS*.md`, `PROJECT_RULES.md`);
+  - Notas de release (`docs/release-notes-*.md`) e site promocional (`website/**`);
+  - Novos arquivos, comentários ou nomes de testes.
+- Use sempre terminologia genérica e neutra: *"supported video portals"*, *"catalog sources"*, *"creator feeds"*, `portal_grid`, `portal_tube`, `portal_state`.
+- Esta regra é aplicada automaticamente pelo **Check 6** de `scripts/verify_ai_guardrails.py` e pelos hooks `pre-commit` / `commit-msg` (`scripts/install_git_hooks.py`).

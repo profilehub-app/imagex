@@ -73,6 +73,7 @@
 
 ## 7. Movimento Obrigatório & Pontes Multi-IA
 - **Identidade Tátil Obrigatória:** O IMAGEX (Windows Desktop + Android APK + iOS Safari PWA) exige animações fluidas e gestos de swipe 120Hz (`frontend-mobile-preview/src/services/motionGestures.ts` + `frontend-mobile-preview/src/services/motionConfig.ts`). Consulte sempre [`docs/motion-system.md`](docs/motion-system.md) e `INV-024` — nunca remover ou degradar no Android/iOS.
+- **Zero Vazamento de Fontes (Obrigatório):** Proibido citar nomes literais de portais de vídeo/sites adultos em commits, `README.md`, `docs/**`, `website/**` ou novos arquivos/testes (ver `PROJECT_RULES.md` §4 e Check 6 de `scripts/verify_ai_guardrails.py`).
 - **Pontes Multi-IA (Single Source of Truth):** Não duplique regras fora dos arquivos canônicos (`AGENTS.md`, `AGENTS.context.md`, `PROJECT_RULES.md`, `docs/motion-system.md`, `docs/architecture/CAPABILITY_INDEX.md`, `docs/architecture/INVARIANTS_AND_ADRS.md`).
   - `GEMINI.md` (Gemini / Antigravity / Lune) · `.agents/rules/imagex-guardrails.md` (Antigravity `trigger: always_on`) · `CLAUDE.md` (Claude Code) · `.github/copilot-instructions.md` (GitHub Copilot)
   - `.cursor/rules/imagex-guardrails.mdc` (`alwaysApply: true`) · `.windsurf/rules/imagex-guardrails.md` (`trigger: always_on`)

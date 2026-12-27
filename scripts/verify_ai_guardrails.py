@@ -8,11 +8,13 @@ Checks:
   3. Capability drift warning for new critical-layer files
   4. Diff-aware syntax/type validation (py_compile to temp dir + optional ruff/mypy + tsc)
   5. Secret, forbidden filename, and personal absolute path leak checks
+  6. Forbidden third-party source-name leakage check (docs, website, new diffs, and --commit-msg)
 """
 
 from __future__ import annotations
 
 import argparse
+import base64
 import glob
 import os
 import py_compile
@@ -117,6 +119,135 @@ FORBIDDEN_PATH_PATTERNS = (
     re.compile(r"(^|/)(domain_cookies|pinterest_session|vapid_keys)\.json$", re.IGNORECASE),
     re.compile(r"(^|/)data/.*\.(sqlite3?|db)$", re.IGNORECASE),
 )
+
+# Base64-encoded so zero literal third-party brand names appear in this script.
+_FORBIDDEN_SOURCE_B64 = (
+    "KD9pKVxiKD86cG9ybmh1Ynx4aGFtc3Rlcnx4dmlkZW9zfGVwb3JuZXJ8c3BhbmtiYW5nfHJlZGdpZnN8"
+    "cnVsZTM0fGJ1bmtyfGNvb21lcnxrZW1vbm98b25seWZhbnN8c2ltcGNpdHl8cG9ybnBpY3N8cGhuY2Ru"
+    "fHhjZG58eGhjZG58eG54eHx5b3Vwb3JufHR1YmU4fGNoYXR1cmJhdGV8c3RyaXBjaGF0fGZhcGVsbG98"
+    "ZXJvbWUpXGJ8KD86cG9ybmh1Ynx4aGFtc3Rlcnx4dmlkZW9zfGVwb3JuZXJ8cG9ybnBpY3MpXyg/OmNv"
+    "bXxuZXR8b3JnKXwoPzplcG9ybmVyfHBvcm5odWJ8eGhhbXN0ZXJ8eHZpZGVvc3xwb3JucGljcylcLig/"
+    "OmNvbXxuZXR8b3JnKQ=="
+)
+_FORBIDDEN_SOURCE_RE = re.compile(base64.b64decode(_FORBIDDEN_SOURCE_B64).decode("utf-8"))
+
+_ALWAYS_NEUTRAL_PREFIXES = (
+    "docs/architecture/",
+    "docs/release-notes-v6.6",
+    "website/",
+    ".agents/rules/",
+)
+_ALWAYS_NEUTRAL_FILES = {
+    "README.md",
+    "PROJECT_RULES.md",
+    "AGENTS.md",
+    "AGENTS.context.md",
+    "GEMINI.md",
+    "CLAUDE.md",
+    ".github/copilot-instructions.md",
+    ".cursor/rules/imagex-guardrails.mdc",
+    ".windsurf/rules/imagex-guardrails.md",
+}
+
+
+def _is_always_neutral_path(norm: str) -> bool:
+    if norm in _ALWAYS_NEUTRAL_FILES:
+        return True
+    return norm.startswith(_ALWAYS_NEUTRAL_PREFIXES)
+
+
+def _added_diff_lines(norm: str) -> list[tuple[int, str]] | None:
+    """Return (lineno, text) for added/modified lines in staged or working diff, or None if unavailable."""
+    for cmd in (
+        ["git", "diff", "--cached", "-U0", "--", norm],
+        ["git", "diff", "-U0", "--", norm],
+    ):
+        proc = subprocess.run(
+            cmd,
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            hits: list[tuple[int, str]] = []
+            lineno = 0
+            for raw_line in proc.stdout.splitlines():
+                if raw_line.startswith("@@"):
+                    m = re.search(r"\+(\d+)", raw_line)
+                    lineno = int(m.group(1)) if m else 0
+                elif raw_line.startswith("+") and not raw_line.startswith("+++"):
+                    hits.append((lineno, raw_line[1:]))
+                    lineno += 1
+            return hits
+    return None
+
+
+def check_source_name_leaks(target_paths: list[str], *, docs_mode: bool = False) -> tuple[str, list[str], int]:
+    findings: list[str] = []
+    scanned = 0
+    for rel in target_paths:
+        norm = rel.replace("\\", "/")
+        abs_path = REPO_ROOT / norm
+        if not abs_path.is_file():
+            continue
+        if _FORBIDDEN_SOURCE_RE.search(Path(norm).name) and not docs_mode:
+            added = _added_diff_lines(norm)
+            if added is not None:
+                # Only block newly added files (untracked / git status A)
+                st = subprocess.run(
+                    ["git", "status", "--porcelain", "--", norm],
+                    cwd=str(REPO_ROOT),
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                )
+                if st.stdout.strip().startswith(("??", "A ")):
+                    findings.append(f"{norm}: forbidden source name in new filename")
+        try:
+            raw = abs_path.read_bytes()
+        except OSError:
+            continue
+        if len(raw) > 2_000_000 or _is_binary_bytes(raw[:4096]):
+            continue
+        if _is_always_neutral_path(norm):
+            scanned += 1
+            text = raw.decode("utf-8", errors="replace")
+            for lineno, line in enumerate(text.splitlines(), start=1):
+                if _FORBIDDEN_SOURCE_RE.search(line):
+                    findings.append(f"{norm}:{lineno} [forbidden source name in doc/website]")
+        elif not docs_mode:
+            added = _added_diff_lines(norm)
+            if added is None:
+                continue
+            scanned += 1
+            for lineno, line in added:
+                if _FORBIDDEN_SOURCE_RE.search(line):
+                    findings.append(f"{norm}:{lineno} [forbidden source name in added/modified line]")
+    return ("FAIL" if findings else "PASS"), findings, scanned
+
+
+def check_commit_msg_file(msg_path: str) -> int:
+    path = Path(msg_path)
+    if not path.is_file():
+        print(f"[FAIL] Commit message file not found: {msg_path}", file=sys.stderr)
+        return 1
+    text = path.read_text(encoding="utf-8", errors="replace")
+    bad_lines = []
+    for lineno, line in enumerate(text.splitlines(), start=1):
+        if line.lstrip().startswith("#"):
+            continue
+        if _FORBIDDEN_SOURCE_RE.search(line):
+            bad_lines.append((lineno, line.strip()))
+    if bad_lines:
+        print("[FAIL] Check 6 — Source-Name Leakage Guard (commit-msg)", file=sys.stderr)
+        print("       Commit message contains forbidden third-party source name(s).", file=sys.stderr)
+        for lineno, _line in bad_lines:
+            print(f"       line {lineno}: replace specific site name with generic wording (e.g. 'video portals').", file=sys.stderr)
+        return 1
+    return 0
 
 # Built via concatenation so this script does not false-positive on its own source.
 _WIN_USERS_RE = re.compile(r"[A-Za-z]:[/\\]" + "Users" + r"[/\\][^/\\\s`\"'<>]+")
@@ -587,9 +718,13 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="IMAGEX deterministic AI guardrails checker (Phase 1)")
     parser.add_argument("--docs-only", action="store_true", help="Run checks on context/architecture docs and guardrail scripts only")
     parser.add_argument("--paths", nargs="*", default=None, help="Restrict diff-aware checks to these repo-relative paths")
+    parser.add_argument("--commit-msg", default=None, help="Validate a commit message file for forbidden source names")
     parser.add_argument("--strict-drift", action="store_true", help="Fail instead of warning on unindexed critical-layer files")
     parser.add_argument("--verbose", action="store_true", help="Print every checked path")
     args = parser.parse_args(argv)
+
+    if args.commit_msg is not None:
+        return check_commit_msg_file(args.commit_msg)
 
     print("=== IMAGEX AI Guardrails Verification ===")
     print(f"Root: {REPO_ROOT.name} | Mode: {'docs-only' if args.docs_only else ('paths' if args.paths is not None else 'default')}")
@@ -631,6 +766,25 @@ def main(argv: list[str] | None = None) -> int:
             [f"Files scanned: {c5_scanned}"] + c5_findings,
         )
         any_fail |= c5_status == "FAIL"
+
+        # Check 6 — Source-Name Leakage Guard
+        neutral_targets = sorted(
+            set(
+                [_rel_posix(p) for p in context_docs]
+                + [
+                    rel for rel in ("README.md", "PROJECT_RULES.md", "website/index.html", "website/lib.mjs", "website/app.js", "website/privacy.html")
+                    if (REPO_ROOT / rel).is_file()
+                ]
+                + [_rel_posix(p) for p in (REPO_ROOT / "docs").glob("release-notes-v6.6*.md")]
+            )
+        )
+        c6_status, c6_findings, c6_scanned = check_source_name_leaks(neutral_targets, docs_mode=True)
+        _print_section(
+            "Check 6 — Source-Name Leakage Guard",
+            c6_status,
+            [f"Files scanned: {c6_scanned}"] + c6_findings,
+        )
+        any_fail |= c6_status == "FAIL"
     else:
         if args.paths is not None:
             scoped_paths = _normalize_scope_paths(args.paths)
@@ -656,6 +810,14 @@ def main(argv: list[str] | None = None) -> int:
             [f"Files scanned: {c5_scanned}"] + c5_findings,
         )
         any_fail |= c5_status == "FAIL"
+
+        c6_status, c6_findings, c6_scanned = check_source_name_leaks(c5_targets, docs_mode=False)
+        _print_section(
+            "Check 6 — Source-Name Leakage Guard",
+            c6_status,
+            [f"Files scanned: {c6_scanned}"] + c6_findings,
+        )
+        any_fail |= c6_status == "FAIL"
 
     overall = "FAIL" if any_fail else "PASS"
     print(f"=== OVERALL: {overall} (exit {1 if any_fail else 0}) ===")
