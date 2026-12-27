@@ -44,10 +44,17 @@ TRUSTED_COVER_HOSTS = frozenset({
     "lh3.googleusercontent.com",
     "yt3.ggpht.com",
     "yt3.googleusercontent.com",
+    "i.scdn.co",
+    "mosaic.scdn.co",
+    "lineup-images.scdn.co",
+    "seeded-session-images.scdn.co",
+    "newjams-images.scdn.co",
+    "t.scdn.co",
 })
 
 _ARCHIVE_SUBDOMAIN_RE = re.compile(r"^[a-z0-9-]+\.(?:us\.)?archive\.org$")
 _MZSTATIC_SUBDOMAIN_RE = re.compile(r"^is\d-ssl\.mzstatic\.com$")
+_SPOTIFYCDN_SUBDOMAIN_RE = re.compile(r"^[a-z0-9-]+\.spotifycdn\.com$")
 
 
 class CoverRejectedError(ValueError):
@@ -89,6 +96,7 @@ def is_trusted_cover_host(host: str) -> bool:
         host in TRUSTED_COVER_HOSTS
         or bool(_ARCHIVE_SUBDOMAIN_RE.fullmatch(host))
         or bool(_MZSTATIC_SUBDOMAIN_RE.fullmatch(host))
+        or bool(_SPOTIFYCDN_SUBDOMAIN_RE.fullmatch(host))
     )
 
 

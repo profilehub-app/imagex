@@ -268,6 +268,11 @@ function loadStoreWithSync({ syncMod, storage = createFakeStorage() }) {
         normalizeMusicProvider: (p) => (p === 'youtube' ? 'youtube_music' : (p || null)),
         shouldUseDeviceRefForOfflineSong: () => false,
       };
+      if (spec.endsWith('musicPersistentCoverCache')) {
+        return {
+          hydratePersistentCoverIndex: async () => {},
+        };
+      }
       if (spec.endsWith('useMusicPreferencesStore')) {
         return {
           useMusicPreferencesStore: {

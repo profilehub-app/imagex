@@ -56,6 +56,7 @@ import { translations } from '../../../../i18n/translations';
 import {
   editionRefFromReleaseId,
   exactEditionCoverCandidates,
+  normalizeMusicCoverUrl,
   orderEditionCoverUrls,
   findReleaseForRecording,
   pickArtworkFromCandidates,
@@ -66,6 +67,7 @@ import { shouldUseDeviceRefForOfflineSong } from '../../../../services/musicPlay
 import { useMusicCoverNetworkAllowed } from '../../../../hooks/useMusicEditionCover';
 import { addPodcastFeed, MusicCatalogApiError } from '../../../../services/musicCatalogApi';
 import { MusicCoverMosaic } from '../parts/MusicCoverMosaic';
+import { MusicTrackCover } from '../parts/MusicTrackCover';
 import { MusicScreenState } from '../parts/MusicScreenState';
 import { MusicPlaylistDialog } from '../parts/MusicPlaylistDialog';
 import { MusicPlaylistFolderDialog } from '../parts/MusicPlaylistFolderDialog';
@@ -227,7 +229,9 @@ export const MusicLibrary: React.FC<MusicLibraryProps> = ({
             })
           : [];
         const idbFirst = rawCandidates.filter((u) => u.startsWith('idb-cover:'));
-        const rest = rawCandidates.filter((u) => !u.startsWith('idb-cover:'));
+        const rest = rawCandidates
+          .filter((u) => !u.startsWith('idb-cover:'))
+          .map((u) => normalizeMusicCoverUrl(u) ?? u);
         const coverUrls = orderEditionCoverUrls([...idbFirst, ...rest], allowCoverNetwork);
         return { off: o, song, coverUrls };
       })
@@ -652,9 +656,8 @@ export const MusicLibrary: React.FC<MusicLibraryProps> = ({
                           className="h-4 w-4 accent-[var(--tl-accent,#38bdf8)]"
                         />
                       )}
-                      <MusicCoverMosaic
-                        covers={song.art?.path ? [song.art.path] : []}
-                        alt={song.title}
+                      <MusicTrackCover
+                        song={song}
                         sizeClass="w-11 h-11"
                         roundedClass="rounded-lg"
                         iconSize={16}

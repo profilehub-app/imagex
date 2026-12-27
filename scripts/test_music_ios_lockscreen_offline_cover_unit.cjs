@@ -486,12 +486,15 @@ test('5. useMusicEditionCover, musicCoverBlobCache, musicEditionCover & MusicAud
   assert.ok(blobCacheSrc.includes('getPersistentCoverBlob('), 'must consult Layer 2 persistent cover cache');
 
   const editionCoverSrc = read('frontend-mobile-preview/src/services/musicEditionCover.ts');
-  assert.ok(editionCoverSrc.includes("HEAL_JOURNAL_KEY = 'imagex_music_cover_heal_v3'"), 'must bump heal journal to v3');
-  assert.ok(editionCoverSrc.includes("LEGACY_HEAL_JOURNAL_KEYS = ['imagex_music_cover_heal_v1', 'imagex_music_cover_heal_v2']"), 'must clean up legacy v1/v2 journals');
+  assert.ok(editionCoverSrc.includes("HEAL_JOURNAL_KEY = 'imagex_music_cover_heal_v4'"), 'must bump heal journal to v4');
+  assert.ok(editionCoverSrc.includes("'imagex_music_cover_heal_v1'"), 'must clean up legacy v1 journal');
+  assert.ok(editionCoverSrc.includes("'imagex_music_cover_heal_v2'"), 'must clean up legacy v2 journal');
+  assert.ok(editionCoverSrc.includes("'imagex_music_cover_heal_v3'"), 'must clean up legacy v3 journal');
   assert.ok(editionCoverSrc.includes('orphanRecordingIds'), 'backfill must heal legacy tracks with release_id === null');
   assert.ok(editionCoverSrc.includes('findLocalSiblingCoverKey('), 'backfill Step 1 must check sibling covers locally');
   assert.ok(!editionCoverSrc.includes('BACKFILL_MAX_PER_SESSION = 30'), 'must remove permanent 30-item session stop');
   assert.ok(editionCoverSrc.includes('export async function repairOfflineCoversNow('), 'must export repairOfflineCoversNow');
+  assert.ok(editionCoverSrc.includes('getCatalogSong('), 'backfill must resolve cover_url: null via getCatalogSong');
 
   const engineSrc = read('frontend-mobile-preview/src/components/music/player/MusicAudioEngine.tsx');
   assert.ok(engineSrc.includes('export function blobToDataUrl'), 'must preserve blobToDataUrl for test_music_iphone_fixes_unit.cjs');
@@ -503,11 +506,20 @@ test('5. useMusicEditionCover, musicCoverBlobCache, musicEditionCover & MusicAud
   assert.ok(engineSrc.includes('catalog-cover:catalog:youtube_music:'), 'localKeys must include catalog-cover:catalog:youtube_music:<releaseId>');
   assert.ok(engineSrc.includes('`cover:${coverId}`'), 'localKeys must include cover:<coverId>');
   assert.ok(engineSrc.includes('lookupPersistentCoverBlob('), 'MusicAudioEngine must fall back to Layer 2 persistent cover cache');
+  assert.ok(engineSrc.includes('normalizeMusicCoverUrl('), 'MusicAudioEngine must normalize external music CDN URLs for LRU/RAM/Layer 2 lookups');
+
+  const libSrc = read('frontend-mobile-preview/src/components/music/hub/screens/MusicLibrary.tsx');
+  assert.ok(/<MusicTrackCover\s+song=\{song\}/.test(libSrc), 'MusicLibrary Liked tab must use MusicTrackCover');
+  assert.ok(libSrc.includes('normalizeMusicCoverUrl('), 'MusicLibrary offlineSongs must normalize external cover URLs');
+
+  const storeSrc = read('frontend-mobile-preview/src/store/useMusicStore.ts');
+  assert.ok(storeSrc.includes('hydratePersistentCoverIndex()'), 'useMusicStore must hydrate persistent cover index at boot');
 });
 
-test('6. Inviolable repo contracts: public/sw.js bypasses /api/ and preserves Layer 2 at v62', () => {
+test('6. Inviolable repo contracts: public/sw.js bypasses /api/, precaches /app-icon.png, and preserves Layer 2 at v63', () => {
   const swSrc = read('frontend-mobile-preview/public/sw.js');
   assert.ok(swSrc.includes("url.pathname.startsWith('/api/')"), 'public/sw.js must continue bypassing /api/');
-  assert.ok(swSrc.includes("const APP_SHELL_CACHE = 'imagex-app-shell-v62'"), 'public/sw.js must be at v62');
+  assert.ok(swSrc.includes("const APP_SHELL_CACHE = 'imagex-app-shell-v63'"), 'public/sw.js must be at v63');
+  assert.ok(swSrc.includes("'/app-icon.png'"), 'public/sw.js AUXILIARY_PRECACHE must include /app-icon.png');
   assert.ok(swSrc.includes("key.startsWith('imagex-app-shell-')"), 'public/sw.js must preserve imagex-music-cover-cache-v1');
 });

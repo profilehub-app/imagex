@@ -114,6 +114,12 @@ def main() -> int:
     cover_a_url = f"/api/music/metadata/covers/{cover_a_hash}.png"
     cover_b_url = f"/api/music/metadata/covers/{cover_b_hash}.png"
     l2_art_url = "/api/music/catalog/v1/youtube_music/art/ea_e2e_l2_cover"
+    spotify_cover_url = "https://i.scdn.co/image/" + ("d" * 40)
+    spotify_playlist_url = "https://image-cdn-fa.spotifycdn.com/image/ab67706c0000da84e2e1"
+    from urllib.parse import quote
+    spotify_proxy_url = f"/api/music/metadata/external-cover?url={quote(spotify_cover_url, safe='')}"
+    spotify_pl_proxy_url = f"/api/music/metadata/external-cover?url={quote(spotify_playlist_url, safe='')}"
+    cover_c_png = make_solid_png(128, 128, (30, 215, 96))
 
     server, base_url = start_dist_server(DIST_DIR)
     offline_mode = {"active": False}
@@ -139,6 +145,9 @@ def main() -> int:
                     if offline_mode["active"]:
                         aborted_music_calls.append(url)
                         route.abort("internetdisconnected")
+                        return
+                    if "/api/music/metadata/external-cover" in url:
+                        route.fulfill(status=200, content_type="image/png", body=cover_c_png)
                         return
                     if cover_a_url in url or l2_art_url in url:
                         route.fulfill(status=200, content_type="image/png", body=cover_a_png)
@@ -234,15 +243,16 @@ def main() -> int:
                     };
                 }"""
             )
-            assert "imagex-app-shell-v62" in sw_cache_names["keys"], f"Expected SW cache v62, got: {sw_cache_names}"
+            assert "imagex-app-shell-v63" in sw_cache_names["keys"], f"Expected SW cache v63, got: {sw_cache_names}"
 
             # 2. Populate Layer 1 (IDB imagex_music_offline_v1) + Layer 2 (Cache API imagex-music-cover-cache-v1)
             cover_a_b64 = base64.b64encode(cover_a_png).decode("ascii")
             cover_b_b64 = base64.b64encode(cover_b_png).decode("ascii")
+            cover_c_b64 = base64.b64encode(cover_c_png).decode("ascii")
             wav_b64 = base64.b64encode(wav_bytes).decode("ascii")
 
             seed_result = page.evaluate(
-                """async ({ coverAB64, coverBB64, wavB64, coverAUrl, coverBUrl, l2ArtUrl }) => {
+                """async ({ coverAB64, coverBB64, coverCB64, wavB64, coverAUrl, coverBUrl, l2ArtUrl, spotifyCoverUrl, spotifyPlaylistUrl, spotifyProxyUrl, spotifyPlProxyUrl }) => {
                     const b64ToBytes = (b64) => {
                       const bin = atob(b64);
                       const arr = new Uint8Array(bin.length);
@@ -251,6 +261,7 @@ def main() -> int:
                     };
                     const bytesA = b64ToBytes(coverAB64);
                     const bytesB = b64ToBytes(coverBB64);
+                    const bytesC = b64ToBytes(coverCB64);
                     const audioBytes = b64ToBytes(wavB64);
 
                     // Ensure IDB v5 is populated cleanly
@@ -264,11 +275,12 @@ def main() -> int:
                     const releaseId = 'catalog:youtube_music:MPREb_e2e_album';
                     const rec1 = 'rec:yt:e2e_track_1';
                     const rec2 = 'rec:yt:e2e_track_2';
+                    const recSpotify = 'rec:yt:spotify_e2e_3';
                     const coverKey1 = `catalog-cover:${releaseId}`;
                     const coverKey2 = `track-cover:${rec2}`;
 
                     const tx = db.transaction(
-                      ['recordings', 'releases', 'offline_index', 'audio_blobs', 'cover_blobs', 'saved_albums', 'last_player_session'],
+                      ['recordings', 'releases', 'offline_index', 'audio_blobs', 'cover_blobs', 'saved_albums', 'liked_tracks', 'user_playlists', 'last_player_session'],
                       'readwrite',
                     );
                     tx.objectStore('cover_blobs').put({
@@ -389,6 +401,42 @@ def main() -> int:
                       cover_blob_key: null,
                       saved_at: now - 500,
                     });
+                    tx.objectStore('recordings').put({
+                      recording_id: recSpotify,
+                      track_id: null,
+                      title: 'E2E Spotify Liked Song',
+                      version_tag: null,
+                      recording_type: 'unknown',
+                      track_artists: ['Spotify Artist'],
+                      featuring_artists: [],
+                      duration_ms: 180000,
+                      recording_year: 2026,
+                      isrc: null,
+                      cover_url: spotifyCoverUrl,
+                      source_ref: { provider: 'youtube_music', external_id: 'spotify_e2e_3', source_url: null },
+                      manual_override_fields: [],
+                    });
+                    tx.objectStore('liked_tracks').put({
+                      recording_id: recSpotify,
+                      liked_at: now,
+                    });
+                    tx.objectStore('liked_tracks').put({
+                      recording_id: rec2,
+                      liked_at: now - 500,
+                    });
+                    tx.objectStore('user_playlists').put({
+                      playlist_id: 'pl-spotify-e2e',
+                      name: 'E2E Spotify Playlist',
+                      description: 'Imported Spotify playlist',
+                      folder_id: null,
+                      cover_blob_key: null,
+                      cover_url: spotifyPlaylistUrl,
+                      created_at: now,
+                      updated_at: now,
+                      entries: [
+                        { entry_id: 'e2e-pl-1', recording_id: recSpotify, release_id: null, position: 0, added_at: now },
+                      ],
+                    });
                     tx.objectStore('last_player_session').put({
                       session_key: 'active',
                       contextSource: null,
@@ -448,16 +496,56 @@ def main() -> int:
                       }),
                     );
                     await cache.put(
+                      spotifyProxyUrl,
+                      new Response(bytesC, {
+                        status: 200,
+                        headers: {
+                          'Content-Type': 'image/png',
+                          'X-ImageX-Cover-Bytes': String(bytesC.byteLength),
+                          'X-ImageX-Cover-Created-At': String(now),
+                          'X-ImageX-Cover-Last-Accessed': String(now),
+                        },
+                      }),
+                    );
+                    await cache.put(
+                      spotifyPlProxyUrl,
+                      new Response(bytesC, {
+                        status: 200,
+                        headers: {
+                          'Content-Type': 'image/png',
+                          'X-ImageX-Cover-Bytes': String(bytesC.byteLength),
+                          'X-ImageX-Cover-Created-At': String(now),
+                          'X-ImageX-Cover-Last-Accessed': String(now),
+                        },
+                      }),
+                    );
+                    await cache.put(
                       '/__imagex_persistent_cover_index_v1__',
                       new Response(JSON.stringify({
                         version: 1,
-                        entries: [{
-                          key: l2ArtUrl,
-                          byteSize: bytesA.byteLength,
-                          createdAt: now,
-                          lastAccessedAt: now,
-                          accessSeq: 1,
-                        }],
+                        entries: [
+                          {
+                            key: l2ArtUrl,
+                            byteSize: bytesA.byteLength,
+                            createdAt: now,
+                            lastAccessedAt: now,
+                            accessSeq: 1,
+                          },
+                          {
+                            key: spotifyProxyUrl,
+                            byteSize: bytesC.byteLength,
+                            createdAt: now,
+                            lastAccessedAt: now,
+                            accessSeq: 2,
+                          },
+                          {
+                            key: spotifyPlProxyUrl,
+                            byteSize: bytesC.byteLength,
+                            createdAt: now,
+                            lastAccessedAt: now,
+                            accessSeq: 3,
+                          },
+                        ],
                       }), {
                         status: 200,
                         headers: { 'Content-Type': 'application/json' },
@@ -468,10 +556,15 @@ def main() -> int:
                 {
                     "coverAB64": cover_a_b64,
                     "coverBB64": cover_b_b64,
+                    "coverCB64": cover_c_b64,
                     "wavB64": wav_b64,
                     "coverAUrl": cover_a_url,
                     "coverBUrl": cover_b_url,
                     "l2ArtUrl": l2_art_url,
+                    "spotifyCoverUrl": spotify_cover_url,
+                    "spotifyPlaylistUrl": spotify_playlist_url,
+                    "spotifyProxyUrl": spotify_proxy_url,
+                    "spotifyPlProxyUrl": spotify_pl_proxy_url,
                 },
             )
             assert seed_result["seeded"] is True
@@ -506,9 +599,9 @@ def main() -> int:
                 raise
             page.wait_for_timeout(2000)
 
-            # Verify caches survived offline reload + SW v62
+            # Verify caches survived offline reload + SW v63
             post_reload_caches = page.evaluate("() => caches.keys()")
-            assert "imagex-app-shell-v62" in post_reload_caches, f"Missing SW v62 after reload: {post_reload_caches}"
+            assert "imagex-app-shell-v63" in post_reload_caches, f"Missing SW v63 after reload: {post_reload_caches}"
             assert "imagex-music-cover-cache-v1" in post_reload_caches, f"Layer 2 cache wiped after reload: {post_reload_caches}"
 
             # Check all rendered cover images in Music Hub have naturalWidth > 0 (0 broken images)
@@ -582,14 +675,39 @@ def main() -> int:
             )
             assert l2_readable["ok"] is True, f"Layer 2 cache entry unreadable offline: {l2_readable}"
 
+            # 6. Open Library -> Liked tab offline and verify Spotify cover (via external-cover Layer 2) + offline track cover render via MusicTrackCover
+            page.evaluate("""() => {
+              const libBtn = Array.from(document.querySelectorAll('button, a')).find((el) => /Library|Biblioteca/i.test((el.textContent || '').trim()) && el.offsetParent !== null);
+              if (libBtn) libBtn.click();
+            }""")
+            page.wait_for_timeout(800)
+            page.evaluate("""() => {
+              const likedTab = Array.from(document.querySelectorAll('button')).find((el) => /Liked|Curtidas|Gostei/i.test((el.textContent || '').trim()) && el.offsetParent !== null);
+              if (likedTab) likedTab.click();
+            }""")
+            page.wait_for_timeout(1200)
+            liked_report = page.evaluate("""() => {
+              const bodyHasSpotify = (document.body?.innerText || '').includes('E2E Spotify Liked Song');
+              const imgs = Array.from(document.querySelectorAll('img')).map((img) => ({
+                alt: img.alt,
+                src: img.currentSrc || img.src || '',
+                complete: img.complete,
+                naturalWidth: img.naturalWidth,
+              }));
+              return { bodyHasSpotify, imgs, broken: imgs.filter((i) => !i.complete || i.naturalWidth === 0) };
+            }""")
+            print("E2E_LIKED_TAB:", json.dumps({"bodyHasSpotify": liked_report["bodyHasSpotify"], "imgCount": len(liked_report["imgs"]), "brokenCount": len(liked_report["broken"])}, ensure_ascii=False))
+            assert liked_report["bodyHasSpotify"] is True, "Expected E2E Spotify Liked Song in Library -> Liked offline"
+            assert len(liked_report["broken"]) == 0, f"Broken images in Library -> Liked offline: {liked_report['broken']}"
+
             assert len(console_errors) == 0, f"Unexpected console errors offline: {console_errors}"
 
             print(
                 f"PASS: test_music_offline_covers_e2e.py | "
-                f"imgs={len(img_report)} broken=0 | "
+                f"imgs={len(img_report)} liked_imgs={len(liked_report['imgs'])} broken=0 | "
                 f"fg_mime={fg_art['type']} fg_hasSizes={fg_art['hasSizes']} fg_len={len(fg_art['src'])} | "
                 f"bg_title={bg_meta['title']} bg_mime={bg_art['type']} bg_hasSizes={bg_art['hasSizes']} bg_len={len(bg_art['src'])} | "
-                f"l2_bytes={l2_readable['size']} aborted_music_calls={len(aborted_music_calls)} sw=v62"
+                f"l2_bytes={l2_readable['size']} aborted_music_calls={len(aborted_music_calls)} sw=v63"
             )
             browser.close()
             return 0

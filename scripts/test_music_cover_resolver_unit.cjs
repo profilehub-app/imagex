@@ -192,14 +192,30 @@ const playlistDisplay = coverArt.resolvePlaylistCoverDisplay({
 assert.equal(playlistDisplay.covers[0], 'idb-cover:playlist-cover-1', 'Playlist must prioritize pl.cover_blob_key before pl.cover_url');
 assert.equal(playlistDisplay.covers[1], '/api/music/catalog/art/playlist.jpg');
 
-// orderEditionCoverUrls must preserve /api/music/... URLs when offline (and block external https://)
+// orderEditionCoverUrls must normalize trusted external music CDN URLs to /api/music/metadata/external-cover?url=...
+// and keep them eligible offline while blocking untrusted/ytimg URLs.
+const spotifyCoverUrl = 'https://i.scdn.co/image/' + 'a'.repeat(40);
+const spotifyCdnUrl = 'https://image-cdn-fa.spotifycdn.com/image/ab67706c0000da841234';
+const expectedSpotifyProxy = `/api/music/metadata/external-cover?url=${encodeURIComponent(spotifyCoverUrl)}`;
+const expectedSpotifyCdnProxy = `/api/music/metadata/external-cover?url=${encodeURIComponent(spotifyCdnUrl)}`;
+assert.equal(coverArt.toCacheableCoverProxyUrl(spotifyCoverUrl), expectedSpotifyProxy);
+assert.equal(coverArt.toCacheableCoverProxyUrl(spotifyCdnUrl), expectedSpotifyCdnProxy);
+assert.equal(coverArt.toCacheableCoverProxyUrl('https://i.ytimg.com/vi/abc123/default.jpg'), null);
+assert.equal(coverArt.toCacheableCoverProxyUrl('http://i.scdn.co/image/' + 'a'.repeat(40)), null);
+assert.equal(coverArt.toCacheableCoverProxyUrl('https://evil.example.org/cover.jpg'), null);
+assert.equal(coverArt.normalizeMusicCoverUrl(spotifyCoverUrl), expectedSpotifyProxy);
+assert.equal(coverArt.normalizeMusicCoverUrl('idb-cover:local-1'), 'idb-cover:local-1');
+
 const orderedOffline = coverArt.orderEditionCoverUrls([
-  'https://i.scdn.co/image/' + 'a'.repeat(40),
+  spotifyCoverUrl,
+  'https://i.ytimg.com/vi/abc123/default.jpg',
+  'https://evil.example.org/cover.jpg',
   '/api/music/metadata/covers/' + 'b'.repeat(64) + '.jpg',
   'idb-cover:local-1',
 ], false);
 assert.deepEqual(orderedOffline, [
   'idb-cover:local-1',
+  expectedSpotifyProxy,
   '/api/music/metadata/covers/' + 'b'.repeat(64) + '.jpg?local_only=1',
 ]);
 
@@ -367,9 +383,18 @@ async function testBlobCacheOfflineFirst() {
   const prevNav = globalThis.navigator;
   const prevCreateObj = URL.createObjectURL;
   const prevRevokeObj = URL.revokeObjectURL;
+  const prevImage = globalThis.Image;
   let objSeq = 0;
   URL.createObjectURL = () => `blob:test-${++objSeq}`;
   URL.revokeObjectURL = () => {};
+  globalThis.Image = class MockBlobImage {
+    constructor() { this.naturalWidth = 0; this.naturalHeight = 0; this.onload = null; this.onerror = null; }
+    set src(v) {
+      if (!v) return;
+      queueMicrotask(() => { this.naturalWidth = 512; this.naturalHeight = 512; this.onload && this.onload(); });
+    }
+    decode() { return Promise.resolve(); }
+  };
   Object.defineProperty(globalThis, 'navigator', {
     configurable: true,
     value: { get onLine() { return online; } },
@@ -422,7 +447,24 @@ async function testBlobCacheOfflineFirst() {
     const staleResult = await blobCache.resolveSessionCoverUrl(staleUrl);
     assert.ok(staleResult && staleResult.startsWith('blob:test-'));
     assert.equal(fetchCalls, 1, 'Stale-while-offline must serve Layer 2 without fetching');
+
+    // Trusted Spotify CDN URL passed raw -> normalized to /api/music/metadata/external-cover?url=...
+    assert.equal(blobCache.isCacheableMusicCoverUrl(spotifyCoverUrl), true);
+    assert.equal(blobCache.isCacheableMusicCoverUrl(expectedSpotifyProxy), true);
+    const jpegBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 0x10, 0x4a, 0x46, 0x49, 0x46, 0, 1]);
+    persistent.set(expectedSpotifyProxy, { blob: new Blob([jpegBytes], { type: 'image/jpeg' }), stale: false });
+    const spotifyOfflineUrl = await blobCache.resolveSessionCoverUrl(spotifyCoverUrl);
+    assert.ok(spotifyOfflineUrl && spotifyOfflineUrl.startsWith('blob:test-'), 'Spotify CDN URL must resolve from Layer 2 offline via external-cover proxy key');
+    assert.equal(fetchCalls, 1, 'Layer 2 Spotify cover hit must not fetch');
+    const cachedSpotifyBlob = blobCache.getCachedRemoteCoverBlob(spotifyCoverUrl);
+    assert.ok(cachedSpotifyBlob && cachedSpotifyBlob.size > 0, 'getCachedRemoteCoverBlob must accept raw Spotify CDN URL');
+
+    // cacheRemoteCoverBlob must reuse Layer 2 external-cover proxy without issuing a network fetch
+    const savedSpotify = await blobCache.cacheRemoteCoverBlob(spotifyCoverUrl, 'track-cover:spotify-1');
+    assert.ok(savedSpotify && savedSpotify.coverKey === 'track-cover:spotify-1');
+    assert.equal(fetchCalls, 1, 'cacheRemoteCoverBlob must reuse Layer 2 external-cover hit without fetching');
   } finally {
+    globalThis.Image = prevImage;
     URL.createObjectURL = prevCreateObj;
     URL.revokeObjectURL = prevRevokeObj;
     Object.defineProperty(globalThis, 'navigator', { configurable: true, value: prevNav });
@@ -522,9 +564,11 @@ async function testEditionRecoveryAndBackfillV3() {
     recordings: {},
     releases: {},
     savedAlbums: [],
+    likedTracks: {},
+    playlists: {},
   };
   const coordinator = loadTsModule('frontend-mobile-preview/src/services/musicEditionCover.ts', {
-    '../store/useMusicStore': { useMusicStore: { getState: () => fakeMusicStoreState } },
+    '../store/useMusicStore': { useMusicStore: { getState: () => fakeMusicStoreState, setState: () => {} } },
     '../store/useMusicPreferencesStore': {
       useMusicPreferencesStore: { getState: () => ({ offlineModeManual: false }), subscribe: () => {} },
     },
@@ -533,6 +577,7 @@ async function testEditionRecoveryAndBackfillV3() {
     './musicCatalogApi': {
       MusicCatalogApiError: CatalogError,
       decodeCatalogErrorDetail: (_, status) => String(status),
+      getCatalogSong: async () => null,
       readCachedCatalogAlbum: async () => cachedAlbum,
       getCollectionManifest: async (kind, provider, id) => {
         assert.strictEqual(kind, 'album');
@@ -555,7 +600,7 @@ async function testEditionRecoveryAndBackfillV3() {
       getCachedSessionCoverUrl: (u) => persistent.has(u) && persistent.get(u).ram ? 'blob:cached-ram' : null,
       getCachedResolvedCoverUrl: (u) => stored.has(coverArt.extractIdbCoverKey(u)) ? 'blob:cached-cover' : null,
       getCoverBlobRevision: () => 0,
-      isCacheableMusicCoverUrl: (u) => Boolean(u && /^\/api\/music\/(?:catalog\/v1\/|metadata\/covers\/)/.test(u)),
+      isCacheableMusicCoverUrl: (u) => Boolean(u && /^\/api\/music\/(?:catalog\/v1\/|metadata\/(?:covers\/|external-cover\?url=))/.test(u)),
       notifyCoverBlobSaved: (key) => notified.push(key),
       registerCoverOfflineModeReader: () => {},
       resolveCoverUri: async (uri) => {
@@ -572,6 +617,7 @@ async function testEditionRecoveryAndBackfillV3() {
         renormalizedCalls += 1;
         return new Blob([new Uint8Array(64 * 1024)], { type: 'image/jpeg' });
       },
+      putRecording: async () => {},
       putRecoveredCoverBlob: async (cover) => { stored.set(cover.cover_key, cover); return true; },
       saveCoverAndLinkRecordingOffline: async (recId, cover) => { stored.set(cover.cover_key, cover); return []; },
       saveCoverAndLinkReleaseOffline: async (relId, cover) => { stored.set(cover.cover_key, cover); return []; },
@@ -618,12 +664,16 @@ async function testEditionRecoveryAndBackfillV3() {
     assert.equal(coordinator.getImmediateEditionCover([layer2Url], false), layer2Url, 'getImmediateEditionCover must return Layer 2 hit even offline');
     assert.equal(await coordinator.findUsableEditionCover([layer2Url], false, signal), layer2Url, 'findUsableEditionCover must return Layer 2 hit even offline');
 
-    // Test imported art & exact edition recovery
+    // Test imported art (now routed through same-origin /api/music/metadata/external-cover proxy!) & exact edition recovery
     assert.equal(await coordinator.findUsableEditionCover(['/api/music/broken.jpg', coverUri], true, signal), coverUri);
     const imported = 'https://i.scdn.co/image/' + 'a'.repeat(40);
-    assert.equal(await coordinator.findUsableEditionCover([imported], true, signal), imported);
+    const importedProxy = `/api/music/metadata/external-cover?url=${encodeURIComponent(imported)}`;
+    persistent.set(importedProxy, { blob: new Blob(['sp'], { type: 'image/jpeg' }), stale: false });
+    assert.equal(await coordinator.findUsableEditionCover([imported], true, signal), importedProxy);
+    assert.equal(await coordinator.findUsableEditionCover([imported], false, signal), importedProxy, 'Cached Spotify proxy cover must remain usable offline');
+    persistent.delete(importedProxy);
     assert.equal(await coordinator.findUsableEditionCover([imported], false, signal), null);
-    for (const invalid of ['https://i.ytimg.com/vi/example/default.jpg', imported + '?redirect=1',
+    for (const invalid of ['https://i.ytimg.com/vi/example/default.jpg',
       imported.replace('i.scdn.co', 'i.scdn.co.example.org')]) {
       assert.equal(await coordinator.findUsableEditionCover([invalid], true, signal), null);
     }
@@ -662,14 +712,17 @@ async function testEditionRecoveryAndBackfillV3() {
     assert.equal(await coordinator.requestEditionCover(requestedEdition, 'en-US', signal), null);
     assert.equal(catalogCalls, 2);
 
-    // Test Backfill v3 on a FRESH module instance (simulating real cold upgrade from v1/v2 -> v3):
+    // Test Backfill v4 on a FRESH module instance (simulating cold upgrade from v1/v2/v3 -> v4):
     // ignores lying 'healed' in localStorage when blob missing in IDB,
-    // cleans up v1/v2 keys, recovers from Layer 2 offline, AND re-normalizes > 440 KB cover!
+    // cleans up v1/v2/v3 keys, recovers Spotify CDN via external-cover proxy,
+    // resolves cover_url: null via getCatalogSong, re-normalizes > 440 KB cover,
+    // AND runs Pass C to resolve + warm liked tracks!
     fakeLocalStorage.set('imagex_music_cover_heal_v1', JSON.stringify({ old: true }));
     fakeLocalStorage.set('imagex_music_cover_heal_v2', JSON.stringify({ old: true }));
-    fakeLocalStorage.set('imagex_music_cover_heal_v3', JSON.stringify({
-      'orphan:rec-missing-idb': { status: 'healed', updatedAt: Date.now(), nextRetryAt: -1, attempts: 1, v: 3 },
-      'orphan:rec-oversized': { status: 'healed', updatedAt: Date.now(), nextRetryAt: -1, attempts: 1, v: 3 },
+    fakeLocalStorage.set('imagex_music_cover_heal_v3', JSON.stringify({ old: true }));
+    fakeLocalStorage.set('imagex_music_cover_heal_v4', JSON.stringify({
+      'orphan:rec-missing-idb': { status: 'healed', updatedAt: Date.now(), nextRetryAt: -1, attempts: 1, v: 4 },
+      'orphan:rec-oversized': { status: 'healed', updatedAt: Date.now(), nextRetryAt: -1, attempts: 1, v: 4 },
     }));
     const l2OrphanUrl = '/api/music/catalog/v1/youtube_music/art/orphan-l2';
     persistent.set(l2OrphanUrl, { blob: new Blob(['l2-bytes'], { type: 'image/jpeg' }), stale: false });
@@ -680,17 +733,49 @@ async function testEditionRecoveryAndBackfillV3() {
       width: 1000,
       height: 1000,
     });
+    const spotifyOrphanUrl = 'https://i.scdn.co/image/' + 'c'.repeat(40);
+    const spotifyOrphanProxy = `/api/music/metadata/external-cover?url=${encodeURIComponent(spotifyOrphanUrl)}`;
+    const ytNullResolvedArt = '/api/music/catalog/v1/youtube_music/art/ea_yt_null_resolved';
+    const likedWarmUrl = '/api/music/catalog/v1/youtube_music/art/ea_liked_warm';
+    const catalogSongCalls = [];
+    const warmedUrls = [];
+    const putRecordings = [];
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = async (url) => {
+      if (url === spotifyOrphanProxy || url === ytNullResolvedArt) {
+        return new Response(new Blob(['proxy-bytes'], { type: 'image/jpeg' }), { status: 200 });
+      }
+      return prevFetch(url);
+    };
     fakeMusicStoreState.offlineIndex = {
       'rec-missing-idb': { recording_id: 'rec-missing-idb', release_id: null, cover_blob_key: null },
       'rec-oversized': { recording_id: 'rec-oversized', release_id: null, cover_blob_key: 'track-cover:rec-oversized' },
+      'rec-spotify-orphan': { recording_id: 'rec-spotify-orphan', release_id: null, cover_blob_key: null },
+      'rec:yt:ytNull999': { recording_id: 'rec:yt:ytNull999', release_id: null, cover_blob_key: null },
     };
     fakeMusicStoreState.recordings = {
       'rec-missing-idb': { recording_id: 'rec-missing-idb', cover_url: l2OrphanUrl },
       'rec-oversized': { recording_id: 'rec-oversized', cover_url: null },
+      'rec-spotify-orphan': { recording_id: 'rec-spotify-orphan', cover_url: spotifyOrphanUrl },
+      'rec:yt:ytNull999': { recording_id: 'rec:yt:ytNull999', cover_url: null, source_ref: { provider: 'youtube_music', external_id: 'ytNull999' } },
+      'rec-liked-warm': { recording_id: 'rec-liked-warm', cover_url: likedWarmUrl },
     };
+    fakeMusicStoreState.likedTracks = {
+      'rec-liked-warm': { recording_id: 'rec-liked-warm', liked_at: Date.now() },
+    };
+    allowOnline = true;
+    serverReachable = true;
 
     const freshCoordinator = loadTsModule('frontend-mobile-preview/src/services/musicEditionCover.ts', {
-      '../store/useMusicStore': { useMusicStore: { getState: () => fakeMusicStoreState } },
+      '../store/useMusicStore': {
+        useMusicStore: {
+          getState: () => fakeMusicStoreState,
+          setState: (updater) => {
+            const patch = typeof updater === 'function' ? updater(fakeMusicStoreState) : updater;
+            Object.assign(fakeMusicStoreState, patch);
+          },
+        },
+      },
       '../store/useMusicPreferencesStore': {
         useMusicPreferencesStore: { getState: () => ({ offlineModeManual: false }), subscribe: () => {} },
       },
@@ -699,6 +784,10 @@ async function testEditionRecoveryAndBackfillV3() {
       './musicCatalogApi': {
         MusicCatalogApiError: CatalogError,
         decodeCatalogErrorDetail: (_, status) => String(status),
+        getCatalogSong: async (_provider, videoId) => {
+          catalogSongCalls.push(videoId);
+          return { data: { art: { role: 'cover', path: ytNullResolvedArt } } };
+        },
         readCachedCatalogAlbum: async () => cachedAlbum,
         getCollectionManifest: async () => ({ freshness: 'fresh', data: { album: null } }),
       },
@@ -707,11 +796,11 @@ async function testEditionRecoveryAndBackfillV3() {
         getCachedSessionCoverUrl: () => null,
         getCachedResolvedCoverUrl: () => null,
         getCoverBlobRevision: () => 0,
-        isCacheableMusicCoverUrl: (u) => Boolean(u && /^\/api\/music\/(?:catalog\/v1\/|metadata\/covers\/)/.test(u)),
+        isCacheableMusicCoverUrl: (u) => Boolean(u && /^\/api\/music\/(?:catalog\/v1\/|metadata\/(?:covers\/|external-cover\?url=))/.test(u)),
         notifyCoverBlobSaved: (key) => notified.push(key),
         registerCoverOfflineModeReader: () => {},
         resolveCoverUri: async () => null,
-        resolveSessionCoverUrl: async () => null,
+        resolveSessionCoverUrl: async (u) => { warmedUrls.push(u); return 'blob:warmed'; },
       },
       './musicOfflineDb': {
         findLocalSiblingCoverKey: async () => null,
@@ -720,6 +809,7 @@ async function testEditionRecoveryAndBackfillV3() {
           renormalizedCalls += 1;
           return new Blob([new Uint8Array(64 * 1024)], { type: 'image/jpeg' });
         },
+        putRecording: async (rec) => { putRecordings.push(rec); },
         putRecoveredCoverBlob: async (cover) => { stored.set(cover.cover_key, cover); return true; },
         saveCoverAndLinkRecordingOffline: async (recId, cover) => { stored.set(cover.cover_key, cover); return []; },
         saveCoverAndLinkReleaseOffline: async (relId, cover) => { stored.set(cover.cover_key, cover); return []; },
@@ -741,14 +831,22 @@ async function testEditionRecoveryAndBackfillV3() {
     });
 
     const repairRes = await freshCoordinator.repairOfflineCoversNow('en-US');
+    globalThis.fetch = prevFetch;
     assert.equal(fakeLocalStorage.has('imagex_music_cover_heal_v1'), false, 'v1 heal journal must be removed');
     assert.equal(fakeLocalStorage.has('imagex_music_cover_heal_v2'), false, 'v2 heal journal must be removed');
-    assert.equal(repairRes.checkedOrphans, 2);
-    assert.equal(repairRes.healedLocal, 1, 'Lying healed entry missing from IDB must be repaired from Layer 2 offline');
+    assert.equal(fakeLocalStorage.has('imagex_music_cover_heal_v3'), false, 'v3 heal journal must be removed');
+    assert.equal(repairRes.checkedOrphans, 4);
+    assert.equal(repairRes.healedLocal, 1, 'Lying healed entry missing from IDB must be repaired from Layer 2');
+    assert.equal(repairRes.healedNetwork, 2, 'Pass B must heal both Spotify CDN orphan and null cover_url YouTube orphan');
     assert.equal(repairRes.renormalized, 1, 'Oversized >440KB cover must be renormalized locally');
     assert.equal(renormalizedCalls, 1);
     assert.equal(repairRes.remainingMissing, 0);
     assert.ok(stored.has('track-cover:rec-missing-idb'), 'Recovered orphan blob must be persisted to IDB');
+    assert.ok(stored.has('track-cover:rec-spotify-orphan'), 'Spotify CDN orphan blob must be persisted to IDB via proxy');
+    assert.ok(stored.has('track-cover:rec:yt:ytNull999'), 'Null cover_url YouTube orphan must be persisted via getCatalogSong');
+    assert.deepEqual(catalogSongCalls, ['ytNull999']);
+    assert.ok(putRecordings.some((r) => r.recording_id === 'rec:yt:ytNull999' && r.cover_url === ytNullResolvedArt), 'Discovered cover_url must be persisted to IDB recording');
+    assert.ok(warmedUrls.includes(likedWarmUrl), 'Pass C must warm liked track cover in Layer 2');
     assert.equal(stored.get('track-cover:rec-oversized').blob.size, 64 * 1024);
 
     // Quick Access shortcuts preserve idb-cover:catalog-cover:...

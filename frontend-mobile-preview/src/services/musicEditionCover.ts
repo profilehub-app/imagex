@@ -4,7 +4,13 @@ import { useMusicPreferencesStore } from '../store/useMusicPreferencesStore';
 import { resolveEffectiveMusicMarket } from './musicMarket';
 import { useMusicStore } from '../store/useMusicStore';
 import { getCoverUrl, isMusicAccessDenied, musicAccessChanged, rememberMusicAccess } from './musicApi';
-import { decodeCatalogErrorDetail, getCollectionManifest, MusicCatalogApiError, readCachedCatalogAlbum } from './musicCatalogApi';
+import {
+  decodeCatalogErrorDetail,
+  getCatalogSong,
+  getCollectionManifest,
+  MusicCatalogApiError,
+  readCachedCatalogAlbum,
+} from './musicCatalogApi';
 import {
   editionRefFromOfflineCover,
   editionRefFromReleaseId,
@@ -14,6 +20,7 @@ import {
   isYoutubeMusicAlbumId,
   localCoverReadUrl,
   matchesReleaseId,
+  normalizeMusicCoverUrl,
   sameCoverEdition,
   toIdbCoverUri,
 } from './musicCoverArt';
@@ -31,6 +38,7 @@ import {
   findLocalSiblingCoverKey,
   getCoverBlob,
   normalizeCoverBlobForStorage,
+  putRecording,
   putRecoveredCoverBlob,
   saveCoverAndLinkRecordingOffline,
   saveCoverAndLinkReleaseOffline,
@@ -65,21 +73,32 @@ const EMBEDDED_IMAGE = /^(?:blob:|data:image\/(?:png|jpeg|webp|avif);base64,)/;
 const probes = new Map<string, { result: Promise<boolean>; until: number; abort: () => void }>();
 const cooldown = new Map<string, number>();
 
-// Persisted cover-heal journal v3: always verifies real IDB cover existence before trusting
-// 'healed', cleans up legacy v1/v2 keys, never persists transient offline/network errors,
-// and processes libraries in paginated batches without a permanent 30-item session stop.
-const HEAL_JOURNAL_KEY = 'imagex_music_cover_heal_v3';
-const LEGACY_HEAL_JOURNAL_KEYS = ['imagex_music_cover_heal_v1', 'imagex_music_cover_heal_v2'] as const;
+// Persisted cover-heal journal v4: clears legacy v1/v2/v3 journals (v3 could record missing_soft
+// for Spotify CDN URLs before the same-origin external-cover proxy existed), always verifies
+// real IDB cover existence before trusting 'healed', never persists transient errors, and
+// processes libraries in paginated batches without a permanent 30-item session stop.
+const HEAL_JOURNAL_KEY = 'imagex_music_cover_heal_v4';
+const LEGACY_HEAL_JOURNAL_KEYS = [
+  'imagex_music_cover_heal_v1',
+  'imagex_music_cover_heal_v2',
+  'imagex_music_cover_heal_v3',
+] as const;
 const HEAL_JOURNAL_MAX = 400;
 const HEAL_MISSING_SOFT_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 const HEAL_MISSING_HARD_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 const HEAL_MAX_ATTEMPTS = 3;
 const BACKFILL_BATCH_SIZE = 20;
 const BACKFILL_BATCH_PAUSE_MS = 1_000;
-const BACKFILL_PACE_MS = 250;
+const BACKFILL_IMAGE_PACE_MS = 60;
+const BACKFILL_CATALOG_PACE_MS = 250;
 const BACKFILL_COOLDOWN_MS = 30_000;
 const MAX_CONSECUTIVE_UPSTREAM_FAILURES = 3;
 const OVERSIZED_COVER_BYTES = 440 * 1024;
+const PASS_C_AUTO_RESOLVE_LIMIT = 25;
+const PASS_C_WARM_LIKED_LIMIT = 120;
+const YT_VIDEO_ID_RE = /^[A-Za-z0-9_-]{6,32}$/;
+const REC_YT_PREFIX_RE = /^rec:(?:youtube_music|yt):([A-Za-z0-9_-]{6,32})$/;
+const EXTERNAL_COVER_PROXY_RE = /^\/api\/music\/metadata\/external-cover\?url=https%3a%2f%2f[^&#]+$/i;
 
 interface PersistedHealEntry {
   status: 'healed' | 'missing_soft' | 'missing_hard' | 'permanent_skip';
@@ -87,7 +106,7 @@ interface PersistedHealEntry {
   /** -1 represents permanent (healed or permanent_skip), otherwise epoch ms */
   nextRetryAt: number;
   attempts: number;
-  v: 3;
+  v: 4;
 }
 
 export interface RepairOfflineCoversResult {
@@ -165,7 +184,7 @@ function clearPersistedHealEntry(key: string): void {
 function isPersistedHealBlocked(key: string, allowHealedSkip = false): boolean {
   const journal = loadHealJournal();
   const entry = journal[key];
-  if (!entry || entry.v !== 3) return false;
+  if (!entry || entry.v !== 4) return false;
   if (entry.status === 'permanent_skip') return true;
   if (entry.status === 'healed' || entry.nextRetryAt === -1) {
     if (allowHealedSkip) return true;
@@ -186,7 +205,7 @@ function recordPersistedHeal(
   const prev = journal[key];
   const now = Date.now();
   if (status === 'healed') {
-    journal[key] = { status: 'healed', checkedAt: now, nextRetryAt: -1, attempts: 0, v: 3 };
+    journal[key] = { status: 'healed', checkedAt: now, nextRetryAt: -1, attempts: 0, v: 4 };
     saveHealJournal(journal);
     return;
   }
@@ -199,7 +218,7 @@ function recordPersistedHeal(
       checkedAt: now,
       nextRetryAt: -1,
       attempts: nextAttempts,
-      v: 3,
+      v: 4,
     };
   } else {
     const ttl = effectiveKind === 'missing_hard' ? HEAL_MISSING_HARD_TTL_MS : HEAL_MISSING_SOFT_TTL_MS;
@@ -208,7 +227,7 @@ function recordPersistedHeal(
       checkedAt: now,
       nextRetryAt: now + ttl,
       attempts: nextAttempts,
-      v: 3,
+      v: 4,
     };
   }
   saveHealJournal(journal);
@@ -393,12 +412,13 @@ export function getImmediateEditionCover(candidates: readonly string[], _online:
   // Check RAM session cache and Layer 2 persistent LRU index BEFORE checking permitsOnline().
   for (const candidate of candidates) {
     if (!candidate) continue;
-    const path = localCoverReadUrl(candidate) ?? candidate;
+    const normalized = normalizeMusicCoverUrl(candidate) ?? candidate;
+    const path = localCoverReadUrl(normalized) ?? normalized;
     if (isSessionOrPersistentHitSync(path)) {
       return path;
     }
-    if (path !== candidate && isSessionOrPersistentHitSync(candidate)) {
-      return candidate;
+    if (path !== normalized && isSessionOrPersistentHitSync(normalized)) {
+      return normalized;
     }
   }
   return null;
@@ -437,17 +457,18 @@ export async function findUsableEditionCover(
     const resolved = await resolveCoverUri(uri);
     return resolved && await probeImage(resolved, revision);
   }
-  if (retained && candidates.some((url) => url === retained || localCoverReadUrl(url) === retained)) {
+  if (retained && candidates.some((url) => url === retained || localCoverReadUrl(url) === retained || normalizeMusicCoverUrl(url) === retained)) {
+    const normalizedRetained = normalizeMusicCoverUrl(retained) ?? retained;
     if (isIdbCoverUri(retained)) {
       if (await probeStoredCover(retained)) return retained;
     } else if (EMBEDDED_IMAGE.test(retained)) {
       if (await probeImage(retained)) return retained;
-    } else if (isSessionOrPersistentHitSync(retained)) {
-      if (await probeImage(retained)) return retained;
-    } else if (isCacheableMusicCoverUrl(retained) && (await getPersistentCoverBlob(retained).catch(() => null))?.blob) {
-      if (await probeImage(retained)) return retained;
-    } else if (permitsOnline(online) && await probeImage(retained)) {
-      return retained;
+    } else if (isSessionOrPersistentHitSync(normalizedRetained)) {
+      if (await probeImage(normalizedRetained)) return normalizedRetained;
+    } else if (isCacheableMusicCoverUrl(normalizedRetained) && (await getPersistentCoverBlob(normalizedRetained).catch(() => null))?.blob) {
+      if (await probeImage(normalizedRetained)) return normalizedRetained;
+    } else if (permitsOnline(online) && await probeImage(normalizedRetained)) {
+      return normalizedRetained;
     }
   }
   for (const candidate of candidates) {
@@ -463,9 +484,10 @@ export async function findUsableEditionCover(
   for (const candidate of candidates) {
     if (signal.aborted) return null;
     if (candidate === retained || isIdbCoverUri(candidate) || EMBEDDED_IMAGE.test(candidate)) continue;
-    const readPath = localCoverReadUrl(candidate) ?? candidate;
-    const lookupOrder = readPath !== candidate
-      ? [readPath, candidate].filter(isCacheableMusicCoverUrl)
+    const normalized = normalizeMusicCoverUrl(candidate) ?? candidate;
+    const readPath = localCoverReadUrl(normalized) ?? normalized;
+    const lookupOrder = readPath !== normalized
+      ? [readPath, normalized].filter(isCacheableMusicCoverUrl)
       : (isCacheableMusicCoverUrl(readPath) ? [readPath] : []);
     for (const targetPath of lookupOrder) {
       if (isSessionOrPersistentHitSync(targetPath)) {
@@ -484,23 +506,29 @@ export async function findUsableEditionCover(
   }
   for (const candidate of candidates) {
     if (signal.aborted || !permitsOnline(online)) return null;
-    if ((/^\/api\/music\/(?!metadata\/covers\/)/.test(candidate) || IMPORTED_ART.test(candidate)) &&
-        await probeImage(candidate)) return candidate;
+    const normalized = normalizeMusicCoverUrl(candidate) ?? candidate;
+    if ((/^\/api\/music\/(?!metadata\/covers\/)/.test(normalized) || IMPORTED_ART.test(normalized)) &&
+        await probeImage(normalized)) return normalized;
   }
   return null;
 }
 
 async function loadArtwork(path: string, coverKey: string, signal: AbortSignal): Promise<StoredCoverBlob | null> {
-  // Catalog artwork goes through the existing validated same-origin proxy.
-  const url = localCoverReadUrl(path) ?? path;
-  if (!/^\/api\/music\/catalog\/v1\/[a-z0-9_]+\/art\/[^/?#]+$/.test(url) && !localCoverReadUrl(path)) return null;
+  // Catalog artwork and trusted external CDN covers go through same-origin validated proxies.
+  const normalized = normalizeMusicCoverUrl(path) ?? path;
+  const url = localCoverReadUrl(normalized) ?? normalized;
+  const isAllowed =
+    /^\/api\/music\/catalog\/v1\/[a-z0-9_]+\/art\/[^/?#]+$/.test(url) ||
+    EXTERNAL_COVER_PROXY_RE.test(url) ||
+    Boolean(localCoverReadUrl(normalized));
+  if (!isAllowed) return null;
 
   // Reuse Layer 2 persistent cache before issuing a network fetch.
   let blob: Blob | null = null;
   if (typeof getPersistentCoverBlob === 'function') {
     const persisted =
       (await getPersistentCoverBlob(url).catch(() => null)) ??
-      (url !== path ? await getPersistentCoverBlob(path).catch(() => null) : null);
+      (url !== normalized ? await getPersistentCoverBlob(normalized).catch(() => null) : null);
     if (persisted?.blob && persisted.blob.size > 0 && persisted.blob.size <= MAX_COVER_BYTES && IMAGE_MIME.test(persisted.blob.type)) {
       blob = persisted.blob;
     }
@@ -899,6 +927,54 @@ export async function repairOfflineCoversNow(
   return runPromise;
 }
 
+function extractYoutubeVideoIdForCover(
+  recordingId: string,
+  rec?: { source_ref?: { provider?: string; external_id?: string | null } | null } | null,
+): string | null {
+  const provider = rec?.source_ref?.provider;
+  const externalId = rec?.source_ref?.external_id?.trim();
+  if (
+    (provider === 'youtube' || provider === 'youtube_music') &&
+    externalId &&
+    YT_VIDEO_ID_RE.test(externalId)
+  ) {
+    return externalId;
+  }
+  const match = REC_YT_PREFIX_RE.exec(recordingId);
+  return match ? match[1] : null;
+}
+
+function getEffectiveMarketForBackfill(locale: 'pt-BR' | 'en-US'): string {
+  const prefs = useMusicPreferencesStore.getState();
+  return resolveEffectiveMusicMarket(prefs.chartsMarketMode, prefs.chartsMarket, {
+    appLocale: locale,
+    localGeoHint: prefs.localGeoHint ?? null,
+  });
+}
+
+async function resolveAndPersistMissingCoverUrl(
+  recordingId: string,
+  locale: 'pt-BR' | 'en-US',
+  market: string,
+  signal: AbortSignal,
+): Promise<string | null> {
+  const rec = useMusicStore.getState().recordings[recordingId];
+  const ytVideoId = extractYoutubeVideoIdForCover(recordingId, rec);
+  if (!ytVideoId) return null;
+  const res = await getCatalogSong('youtube_music', ytVideoId, { locale, market, signal });
+  const discoveredRaw = res?.data?.art?.path;
+  const discovered = normalizeMusicCoverUrl(discoveredRaw);
+  if (!discovered || !discovered.startsWith('/api/music/')) return null;
+  if (rec && !signal.aborted) {
+    const updatedRec = { ...rec, cover_url: discovered };
+    await putRecording(updatedRec).catch(() => undefined);
+    useMusicStore.setState((s) => ({
+      recordings: { ...s.recordings, [recordingId]: updatedRec },
+    }));
+  }
+  return discovered;
+}
+
 async function runLegacyCoverBackfill(
   locale: 'pt-BR' | 'en-US',
   opts: { force: boolean },
@@ -914,6 +990,7 @@ async function runLegacyCoverBackfill(
   let consecutiveUpstreamFailures = 0;
   let networkEnabled = permitsOnline(true);
   let networkCountInBatch = 0;
+  const market = getEffectiveMarketForBackfill(locale);
 
   try {
     const state = useMusicStore.getState();
@@ -939,13 +1016,13 @@ async function runLegacyCoverBackfill(
       }
     }
 
-    const paceNetworkBatch = async (): Promise<void> => {
+    const paceNetworkBatch = async (isCatalogCall: boolean): Promise<void> => {
       networkCountInBatch += 1;
       if (networkCountInBatch >= BACKFILL_BATCH_SIZE) {
         networkCountInBatch = 0;
         await sleepAbortable(BACKFILL_BATCH_PAUSE_MS, signal);
       } else {
-        await sleepAbortable(BACKFILL_PACE_MS, signal);
+        await sleepAbortable(isCatalogCall ? BACKFILL_CATALOG_PACE_MS : BACKFILL_IMAGE_PACE_MS, signal);
       }
     };
 
@@ -1019,7 +1096,7 @@ async function runLegacyCoverBackfill(
         rel?.cover_art?.cover_id ? getCoverUrl(rel.cover_art.cover_id) : null,
         ...Object.values(state.savedAlbums)
           .filter((a) => (a.release_id && matchesReleaseId(a.release_id, releaseId)) || (a.ref && sameCoverEdition(a.ref, canonicalRef)))
-          .map((a) => a.art?.path ?? null),
+          .map((a) => normalizeMusicCoverUrl(a.art?.path)),
       ].filter((u): u is string => Boolean(u && u.startsWith('/api/music/')));
       let recoveredFromLayer2 = false;
       for (const candidateUrl of layer2Candidates) {
@@ -1082,7 +1159,7 @@ async function runLegacyCoverBackfill(
         networkEnabled = false;
         continue;
       }
-      await paceNetworkBatch();
+      await paceNetworkBatch(true);
     }
 
     // --- Pass B: Legacy orphan tracks (release_id === null) ---
@@ -1133,15 +1210,11 @@ async function runLegacyCoverBackfill(
       }
 
       const rec = useMusicStore.getState().recordings[recordingId];
-      const coverUrl = rec?.cover_url;
-      if (!coverUrl || !coverUrl.startsWith('/api/music/')) {
-        recordPersistedHeal(journalKey, 'missing_soft');
-        result.remainingMissing += 1;
-        continue;
-      }
+      let coverUrl = normalizeMusicCoverUrl(rec?.cover_url);
+      let usedCatalogCall = false;
 
       // Try Layer 2 persistent cache first even when offline.
-      if (typeof getPersistentCoverBlob === 'function') {
+      if (coverUrl && coverUrl.startsWith('/api/music/') && typeof getPersistentCoverBlob === 'function') {
         const readUrl = localCoverReadUrl(coverUrl) ?? coverUrl;
         const persisted =
           (await getPersistentCoverBlob(coverUrl).catch(() => null)) ??
@@ -1178,6 +1251,52 @@ async function runLegacyCoverBackfill(
         result.remainingMissing += 1;
         continue;
       }
+
+      // If cover_url is missing or not a proxyable /api/music/ path, try resolving via YouTube ID.
+      if (!coverUrl || !coverUrl.startsWith('/api/music/')) {
+        usedCatalogCall = true;
+        try {
+          coverUrl = await resolveAndPersistMissingCoverUrl(recordingId, locale, market, signal);
+        } catch (err) {
+          result.remainingMissing += 1;
+          if (err instanceof MusicCatalogApiError) {
+            if (err.status === 404 || err.status === 410) {
+              recordPersistedHeal(journalKey, 'missing_hard');
+            } else if (err.status === 502 || err.status === 503) {
+              recordPersistedHeal(journalKey, 'missing_soft');
+              consecutiveUpstreamFailures += 1;
+              if (consecutiveUpstreamFailures >= MAX_CONSECUTIVE_UPSTREAM_FAILURES) {
+                encounteredIncomplete = true;
+                networkEnabled = false;
+              }
+            } else {
+              recordPersistedHeal(journalKey, 'missing_soft');
+            }
+          } else {
+            encounteredIncomplete = true;
+            networkEnabled = false;
+          }
+          if (signal.aborted) {
+            encounteredIncomplete = true;
+            result.aborted = true;
+            break;
+          }
+          if (!permitsOnline(true)) {
+            encounteredIncomplete = true;
+            networkEnabled = false;
+            continue;
+          }
+          await paceNetworkBatch(true);
+          continue;
+        }
+        if (!coverUrl || !coverUrl.startsWith('/api/music/')) {
+          recordPersistedHeal(journalKey, 'missing_soft');
+          result.remainingMissing += 1;
+          await paceNetworkBatch(true);
+          continue;
+        }
+      }
+
       try {
         const downloaded = await loadArtwork(coverUrl, trackKey, signal);
         if (downloaded && !signal.aborted && generation === getMusicSafetyGeneration()) {
@@ -1223,7 +1342,70 @@ async function runLegacyCoverBackfill(
         networkEnabled = false;
         continue;
       }
-      await paceNetworkBatch();
+      await paceNetworkBatch(usedCatalogCall);
+    }
+
+    // --- Pass C: Lightweight catalog cover resolution & Layer 2 warming for online liked/playlist tracks ---
+    if (networkEnabled && !signal.aborted && generation === getMusicSafetyGeneration()) {
+      const latestState = useMusicStore.getState();
+      const likedIds = Object.keys(latestState.likedTracks ?? {});
+      const playlistRecIds: string[] = [];
+      for (const pl of Object.values(latestState.playlists ?? {})) {
+        for (const ent of pl.entries ?? []) {
+          if (ent.recording_id) playlistRecIds.push(ent.recording_id);
+        }
+      }
+      const candidateIds = new Set<string>([...likedIds, ...playlistRecIds]);
+      let resolvedInPassC = 0;
+
+      // (a) Resolve missing cover_url for recordings with YouTube IDs (capped at 25 per automatic pass)
+      for (const recordingId of candidateIds) {
+        if (signal.aborted || generation !== getMusicSafetyGeneration() || !permitsOnline(true)) break;
+        if (latestState.offlineIndex[recordingId]) continue;
+        if (!opts.force && resolvedInPassC >= PASS_C_AUTO_RESOLVE_LIMIT) break;
+        const rec = useMusicStore.getState().recordings[recordingId];
+        if (!rec || rec.cover_url?.trim()) continue;
+        const ytVideoId = extractYoutubeVideoIdForCover(recordingId, rec);
+        if (!ytVideoId) continue;
+        const journalKey = `track:${recordingId}`;
+        if (!opts.force && isPersistedHealBlocked(journalKey, false)) continue;
+        resolvedInPassC += 1;
+        try {
+          const discovered = await resolveAndPersistMissingCoverUrl(recordingId, locale, market, signal);
+          if (discovered) {
+            consecutiveUpstreamFailures = 0;
+          } else {
+            recordPersistedHeal(journalKey, 'missing_soft');
+          }
+        } catch (err) {
+          if (err instanceof MusicCatalogApiError) {
+            if (err.status === 404 || err.status === 410) {
+              recordPersistedHeal(journalKey, 'missing_hard');
+            } else if (err.status === 502 || err.status === 503) {
+              recordPersistedHeal(journalKey, 'missing_soft');
+              consecutiveUpstreamFailures += 1;
+              if (consecutiveUpstreamFailures >= MAX_CONSECUTIVE_UPSTREAM_FAILURES) break;
+            }
+          } else {
+            break;
+          }
+        }
+        await sleepAbortable(BACKFILL_CATALOG_PACE_MS, signal);
+      }
+
+      // (b) Warm covers of liked tracks into Layer 2 (bounded so it respects the 250-entry LRU cap)
+      let warmedLiked = 0;
+      for (const recordingId of likedIds) {
+        if (signal.aborted || generation !== getMusicSafetyGeneration() || !permitsOnline(true)) break;
+        if (warmedLiked >= PASS_C_WARM_LIKED_LIMIT) break;
+        const rec = useMusicStore.getState().recordings[recordingId];
+        const url = normalizeMusicCoverUrl(rec?.cover_url);
+        if (!url || !isCacheableMusicCoverUrl(url)) continue;
+        if (isSessionOrPersistentHitSync(url)) continue;
+        warmedLiked += 1;
+        await resolveSessionCoverUrl(url).catch(() => null);
+        await sleepAbortable(BACKFILL_IMAGE_PACE_MS, signal);
+      }
     }
   } finally {
     if (backfillController === controller) backfillController = null;

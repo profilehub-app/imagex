@@ -21,6 +21,7 @@ import type {
 import { getTrackAudioUrl, rememberMusicAccess } from './musicApi';
 import {
   exportCatalogSong,
+  getCatalogSong,
   getCatalogSongActions,
   downloadCatalogAudio,
 } from './musicCatalogApi';
@@ -29,7 +30,11 @@ import {
   getCachedRemoteCoverBlob,
   notifyCoverBlobSaved,
 } from './musicCoverBlobCache';
-import { extractIdbCoverKey, isIdbCoverUri } from './musicCoverArt';
+import {
+  extractIdbCoverKey,
+  isIdbCoverUri,
+  normalizeMusicCoverUrl,
+} from './musicCoverArt';
 import {
   getCoverBlob,
   putCoverBlob,
@@ -219,8 +224,11 @@ export async function saveDiscoveredSongOffline(
       (existing.source_ref.external_id !== song.ref.id ||
         (existingSourceProvider && existingSourceProvider !== normalizedProvider)),
   );
-  const coverUrl = existing?.cover_url || song.art?.path || null;
-  const recording: MusicRecording = existing
+  const YT_RECORDING_ID_RE = /^rec:(?:youtube_music|yt):([A-Za-z0-9_-]{6,32})$/;
+  const normalizedExistingCover = normalizeMusicCoverUrl(existing?.cover_url);
+  const normalizedSongArt = normalizeMusicCoverUrl(song.art?.path);
+  const coverUrl = normalizedExistingCover || normalizedSongArt || null;
+  let recording: MusicRecording = existing
     ? {
         ...existing,
         ...(existing.cover_url || !coverUrl ? {} : { cover_url: coverUrl }),
@@ -279,7 +287,7 @@ export async function saveDiscoveredSongOffline(
       const coverCandidates: string[] = [];
       const seenCandidates = new Set<string>();
       const addCandidate = (value: string | null | undefined) => {
-        const cleaned = value?.trim();
+        const cleaned = normalizeMusicCoverUrl(value);
         if (!cleaned || seenCandidates.has(cleaned)) return;
         seenCandidates.add(cleaned);
         coverCandidates.push(cleaned);
@@ -287,7 +295,11 @@ export async function saveDiscoveredSongOffline(
       addCandidate(song.art?.path);
       addCandidate(existing?.cover_url);
 
-      const persistBlob = async (blob: Blob, key: string): Promise<string | null> => {
+      const persistBlob = async (
+        blob: Blob,
+        key: string,
+        linkReleaseId: string | null,
+      ): Promise<string | null> => {
         if (!blob || !blob.size) return null;
         let mime = (blob.type || '').split(';')[0].trim().toLowerCase();
         if (mime === 'image/jpg') mime = 'image/jpeg';
@@ -304,8 +316,8 @@ export async function saveDiscoveredSongOffline(
           width: 0,
           height: 0,
         };
-        if (targetReleaseId) {
-          await saveCoverAndLinkReleaseOffline(targetReleaseId, payload);
+        if (linkReleaseId) {
+          await saveCoverAndLinkReleaseOffline(linkReleaseId, payload);
         } else {
           await putCoverBlob(payload);
         }
@@ -313,43 +325,71 @@ export async function saveDiscoveredSongOffline(
         return key;
       };
 
-      for (const candidate of coverCandidates) {
-        if (opts.signal?.aborted) break;
+      const tryCacheCandidate = async (
+        candidate: string,
+        key: string,
+        linkReleaseId: string | null,
+      ): Promise<string | null> => {
         if (isIdbCoverUri(candidate)) {
           const sourceKey = extractIdbCoverKey(candidate);
           if (sourceKey) {
             const sourceRecord = await getCoverBlob(sourceKey).catch(() => undefined);
-            if (sourceRecord?.blob) {
-              resolvedCoverKey = sourceKey;
-              break;
-            }
+            if (sourceRecord?.blob) return sourceKey;
           }
-          continue;
+          return null;
         }
         const ramBlob = getCachedRemoteCoverBlob(candidate);
         if (ramBlob) {
-          const saved = await persistBlob(ramBlob, ownCoverKey).catch(() => null);
-          if (saved) {
-            resolvedCoverKey = saved;
-            break;
-          }
+          const saved = await persistBlob(ramBlob, key, linkReleaseId).catch(() => null);
+          if (saved) return saved;
         }
         const persistentHit = await getPersistentCoverBlob(candidate).catch(() => null);
         if (persistentHit?.blob) {
-          const saved = await persistBlob(persistentHit.blob, ownCoverKey).catch(() => null);
-          if (saved) {
-            resolvedCoverKey = saved;
-            break;
-          }
+          const saved = await persistBlob(persistentHit.blob, key, linkReleaseId).catch(() => null);
+          if (saved) return saved;
         }
         if (candidate.startsWith('/api/music/') && !candidate.startsWith('//')) {
-          const cachedCover = await cacheRemoteCoverBlob(candidate, ownCoverKey, {
-            releaseIdToLink: targetReleaseId,
+          const cachedCover = await cacheRemoteCoverBlob(candidate, key, {
+            releaseIdToLink: linkReleaseId,
             signal: opts.signal,
           }).catch(() => null);
-          if (cachedCover?.coverKey) {
-            resolvedCoverKey = cachedCover.coverKey;
-            break;
+          if (cachedCover?.coverKey) return cachedCover.coverKey;
+        }
+        return null;
+      };
+
+      for (const candidate of coverCandidates) {
+        if (opts.signal?.aborted) break;
+        const saved = await tryCacheCandidate(candidate, ownCoverKey, targetReleaseId);
+        if (saved) {
+          resolvedCoverKey = saved;
+          break;
+        }
+      }
+
+      // Best-effort catalog lookup when no cover candidate exists on a YouTube Music track.
+      if (!resolvedCoverKey && coverCandidates.length === 0 && !opts.signal?.aborted) {
+        const ytMatch = YT_RECORDING_ID_RE.exec(recordingId);
+        const ytId =
+          song.ref.provider === 'youtube_music' && song.ref.id
+            ? song.ref.id
+            : ytMatch?.[1] ?? null;
+        if (ytId) {
+          try {
+            const songRes = await getCatalogSong('youtube_music', ytId, { signal: opts.signal });
+            const discoveredCover = normalizeMusicCoverUrl(songRes?.data?.art?.path);
+            if (discoveredCover) {
+              if (!recording.cover_url) {
+                recording = { ...recording, cover_url: discoveredCover };
+              }
+              const trackCoverKey = `track-cover:${recordingId}`;
+              const saved = await tryCacheCandidate(discoveredCover, trackCoverKey, null);
+              if (saved) {
+                resolvedCoverKey = saved;
+              }
+            }
+          } catch {
+            // Best-effort lookup; never break offline audio download.
           }
         }
       }

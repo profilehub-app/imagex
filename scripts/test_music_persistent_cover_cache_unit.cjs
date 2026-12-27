@@ -379,9 +379,10 @@ test('6. Debounced flush on visibilitychange/pagehide, cold reload hydration, in
   }
 });
 
-test('7. sw.js bumped to v62 and activate strictly preserves imagex-music-cover-cache-v1', () => {
+test('7. sw.js bumped to v63, precaches /app-icon.png, preserves imagex-music-cover-cache-v1 & useMusicStore hydrates index at boot', () => {
   const swSrc = read('frontend-mobile-preview/public/sw.js');
-  assert.ok(swSrc.includes("const APP_SHELL_CACHE = 'imagex-app-shell-v62'"), 'sw.js must bump APP_SHELL_CACHE to v62');
+  assert.ok(swSrc.includes("const APP_SHELL_CACHE = 'imagex-app-shell-v63'"), 'sw.js must bump APP_SHELL_CACHE to v63');
+  assert.ok(swSrc.includes("'/app-icon.png'"), 'sw.js AUXILIARY_PRECACHE must include /app-icon.png');
   assert.ok(
     swSrc.includes("key.startsWith('imagex-app-shell-')"),
     'sw.js activate handler must only purge imagex-app-shell-* keys, preserving imagex-music-cover-cache-v1',
@@ -391,4 +392,6 @@ test('7. sw.js bumped to v62 and activate strictly preserves imagex-music-cover-
     !swSrc.includes('caches.delete(MUSIC_PERSISTENT_COVER_CACHE_NAME)'),
     'sw.js must never delete Layer 2 cover cache',
   );
+  const storeSrc = read('frontend-mobile-preview/src/store/useMusicStore.ts');
+  assert.ok(storeSrc.includes('hydratePersistentCoverIndex()'), 'useMusicStore must invoke hydratePersistentCoverIndex() during hydrateOfflineLibrary');
 });

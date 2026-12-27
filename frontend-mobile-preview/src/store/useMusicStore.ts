@@ -93,6 +93,7 @@ import {
   pickArtworkFromCandidates,
   shareableSavedAlbumArtwork,
 } from '../services/musicCoverArt';
+import { hydratePersistentCoverIndex } from '../services/musicPersistentCoverCache';
 import { recordMusicListeningEvent } from '../services/musicListeningEvents';
 import { musicLibrarySync, type SyncEntityRecord } from '../services/musicLibrarySync';
 import { syncArtistNotificationWatch } from '../services/musicNotifications';
@@ -407,6 +408,7 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
         listAudiobookBookmarks().catch(() => [] as AudiobookBookmarkRecord[]),
         listPresavedReleases().catch(() => [] as PresavedReleaseRecord[]),
         listCollaborationMeta().catch(() => [] as CollaborationMetaRecord[]),
+        hydratePersistentCoverIndex().catch(() => undefined),
       ]);
 
       const collaborationMeta: Record<string, CollaborationMetaRecord> = {};

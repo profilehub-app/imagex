@@ -32,6 +32,78 @@ export function selectTrackArtCandidates(
 }
 const LOCAL_COVER_PATH = /^\/api\/music\/metadata\/covers\/[a-f0-9]{64}\.(?:jpg|png)$/;
 const YOUTUBE_ALBUM_ID = /^(?:MPREb_|OLAK5uy_)/;
+const EXTERNAL_COVER_PROXY_PREFIX = '/api/music/metadata/external-cover?url=';
+const TRUSTED_MUSIC_COVER_HOSTS = new Set([
+  'i.scdn.co',
+  'mosaic.scdn.co',
+  'lineup-images.scdn.co',
+  'seeded-session-images.scdn.co',
+  'newjams-images.scdn.co',
+  't.scdn.co',
+  'coverartarchive.org',
+  'archive.org',
+  'lh3.googleusercontent.com',
+  'yt3.googleusercontent.com',
+  'yt3.ggpht.com',
+]);
+const SPOTIFYCDN_SUBDOMAIN_RE = /^[a-z0-9-]+\.spotifycdn\.com$/i;
+const MZSTATIC_SUBDOMAIN_RE = /^is\d-ssl\.mzstatic\.com$/i;
+const ARCHIVE_SUBDOMAIN_RE = /^[a-z0-9-]+\.(?:us\.)?archive\.org$/i;
+const BLOCKED_YT_THUMB_HOSTS = new Set(['i.ytimg.com', 'img.youtube.com', 'i9.ytimg.com']);
+
+/**
+ * Converts a trusted HTTPS music CDN cover URL (Spotify, Apple, Archive, Google)
+ * to the same-origin proxy path so browsers/PWAs can cache it offline without CORS issues.
+ */
+export function toCacheableCoverProxyUrl(url: string | null | undefined): string | null {
+  const cleaned = url?.trim();
+  if (!cleaned) return null;
+  if (cleaned.startsWith(EXTERNAL_COVER_PROXY_PREFIX)) return cleaned;
+  if (!/^https:\/\//i.test(cleaned)) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(cleaned);
+  } catch {
+    return null;
+  }
+  if (
+    parsed.protocol !== 'https:' ||
+    parsed.username ||
+    parsed.password ||
+    (parsed.port && parsed.port !== '443')
+  ) {
+    return null;
+  }
+  const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
+  if (BLOCKED_YT_THUMB_HOSTS.has(host) || (host.endsWith('.ytimg.com') && parsed.pathname.includes('/vi/'))) {
+    return null;
+  }
+  const trusted =
+    TRUSTED_MUSIC_COVER_HOSTS.has(host) ||
+    SPOTIFYCDN_SUBDOMAIN_RE.test(host) ||
+    MZSTATIC_SUBDOMAIN_RE.test(host) ||
+    ARCHIVE_SUBDOMAIN_RE.test(host);
+  if (!trusted) return null;
+  return `${EXTERNAL_COVER_PROXY_PREFIX}${encodeURIComponent(cleaned)}`;
+}
+
+/**
+ * Normalizes a music cover URL: leaves local/data/blob/API paths untouched and rewrites
+ * trusted external HTTPS music CDN URLs to `/api/music/metadata/external-cover?url=...`.
+ */
+export function normalizeMusicCoverUrl(url: string | null | undefined): string | null {
+  const cleaned = url?.trim();
+  if (!cleaned) return null;
+  if (
+    cleaned.startsWith(IDB_COVER_PREFIX) ||
+    cleaned.startsWith('/api/music/') ||
+    cleaned.startsWith('data:') ||
+    cleaned.startsWith('blob:')
+  ) {
+    return cleaned;
+  }
+  return toCacheableCoverProxyUrl(cleaned) ?? cleaned;
+}
 
 export function isYoutubeMusicAlbumId(id: string): boolean {
   return YOUTUBE_ALBUM_ID.test(id);
@@ -59,7 +131,7 @@ export function orderEditionCoverUrls(
   const local = candidates.filter(isIdbCoverUri);
   const nonLocal = candidates
     .filter((url) => !isIdbCoverUri(url))
-    .map((url) => localCoverReadUrl(url) ?? url);
+    .map((url) => localCoverReadUrl(url) ?? normalizeMusicCoverUrl(url) ?? url);
   if (allowNetwork) return dedupeCoverCandidates([...local, ...nonLocal]);
   // Preserve /api/music/... URLs while offline so the resolver can serve RAM / Layer 2
   // persistent cache hits without hitting the network or setting negative cooldowns.
@@ -304,7 +376,7 @@ export function resolveReleaseCoverCandidates(
   const saved = findSavedAlbumForRelease(rel, ctx?.savedAlbums);
   if (saved) {
     localIdbFirst.push(toIdbCoverUri(saved.cover_blob_key));
-    remoteCandidates.push(saved.art?.path);
+    remoteCandidates.push(normalizeMusicCoverUrl(saved.art?.path));
   }
 
   // 3. An offline track can also appear in other editions. Require the
@@ -323,7 +395,7 @@ export function resolveReleaseCoverCandidates(
       const matchesRelease = Boolean(h.release_id && matchesReleaseId(h.release_id, rel.release_id));
       if (matchesRelease) {
         localIdbFirst.push(toIdbCoverUri(h.cover_blob_key));
-        remoteCandidates.push(h.art?.path);
+        remoteCandidates.push(normalizeMusicCoverUrl(h.art?.path));
       }
     }
   }
@@ -372,7 +444,7 @@ export function resolveRecordingCoverCandidates(
 
   // 3. Recording cover_url
   if (rec.cover_url && (!target || (release && !ctx?.requestedReleaseId))) {
-    remoteCandidates.push(rec.cover_url);
+    remoteCandidates.push(normalizeMusicCoverUrl(rec.cover_url));
   }
 
   // 4. Full release candidate resolution when release is attached
@@ -399,7 +471,7 @@ export function resolveRecordingCoverCandidates(
     const saved = findSavedAlbumById(target, ctx?.savedAlbums);
     if (saved) {
       localIdbFirst.push(toIdbCoverUri(saved.cover_blob_key));
-      remoteCandidates.push(saved.art?.path);
+      remoteCandidates.push(normalizeMusicCoverUrl(saved.art?.path));
     }
     speculativeIdbFallback.push(toIdbCoverUri(`catalog-cover:${target}`));
   }
@@ -420,7 +492,7 @@ export function resolveRecordingCoverCandidates(
       const editionMatch = target ? matchesReleaseId(h.release_id, target) : !h.release_id;
       if (idMatch && editionMatch) {
         localIdbFirst.push(toIdbCoverUri(h.cover_blob_key));
-        remoteCandidates.push(h.art?.path);
+        remoteCandidates.push(normalizeMusicCoverUrl(h.art?.path));
       }
     }
   }
@@ -459,7 +531,7 @@ export function resolvePlaylistCoverDisplay(
   const ownCandidates: Array<string | null | undefined> = [];
   const hasExplicitOwnCover = Boolean(pl.cover_url?.trim() || pl.cover_blob_key?.trim());
   if (pl.cover_blob_key) ownCandidates.push(toIdbCoverUri(pl.cover_blob_key));
-  if (pl.cover_url) ownCandidates.push(pl.cover_url);
+  if (pl.cover_url) ownCandidates.push(normalizeMusicCoverUrl(pl.cover_url));
   const catalogCoverUri = toIdbCoverUri(`catalog-cover:${pl.playlist_id}`);
   if (hasExplicitOwnCover && catalogCoverUri) {
     ownCandidates.push(catalogCoverUri);

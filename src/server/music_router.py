@@ -57,6 +57,7 @@ from .music_metadata_models import (
 )
 from .music_notifications_poller import save_explicit_artist_watch
 from .notifications_service import NotificationsService, get_notifications_service
+from .proxy_image_guard import is_valid_image_response, sniff_image_mime
 from .music_sources.cover_guard import (
     MAX_INPUT_BYTES,
     CoverRejectedError,
@@ -116,6 +117,17 @@ class _YouTubeSessionActionPayload(BaseModel):
     model_config = _PydanticConfigDict(extra="forbid")
 _CATALOG_ART_PROXY_RE = re.compile(r"^/api/music/catalog/v1/([a-z0-9_-]+)/art/(ea_[a-f0-9]{20})$")
 _COVER_DATA_URL_RE = re.compile(r"^data:image/(?:jpeg|jpg|png|webp);base64,([A-Za-z0-9+/=\s]+)$", re.IGNORECASE)
+_EXT_COVER_MIME_TO_EXT = {
+    "image/jpeg": "jpg",
+    "image/png": "png",
+    "image/webp": "webp",
+    "image/avif": "avif",
+}
+_EXT_COVER_EXT_TO_MIME = tuple((ext, mime) for mime, ext in _EXT_COVER_MIME_TO_EXT.items())
+_EXT_COVER_CACHE_HEADERS = {
+    "Cache-Control": "private, max-age=86400",
+    "X-Content-Type-Options": "nosniff",
+}
 
 
 def _atomic_write_cover_bytes(target_path: Path, image_bytes: bytes) -> Path:
@@ -2157,6 +2169,93 @@ def create_music_router(
         updated = library().set_release_cover(release_id, cover_model)
         guard(request)
         return JSONResponse(updated.model_dump(), headers=_HEADERS)
+
+    @router.get("/metadata/external-cover")
+    async def get_external_cover(request: Request, url: str = ""):
+        guard(request)
+        try:
+            safe_url = validate_cover_url(url, require_trusted_host=True)
+        except CoverRejectedError as exc:
+            raise HTTPException(422, exc.reason, headers=_HEADERS) from None
+
+        digest = sha256(safe_url.encode("utf-8")).hexdigest()
+        ext_cache_dir = data / "covers" / "ext_cache"
+        for ext, mime in _EXT_COVER_EXT_TO_MIME:
+            cached_path = ext_cache_dir / f"{digest}.{ext}"
+            if cached_path.is_file() and not cached_path.is_symlink():
+                try:
+                    cached_bytes = await run_in_threadpool(cached_path.read_bytes)
+                except OSError:
+                    continue
+                if 0 < len(cached_bytes) <= MAX_INPUT_BYTES and sniff_image_mime(cached_bytes) == mime:
+                    guard(request)
+                    return Response(
+                        content=cached_bytes,
+                        media_type=mime,
+                        headers=_EXT_COVER_CACHE_HEADERS,
+                    )
+
+        current_url = safe_url
+        raw_bytes: bytes | None = None
+        resp_status = 0
+        resp_ct = ""
+        fetch_exc: HTTPException | None = None
+        try:
+            async with httpx.AsyncClient(timeout=8.0, follow_redirects=False, trust_env=False) as client:
+                for hop in range(6):
+                    async with client.stream("GET", current_url) as resp:
+                        if resp.status_code in (301, 302, 303, 307, 308) or resp.next_request is not None:
+                            if hop >= 5 or resp.next_request is None:
+                                fetch_exc = HTTPException(502, "cover_redirect_failed", headers=_HEADERS)
+                                break
+                            current_url = validate_cover_url(str(resp.next_request.url), require_trusted_host=True)
+                            continue
+                        resp_status = resp.status_code
+                        resp_ct = resp.headers.get("content-type", "")
+                        if resp_status != 200:
+                            fetch_exc = HTTPException(502, "cover_download_failed", headers=_HEADERS)
+                            break
+                        content_len = (resp.headers.get("content-length") or "").strip()
+                        if content_len.isdigit() and int(content_len) > MAX_INPUT_BYTES:
+                            fetch_exc = HTTPException(502, "cover_too_large", headers=_HEADERS)
+                            break
+                        buf = bytearray()
+                        async for chunk in resp.aiter_bytes():
+                            buf.extend(chunk)
+                            if len(buf) > MAX_INPUT_BYTES:
+                                fetch_exc = HTTPException(502, "cover_too_large", headers=_HEADERS)
+                                break
+                        if fetch_exc is not None:
+                            break
+                        validate_cover_url(str(resp.url), require_trusted_host=True)
+                        raw_bytes = bytes(buf)
+                        break
+        except CoverRejectedError as exc:
+            fetch_exc = HTTPException(422, exc.reason, headers=_HEADERS)
+        except httpx.HTTPError:
+            fetch_exc = HTTPException(502, "cover_download_failed", headers=_HEADERS)
+
+        guard(request)
+        if fetch_exc is not None:
+            raise fetch_exc
+        if raw_bytes is None:
+            raise HTTPException(502, "cover_download_failed", headers=_HEADERS)
+
+        is_valid, mime = is_valid_image_response(resp_status, resp_ct, raw_bytes)
+        ext = _EXT_COVER_MIME_TO_EXT.get(mime or "")
+        if not is_valid or not mime or not ext:
+            raise HTTPException(502, "invalid_cover_image", headers=_HEADERS)
+
+        cache_path = ext_cache_dir / f"{digest}.{ext}"
+        try:
+            await run_in_threadpool(_atomic_write_cover_bytes, cache_path, raw_bytes)
+        except OSError as exc:
+            logging.getLogger("imagex.music.cover").debug("external_cover_cache_write_failed: %s", type(exc).__name__)
+        return Response(
+            content=raw_bytes,
+            media_type=mime,
+            headers=_EXT_COVER_CACHE_HEADERS,
+        )
 
     @router.get("/metadata/covers/{cover_id}")
     def get_cover(cover_id: str, request: Request, local_only: bool = False):

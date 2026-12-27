@@ -6,7 +6,7 @@
 
 import type { OfflineIndexRecord, StoredCoverBlob } from '../types/musicLab';
 import { resolveApiUrl } from './apiBase';
-import { extractIdbCoverKey, isIdbCoverUri, localCoverReadUrl } from './musicCoverArt';
+import { extractIdbCoverKey, isIdbCoverUri, localCoverReadUrl, normalizeMusicCoverUrl } from './musicCoverArt';
 import { getCoverBlob, putCoverBlob, saveCoverAndLinkReleaseOffline } from './musicOfflineDb';
 import {
   getPersistentCoverBlob,
@@ -27,7 +27,7 @@ const MAX_REMOTE_COVER_BLOBS = 240;
 const MAX_REMOTE_RAW_BLOB_ENTRIES = 36;
 const MAX_REMOTE_RAW_BLOB_BYTES = 16 * 1024 * 1024; // 16MB cap for iOS PWA RAM safety
 const NEGATIVE_COVER_COOLDOWN_MS = 30_000;
-const CACHEABLE_COVER_URL_RE = /^\/api\/music\/(?:catalog\/v1\/[a-z0-9_-]+\/art\/[^/?#]+|metadata\/covers\/[a-f0-9]{64}\.(?:jpg|png))(?:\?local_only=1)?$/i;
+const CACHEABLE_COVER_URL_RE = /^\/api\/music\/(?:catalog\/v1\/[a-z0-9_-]+\/art\/[^/?#]+|metadata\/covers\/[a-f0-9]{64}\.(?:jpg|png)(?:\?local_only=1)?|metadata\/external-cover\?url=https%3a%2f%2f[^&#]+)$/i;
 const remoteBlobUrls = new Map<string, string>();
 const remoteRawBlobs = new Map<string, { blob: Blob; byteSize: number }>();
 let remoteRawBlobTotalBytes = 0;
@@ -169,7 +169,7 @@ function setCachedRemoteCoverBlob(url: string, blob: Blob): void {
 }
 
 export function getCachedRemoteCoverBlob(url: string | null | undefined): Blob | null {
-  const cleaned = url?.trim();
+  const cleaned = normalizeMusicCoverUrl(url);
   if (!cleaned) return null;
   const hit = remoteRawBlobs.get(cleaned);
   if (!hit) return null;
@@ -179,11 +179,12 @@ export function getCachedRemoteCoverBlob(url: string | null | undefined): Blob |
 }
 
 export function isCacheableMusicCoverUrl(url: string | null | undefined): url is string {
-  return Boolean(url && CACHEABLE_COVER_URL_RE.test(url.trim()));
+  const normalized = normalizeMusicCoverUrl(url);
+  return Boolean(normalized && CACHEABLE_COVER_URL_RE.test(normalized));
 }
 
 export function getCachedSessionCoverUrl(url: string | null | undefined): string | null {
-  const cleaned = url?.trim();
+  const cleaned = normalizeMusicCoverUrl(url);
   if (!cleaned || !isCacheableMusicCoverUrl(cleaned)) return null;
   const hit = remoteBlobUrls.get(cleaned);
   if (!hit) return null;
@@ -201,7 +202,7 @@ function getCoverUrlAlias(cleaned: string): string | null {
 }
 
 export function resolveSessionCoverUrl(url: string): Promise<string | null> {
-  const cleaned = url?.trim();
+  const cleaned = normalizeMusicCoverUrl(url);
   if (!cleaned || !isCacheableMusicCoverUrl(cleaned)) return Promise.resolve(null);
 
   // 1. RAM session cache (exact URL or ?local_only=1 alias)
@@ -301,7 +302,7 @@ export function prefetchSessionCoverUrls(urls: readonly (string | null | undefin
   const queue: string[] = [];
   const seen = new Set<string>();
   for (const raw of urls) {
-    const cleaned = raw?.trim();
+    const cleaned = normalizeMusicCoverUrl(raw);
     if (!cleaned || seen.has(cleaned) || !isCacheableMusicCoverUrl(cleaned)) continue;
     if (getCachedSessionCoverUrl(cleaned)) continue;
     const failedUntil = remoteFailedUntil.get(cleaned) ?? 0;
@@ -540,24 +541,25 @@ export async function cacheRemoteCoverBlob(
     return { coverKey: key, updatedOfflineRecords };
   }
 
-  if (!path || !path.startsWith('/api/music/') || path.startsWith('//')) return null;
+  const normalizedPath = path ? normalizeMusicCoverUrl(path) : null;
+  if (!normalizedPath || !normalizedPath.startsWith('/api/music/') || normalizedPath.startsWith('//')) return null;
 
   // Reuse RAM session Blob and Layer 2 persistent cache before issuing a network fetch.
-  const localReadAlias = localCoverReadUrl(path);
+  const localReadAlias = localCoverReadUrl(normalizedPath);
   const ramBlob =
-    getCachedRemoteCoverBlob(path) ??
+    getCachedRemoteCoverBlob(normalizedPath) ??
     (localReadAlias ? getCachedRemoteCoverBlob(localReadAlias) : null);
   let cover: Blob | null = ramBlob ? await normalizeImageBlob(ramBlob) : null;
   if (!cover) {
     const persisted =
-      (await getPersistentCoverBlob(path).catch(() => null)) ??
+      (await getPersistentCoverBlob(normalizedPath).catch(() => null)) ??
       (localReadAlias ? await getPersistentCoverBlob(localReadAlias).catch(() => null) : null);
     if (persisted?.blob) {
       cover = await normalizeImageBlob(persisted.blob);
     }
   }
   if (!cover) {
-    const response = await fetch(resolveApiUrl(path), {
+    const response = await fetch(resolveApiUrl(normalizedPath), {
       cache: 'no-store',
       credentials: 'same-origin',
       signal: opts?.signal,

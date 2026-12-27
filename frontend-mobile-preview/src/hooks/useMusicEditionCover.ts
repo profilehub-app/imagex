@@ -9,6 +9,7 @@ import {
   isIdbCoverUri,
   localCoverReadUrl,
   normalizeEditionCoverRef,
+  normalizeMusicCoverUrl,
   offlineCoverBelongsToEdition,
   selectTrackArtCandidates,
   toIdbCoverUri,
@@ -126,16 +127,17 @@ export function useMusicEditionCover({
   if (allowNetwork || isIdbCoverUri(resolvedPath) || /^(?:data:|blob:)/.test(resolvedPath)) {
     return resolvedPath;
   }
-  const readPath = localCoverReadUrl(resolvedPath) ?? resolvedPath;
+  const normalizedPath = normalizeMusicCoverUrl(resolvedPath) ?? resolvedPath;
+  const readPath = localCoverReadUrl(normalizedPath) ?? normalizedPath;
   if (
-    getCachedSessionCoverUrl(resolvedPath) ||
-    hasPersistentCoverHitSync(resolvedPath) ||
-    (readPath !== resolvedPath && (
+    getCachedSessionCoverUrl(normalizedPath) ||
+    hasPersistentCoverHitSync(normalizedPath) ||
+    (readPath !== normalizedPath && (
       getCachedSessionCoverUrl(readPath) ||
       hasPersistentCoverHitSync(readPath)
     ))
   ) {
-    return resolvedPath;
+    return normalizedPath;
   }
   return null;
 }

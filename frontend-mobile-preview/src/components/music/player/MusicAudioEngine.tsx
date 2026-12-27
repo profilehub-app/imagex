@@ -28,7 +28,12 @@ import { selectIsMusicLockedForAudio, useContentSafetyStore } from '../../../sto
 import type { MusicQueueEntry } from '../../../types/musicHub';
 import { getAudioBlob, getCoverBlob } from '../../../services/musicOfflineDb';
 import { setOfflinePhotoAudioPriority } from '../../../services/photoOfflineDb';
-import { extractIdbCoverKey, getQueueCoverEdition, selectTrackArtCandidates } from '../../../services/musicCoverArt';
+import {
+  extractIdbCoverKey,
+  getQueueCoverEdition,
+  normalizeMusicCoverUrl,
+  selectTrackArtCandidates,
+} from '../../../services/musicCoverArt';
 import {
   getCachedRemoteCoverBlob,
   getCoverBlobRevision,
@@ -257,7 +262,8 @@ function extractCoverIdFromUrl(url: string | null | undefined): string | null {
 }
 
 function buildPersistentCoverLookupUrls(url: string): string[] {
-  const cleaned = url.trim();
+  const normalized = normalizeMusicCoverUrl(url) ?? url;
+  const cleaned = normalized.trim();
   if (!cleaned) return [];
   const withoutLocalOnly = cleaned.replace(/\?local_only=1$/i, '');
   if (withoutLocalOnly !== cleaned) return [cleaned, withoutLocalOnly];
@@ -268,7 +274,8 @@ function buildPersistentCoverLookupUrls(url: string): string[] {
 }
 
 async function lookupPersistentCoverBlob(url: string): Promise<{ blob: Blob; stale: boolean } | null> {
-  for (const candidate of buildPersistentCoverLookupUrls(url)) {
+  const normalized = normalizeMusicCoverUrl(url) ?? url;
+  for (const candidate of buildPersistentCoverLookupUrls(normalized)) {
     const hit = await getPersistentCoverBlob(candidate).catch(() => null);
     if (hit?.blob) return hit;
   }
@@ -276,11 +283,13 @@ async function lookupPersistentCoverBlob(url: string): Promise<{ blob: Blob; sta
 }
 
 function hasPersistentCoverHitAnySync(url: string): boolean {
-  return buildPersistentCoverLookupUrls(url).some((candidate) => hasPersistentCoverHitSync(candidate));
+  const normalized = normalizeMusicCoverUrl(url) ?? url;
+  return buildPersistentCoverLookupUrls(normalized).some((candidate) => hasPersistentCoverHitSync(candidate));
 }
 
 function getCachedRemoteCoverBlobAny(url: string): Blob | null {
-  for (const candidate of buildPersistentCoverLookupUrls(url)) {
+  const normalized = normalizeMusicCoverUrl(url) ?? url;
+  for (const candidate of buildPersistentCoverLookupUrls(normalized)) {
     const hit = getCachedRemoteCoverBlob(candidate);
     if (hit) return hit;
   }
@@ -416,7 +425,10 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
   const connectMode = useMusicPlayerStore((s) => s.connectMode);
   const youtubeEmbedFallback = useMusicPlayerStore((s) => s.youtubeEmbedFallback);
   const language = useAppStore((s) => s.settings.language);
-  const selectedArtwork = useMusicPlayerCover(connectMode === 'remote_controlling' ? null : currentEntry, language, localOnly);
+  const rawSelectedArtwork = useMusicPlayerCover(connectMode === 'remote_controlling' ? null : currentEntry, language, localOnly);
+  const selectedArtwork = rawSelectedArtwork
+    ? (normalizeMusicCoverUrl(rawSelectedArtwork) ?? rawSelectedArtwork)
+    : null;
   const getArtworkRevision = () => getCoverBlobRevision(selectedArtwork);
   const artworkRevision = useSyncExternalStore(subscribeCoverBlobCache, getArtworkRevision, getArtworkRevision);
   const activeTelemetry = useMusicPlayerStore((s) => s.activeTelemetry);
@@ -1677,21 +1689,25 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
       releasesSnapshot,
       selectedArtwork,
     );
+    const normalizedEntryArtPath = currentEntry.art?.path
+      ? (normalizeMusicCoverUrl(currentEntry.art.path) ?? currentEntry.art.path)
+      : null;
     const apiArtworkCandidate =
       selectedArtwork && selectedArtwork.startsWith('/api/music/')
         ? selectedArtwork
         : (!selectedArtwork &&
             !currentEntry.artOwner &&
             !currentEntry.catalogOccurrence &&
-            currentEntry.art?.path &&
-            currentEntry.art.path.startsWith('/api/music/')
-          ? currentEntry.art.path
+            normalizedEntryArtPath &&
+            normalizedEntryArtPath.startsWith('/api/music/')
+          ? normalizedEntryArtPath
           : null);
     const candidateKeys = Array.from(
       new Set(
         [
           ...localKeys,
           selectedArtwork,
+          rawSelectedArtwork,
           ...(apiArtworkCandidate ? buildPersistentCoverLookupUrls(apiArtworkCandidate) : []),
         ].filter((k): k is string => Boolean(k)),
       ),
@@ -1863,7 +1879,10 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
     const warmEntry = async (entry: MusicQueueEntry): Promise<void> => {
       if (cancelled || epoch !== getLockscreenArtEpoch()) return;
       const releasesSnapshot = useMusicStore.getState().releases;
-      const entryArtPath = entry.art?.path ?? entry.album_art?.path ?? null;
+      const rawEntryArtPath = entry.art?.path ?? entry.album_art?.path ?? null;
+      const entryArtPath = rawEntryArtPath
+        ? (normalizeMusicCoverUrl(rawEntryArtPath) ?? rawEntryArtPath)
+        : null;
       const entrySelectedIdbKey = entry.cover_blob_key
         ? (extractIdbCoverKey(entry.cover_blob_key) ?? entry.cover_blob_key)
         : (entryArtPath ? extractIdbCoverKey(entryArtPath) : null);
@@ -1878,16 +1897,26 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
       const entryEdition = entry.kind === 'song'
         ? getQueueCoverEdition(entry, releasesSnapshot, entryOffline)
         : null;
-      const ownedArtCandidates = entry.artOwner || entry.catalogOccurrence
+      const rawOwnedArtCandidates = entry.artOwner || entry.catalogOccurrence
         ? selectTrackArtCandidates({ ref: entry.ref, edition: entryEdition }, [{ path: entry.art?.path, owner: entry.artOwner }])
         : (entry.art?.path ? [entry.art.path] : []);
+      const ownedArtCandidates = rawOwnedArtCandidates
+        .map((p) => normalizeMusicCoverUrl(p) ?? p)
+        .filter((p): p is string => Boolean(p));
+      const normalizedAlbumArtPath = entry.album_art?.path
+        ? (normalizeMusicCoverUrl(entry.album_art.path) ?? entry.album_art.path)
+        : null;
       const apiArtworkUrl =
         ownedArtCandidates.find((p) => p.startsWith('/api/music/')) ??
-        (entry.album_art?.path && entry.album_art.path.startsWith('/api/music/')
-          ? entry.album_art.path
+        (normalizedAlbumArtPath && normalizedAlbumArtPath.startsWith('/api/music/')
+          ? normalizedAlbumArtPath
           : null);
+      const rawApiArtworkUrl = apiArtworkUrl
+        ? (rawOwnedArtCandidates.find((p) => (normalizeMusicCoverUrl(p) ?? p) === apiArtworkUrl) ??
+          (normalizedAlbumArtPath === apiArtworkUrl ? (entry.album_art?.path ?? null) : null))
+        : null;
       const lookupKeys = apiArtworkUrl
-        ? Array.from(new Set([...keys, ...buildPersistentCoverLookupUrls(apiArtworkUrl)]))
+        ? Array.from(new Set([...keys, rawApiArtworkUrl, ...buildPersistentCoverLookupUrls(apiArtworkUrl)].filter((k): k is string => Boolean(k))))
         : keys;
       if (lookupKeys.length === 0) return;
       const existing = getLockscreenArtSync(lookupKeys);

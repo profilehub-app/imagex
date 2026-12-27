@@ -15,6 +15,7 @@ import {
 import type { AudioTelemetry, OfflineIndexRecord, StoredAudioBlob } from '../types/musicLab';
 import type { EntityAliasRecord } from '../types/musicHub';
 import { getCoverUrl, saveSharedAlbum } from './musicApi';
+import { normalizeMusicCoverUrl } from './musicCoverArt';
 import { cacheRemoteCoverBlob } from './musicCoverBlobCache';
 import { getCoverBlob } from './musicOfflineDb';
 import { registerMusicSafetyCleanup } from './musicSafetySession';
@@ -735,8 +736,10 @@ export async function saveAlbumMetadata(detail: AlbumDetail): Promise<string | n
 }
 
 async function cacheCover(path: string | null | undefined, id: string, signal?: AbortSignal): Promise<string | null> {
+  const normalizedPath = normalizeMusicCoverUrl(path);
+  if (!normalizedPath) return null;
   const key = `catalog-cover:${id}`;
-  const cached = await cacheRemoteCoverBlob(path, key, { releaseIdToLink: id, signal });
+  const cached = await cacheRemoteCoverBlob(normalizedPath, key, { releaseIdToLink: id, signal });
   if (!cached) return null;
   if (cached.updatedOfflineRecords.length > 0) {
     useMusicStore.setState((s) => {
@@ -880,7 +883,10 @@ async function executeCollectionTask(task: QueuedCollectionTask): Promise<void> 
     if (m) m.total = songs.length;
     seedSongStates(songs);
     notify();
-    let coverKey = await cacheCover(coverUrl, id, controller.signal).catch(() => null);
+    const normalizedCoverUrl = normalizeMusicCoverUrl(coverUrl);
+    let coverKey = normalizedCoverUrl
+      ? await cacheCover(normalizedCoverUrl, id, controller.signal).catch(() => null)
+      : null;
     if (!coverKey) {
       const rel = store().releases[id];
       if (rel?.cover_art?.cover_id) {
@@ -936,7 +942,7 @@ async function executeCollectionTask(task: QueuedCollectionTask): Promise<void> 
             }
           }
           if (!trackCoverKey && releaseId) {
-            const ownUrl = song.art?.path ?? current?.cover_url ?? null;
+            const ownUrl = normalizeMusicCoverUrl(song.art?.path ?? current?.cover_url ?? null);
             if (ownUrl && ownUrl.startsWith('/api/music/') && !ownUrl.startsWith('//')) {
               const cachedOwn = await cacheCover(ownUrl, releaseId, controller.signal).catch(() => null);
               if (cachedOwn) trackCoverKey = cachedOwn;
