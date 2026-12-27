@@ -41,20 +41,6 @@ if sys.platform == "win32":
     except Exception:
         pass
 
-if __name__ != "__mp_main__":
-    # The desktop UI includes the Music Hub. Keep an explicit opt-out and
-    # leave the API's loopback, LAN pairing, and Safe Mode checks in place.
-    os.environ.setdefault("IMAGEX_MUSIC_LAB", "1")
-    from src.browser.engine import BrowserEngine
-    from src.browser.tools import BrowserTools
-    from src.validator.validator import ImageValidator
-    from src.investigator.investigator import OriginalImageInvestigator
-    from src.agent.brain import SemanticAgentBrain
-    from src.agent.llm_adapter import LLMAdapter
-    from src.observability.debugger import AgentDebugger
-    from src.server.server import app
-
-
 def _log_startup_error(msg: str, *, background: bool = False) -> None:
     """Persist startup/boot failures when running silently or when stderr was unavailable."""
     if not (background or _STDERR_WAS_NONE or sys.stderr is None):
@@ -70,6 +56,26 @@ def _log_startup_error(msg: str, *, background: bool = False) -> None:
             handle.write(f"[{timestamp}] {msg}\n")
     except Exception:
         pass
+
+
+if __name__ != "__mp_main__":
+    try:
+        # The desktop UI includes the Music Hub. Keep an explicit opt-out and
+        # leave the API's loopback, LAN pairing, and Safe Mode checks in place.
+        os.environ.setdefault("IMAGEX_MUSIC_LAB", "1")
+        from src.browser.engine import BrowserEngine
+        from src.browser.tools import BrowserTools
+        from src.validator.validator import ImageValidator
+        from src.investigator.investigator import OriginalImageInvestigator
+        from src.agent.brain import SemanticAgentBrain
+        from src.agent.llm_adapter import LLMAdapter
+        from src.observability.debugger import AgentDebugger
+        from src.server.server import app
+    except (SystemExit, KeyboardInterrupt):
+        raise
+    except BaseException:
+        _log_startup_error(f"Fatal import error:\n{traceback.format_exc()}", background=True)
+        raise
 
 
 def _show_desktop_window_impl(
@@ -1881,9 +1887,9 @@ if __name__ == "__main__":
         main()
     except SystemExit:
         raise
-    except Exception as exc:
+    except Exception:
         _log_startup_error(
-            f"Unhandled startup exception: {exc}\n{traceback.format_exc()}",
-            background="--background" in sys.argv,
+            f"Fatal main error:\n{traceback.format_exc()}",
+            background=True,
         )
-        raise
+        raise SystemExit(1)
