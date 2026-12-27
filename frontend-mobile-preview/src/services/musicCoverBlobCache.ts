@@ -9,6 +9,7 @@ import { resolveApiUrl } from './apiBase';
 import { extractIdbCoverKey, isIdbCoverUri } from './musicCoverArt';
 import { getCoverBlob, putCoverBlob, saveCoverAndLinkReleaseOffline } from './musicOfflineDb';
 import { registerMusicSafetyCleanup } from './musicSafetyCleanup';
+import { reportNetworkFailure, reportNetworkSuccess } from './musicServerHealth';
 
 const resolvedUrls = new Map<string, string>();
 const inflight = new Map<string, Promise<string | null>>();
@@ -18,11 +19,46 @@ let cacheVersion = 0;
 
 // RAM-only session cache for same-origin /api/music/ cover URLs (Safe Mode wipes synchronously)
 const MAX_REMOTE_COVER_BLOBS = 240;
+const MAX_REMOTE_RAW_BLOB_ENTRIES = 36;
+const MAX_REMOTE_RAW_BLOB_BYTES = 16 * 1024 * 1024; // 16MB cap for iOS PWA RAM safety
 const NEGATIVE_COVER_COOLDOWN_MS = 30_000;
 const CACHEABLE_COVER_URL_RE = /^\/api\/music\/(?:catalog\/v1\/[a-z0-9_-]+\/art\/[^/?#]+|metadata\/covers\/[a-f0-9]{64}\.(?:jpg|png))(?:\?local_only=1)?$/i;
 const remoteBlobUrls = new Map<string, string>();
+const remoteRawBlobs = new Map<string, { blob: Blob; byteSize: number }>();
+let remoteRawBlobTotalBytes = 0;
 const remoteInflight = new Map<string, Promise<string | null>>();
 const remoteFailedUntil = new Map<string, number>();
+
+function setCachedRemoteCoverBlob(url: string, blob: Blob): void {
+  if (!url || !blob.size || blob.size > MAX_REMOTE_RAW_BLOB_BYTES) return;
+  const existing = remoteRawBlobs.get(url);
+  if (existing) {
+    remoteRawBlobTotalBytes = Math.max(0, remoteRawBlobTotalBytes - existing.byteSize);
+    remoteRawBlobs.delete(url);
+  }
+  remoteRawBlobs.set(url, { blob, byteSize: blob.size });
+  remoteRawBlobTotalBytes += blob.size;
+  while (
+    remoteRawBlobs.size > MAX_REMOTE_RAW_BLOB_ENTRIES ||
+    remoteRawBlobTotalBytes > MAX_REMOTE_RAW_BLOB_BYTES
+  ) {
+    const oldest = remoteRawBlobs.entries().next();
+    if (oldest.done) break;
+    const [oldestKey, oldestVal] = oldest.value;
+    remoteRawBlobs.delete(oldestKey);
+    remoteRawBlobTotalBytes = Math.max(0, remoteRawBlobTotalBytes - oldestVal.byteSize);
+  }
+}
+
+export function getCachedRemoteCoverBlob(url: string | null | undefined): Blob | null {
+  const cleaned = url?.trim();
+  if (!cleaned) return null;
+  const hit = remoteRawBlobs.get(cleaned);
+  if (!hit) return null;
+  remoteRawBlobs.delete(cleaned);
+  remoteRawBlobs.set(cleaned, hit);
+  return hit.blob;
+}
 
 export function isCacheableMusicCoverUrl(url: string | null | undefined): url is string {
   return Boolean(url && CACHEABLE_COVER_URL_RE.test(url.trim()));
@@ -57,10 +93,15 @@ export function resolveSessionCoverUrl(url: string): Promise<string | null> {
     try {
       const response = await fetch(cleaned, { credentials: 'same-origin', redirect: 'error' });
       if (!response.ok) {
+        reportNetworkFailure(response.status, {
+          isProxyEndpoint: true,
+          streamErrorHeader: response.headers.get('X-ImageX-Stream-Error'),
+        });
         remoteFailedUntil.set(cleaned, Date.now() + NEGATIVE_COVER_COOLDOWN_MS);
         return null;
       }
       const blob = await response.blob();
+      reportNetworkSuccess();
       if (!blob.size || !/^image\/(?:jpeg|png|webp|avif)$/i.test(blob.type)) {
         remoteFailedUntil.set(cleaned, Date.now() + NEGATIVE_COVER_COOLDOWN_MS);
         return null;
@@ -70,6 +111,7 @@ export function resolveSessionCoverUrl(url: string): Promise<string | null> {
       const again = getCachedSessionCoverUrl(cleaned);
       if (again) return again;
 
+      setCachedRemoteCoverBlob(cleaned, blob);
       const objectUrl = URL.createObjectURL(blob);
       remoteFailedUntil.delete(cleaned);
       remoteBlobUrls.set(cleaned, objectUrl);
@@ -87,7 +129,8 @@ export function resolveSessionCoverUrl(url: string): Promise<string | null> {
         }
       }
       return objectUrl;
-    } catch {
+    } catch (err) {
+      reportNetworkFailure(err, { isProxyEndpoint: true });
       remoteFailedUntil.set(cleaned, Date.now() + NEGATIVE_COVER_COOLDOWN_MS);
       return null;
     } finally {
@@ -398,6 +441,8 @@ export function clearCoverBlobCache(): void {
   inflight.clear();
   revisions.clear();
   remoteBlobUrls.clear();
+  remoteRawBlobs.clear();
+  remoteRawBlobTotalBytes = 0;
   remoteInflight.clear();
   remoteFailedUntil.clear();
   emitCacheChange();

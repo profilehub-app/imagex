@@ -37,6 +37,34 @@ export interface MusicMediaSessionInput {
   onSeekOffset: (deltaSec: number) => void;
 }
 
+const DATA_URL_IMAGE_MIME_RE = /^data:(image\/[a-zA-Z0-9.+-]+)(?:;[a-zA-Z0-9=.-]+)*,/i;
+
+function normalizeArtworkMime(mime?: string | null): string {
+  const cleaned = (mime || '').trim().toLowerCase().split(';')[0];
+  if (!cleaned) return 'image/jpeg';
+  return cleaned === 'image/jpg' ? 'image/jpeg' : cleaned;
+}
+
+export function buildMediaArtworkList(
+  artworkSrc: string | null,
+  artworkMime?: string,
+): MediaImage[] {
+  if (!artworkSrc) return [];
+  if (artworkSrc.startsWith('data:')) {
+    const match = DATA_URL_IMAGE_MIME_RE.exec(artworkSrc);
+    const normalizedMime = normalizeArtworkMime(match?.[1] || artworkMime);
+    // Omit `sizes` on data: URLs to avoid Safari 16-26 parser bug 179523057 while remaining spec-valid on iOS 27+.
+    return [{ src: artworkSrc, type: normalizedMime }];
+  }
+  return [
+    {
+      src: artworkSrc,
+      sizes: '512x512',
+      type: normalizeArtworkMime(artworkMime),
+    },
+  ];
+}
+
 /**
  * Pure builder exported for deterministic unit testing of the iOS Lockscreen spoken rule.
  */
@@ -63,9 +91,7 @@ export function buildMusicMediaSessionOptions(input: MusicMediaSessionInput): Us
           title,
           artist: entry.artist_display || '',
           album: entry.album_title || '',
-          artwork: input.artworkSrc
-            ? [{ src: input.artworkSrc, sizes: '512x512', type: input.artworkMime || 'image/jpeg' }]
-            : [],
+          artwork: buildMediaArtworkList(input.artworkSrc, input.artworkMime),
         }
       : null,
     onPlay: input.onPlay,

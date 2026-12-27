@@ -14,6 +14,7 @@ import {
 } from '../services/musicCoverArt';
 import { getCoverBlobRevision, subscribeCoverBlobCache } from '../services/musicCoverBlobCache';
 import { findUsableEditionCover, getImmediateEditionCover, requestEditionCover } from '../services/musicEditionCover';
+import { canAttemptNetwork, subscribeServerHealth } from '../services/musicServerHealth';
 import { useMusicPreferencesStore } from '../store/useMusicPreferencesStore';
 import { useMusicStore } from '../store/useMusicStore';
 import { selectIsMusicLockedForAudio, useContentSafetyStore } from '../store/useContentSafetyStore';
@@ -22,15 +23,17 @@ function subscribeOnline(listener: () => void): () => void {
   window.addEventListener('online', listener);
   window.addEventListener('offline', listener);
   window.addEventListener(musicAccessChanged, listener);
+  const unsubscribeHealth = subscribeServerHealth(listener);
   return () => {
     window.removeEventListener('online', listener);
     window.removeEventListener('offline', listener);
     window.removeEventListener(musicAccessChanged, listener);
+    unsubscribeHealth();
   };
 }
 
 function getNetworkAccess(): boolean {
-  return navigator.onLine && !isMusicAccessDenied();
+  return navigator.onLine && !isMusicAccessDenied() && canAttemptNetwork();
 }
 
 export function useMusicCoverNetworkAllowed(): boolean {
@@ -122,21 +125,42 @@ export function useMusicPlayerCover(entry: MusicQueueEntry | null, locale: 'pt-B
   const recordingCover = useMusicStore((s) => entry?.recording_id ? s.recordings[entry.recording_id]?.cover_url : null);
   const edition = useMemo(() => entry?.kind === 'song' ? getQueueCoverEdition(entry, releases ?? {}, offline) : null,
     [entry, releases, offline]);
-  const offlineMatches = edition ? Boolean(offline?.release_id && offlineCoverBelongsToEdition(edition, offline))
-    : Boolean(offline?.audio_source && entry?.ref?.provider === offline.audio_source.provider &&
-      entry.ref.id === offline.audio_source.id);
+  const offlineMatches = edition
+    ? Boolean(offline?.release_id && offlineCoverBelongsToEdition(edition, offline))
+    : Boolean(
+        offline &&
+          (!offline.audio_source ||
+            !entry?.ref ||
+            (entry.ref.provider === offline.audio_source.provider &&
+              entry.ref.id === offline.audio_source.id)),
+      );
   const recordingCoverMatches = !entry?.catalogOccurrence && !edition;
   const offlineCover = offlineMatches ? offline?.cover_blob_key : null;
+  const legacyOfflineCover = edition && offline && offline.release_id === null ? offline.cover_blob_key : null;
+  const offlineTrackCoverUri = offline && entry?.recording_id ? toIdbCoverUri(`track-cover:${entry.recording_id}`) : null;
   const suppliedCover = offlineMatches || (!entry?.catalogOccurrence && entry?.cover_blob_key !== offline?.cover_blob_key)
     ? entry?.cover_blob_key : null;
   const own = entry?.artOwner || entry?.catalogOccurrence
     ? selectTrackArtCandidates({ ref: entry.ref, edition }, [{ path: entry.art?.path, owner: entry.artOwner }])
     : [entry?.art?.path];
+  const rawCandidates: Array<string | null | undefined> = [
+    ...own,
+    recordingCoverMatches ? recordingCover : null,
+    toIdbCoverUri(suppliedCover),
+    toIdbCoverUri(offlineCover),
+    toIdbCoverUri(legacyOfflineCover),
+    offlineTrackCoverUri,
+    entry?.album_art?.path,
+  ];
+  const orderedCandidates = [
+    ...rawCandidates.filter((c) => isIdbCoverUri(c)),
+    ...rawCandidates.filter((c) => !isIdbCoverUri(c)),
+  ];
   return useMusicEditionCover({
     identity: entry?.entry_id ?? null,
     edition,
     locale,
     localOnly,
-    candidates: [...own, recordingCoverMatches ? recordingCover : null, toIdbCoverUri(suppliedCover), toIdbCoverUri(offlineCover), entry?.album_art?.path],
+    candidates: orderedCandidates,
   });
 }

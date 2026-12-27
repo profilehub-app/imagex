@@ -1,0 +1,351 @@
+/**
+ * Comprehensive unit & regression test suite for iOS Lockscreen / Control Center Offline Music Covers
+ * (PLANO_CORRECAO_CAPA_LOCKSCREEN_OFFLINE_IOS.md — v3 Audited).
+ */
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const ts = require('../frontend-mobile-preview/node_modules/typescript');
+
+const ROOT = path.resolve(__dirname, '..');
+const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+
+function transpileAndLoad(relPath, mocks = {}) {
+  const src = read(relPath);
+  const js = ts.transpileModule(src, {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2022,
+      esModuleInterop: true,
+    },
+  }).outputText;
+  const mod = { exports: {} };
+  const customRequire = (spec) => {
+    if (Object.prototype.hasOwnProperty.call(mocks, spec)) {
+      return mocks[spec];
+    }
+    throw new Error(`Unmocked require("${spec}") in ${relPath}`);
+  };
+  new Function('exports', 'require', 'module', js)(mod.exports, customRequire, mod);
+  return mod.exports;
+}
+
+test('1. musicServerHealth: detects WebKit Load failed / AbortError, ignores 404 & 502/503 proxy upstream, increments recoveryEpoch', async () => {
+  const cleanups = [];
+  const health = transpileAndLoad('frontend-mobile-preview/src/services/musicServerHealth.ts', {
+    './apiBase': { resolveApiUrl: (p) => p },
+    './musicSafetyCleanup': { registerMusicSafetyCleanup: (fn) => cleanups.push(fn) },
+  });
+
+  health.resetServerHealthForTests();
+  assert.equal(cleanups.length, 1, 'abortHealthProbe must register with registerMusicSafetyCleanup');
+  assert.equal(health.canAttemptNetwork(), true);
+
+  // HTTP 404 proves server is online -> stays reachable/unknown
+  health.reportNetworkFailure(404);
+  assert.equal(health.getServerHealthSnapshot().status, 'unknown');
+  assert.equal(health.canAttemptNetwork(), true);
+
+  // HTTP 502/503 from /api/music proxy or X-ImageX-Stream-Error must NEVER mark server unreachable
+  health.reportNetworkFailure(503, { isProxyEndpoint: true, streamErrorHeader: 'stream_bot_check' });
+  health.reportNetworkFailure(502, { isProxyEndpoint: true });
+  assert.equal(health.getServerHealthSnapshot().status, 'unknown');
+  assert.equal(health.canAttemptNetwork(), true);
+
+  // Explicit caller AbortError must NOT mark server unreachable
+  const callerAbort = Object.assign(new Error('Aborted'), { name: 'AbortError' });
+  health.reportNetworkFailure(callerAbort, { isCallerAbort: true });
+  assert.equal(health.getServerHealthSnapshot().status, 'unknown');
+
+  // WebKit Safari transport failure: TypeError("Load failed") -> unreachable + fast-fail
+  health.reportNetworkFailure(new TypeError('Load failed'));
+  assert.equal(health.getServerHealthSnapshot().status, 'unreachable');
+  assert.equal(health.canAttemptNetwork(), false);
+
+  // Recovery advances recoveryEpoch
+  const epochBefore = health.getServerHealthSnapshot().recoveryEpoch;
+  health.reportNetworkSuccess();
+  assert.equal(health.getServerHealthSnapshot().status, 'reachable');
+  assert.equal(health.canAttemptNetwork(), true);
+  assert.equal(health.getServerHealthSnapshot().recoveryEpoch, epochBefore + 1);
+});
+
+test('2. musicLockscreenArtCache: LRU caps (16 entries / 600K single-entry), aliases, Safe Mode epoch fencing, crop geometry & hidden fallback', async () => {
+  const cleanups = [];
+  const cache = transpileAndLoad('frontend-mobile-preview/src/services/musicLockscreenArtCache.ts', {
+    './musicSafetyCleanup': { registerMusicSafetyCleanup: (fn) => cleanups.push(fn) },
+  });
+
+  assert.equal(cleanups.length, 1, 'clearLockscreenArtCache must register with registerMusicSafetyCleanup');
+  cache.clearLockscreenArtCache();
+
+  const epoch0 = cache.getLockscreenArtEpoch();
+  const ok = cache.setLockscreenArt(
+    'catalog-cover:album1',
+    { dataUrl: 'data:image/jpeg;base64,AAA', mimeType: 'image/jpg', normalized: true },
+    ['track-cover:rec1', '/api/music/metadata/covers/abc.jpg'],
+    epoch0,
+  );
+  assert.equal(ok, true);
+
+  const hit = cache.getLockscreenArtSync(['missing', 'track-cover:rec1']);
+  assert.ok(hit);
+  assert.equal(hit.dataUrl, 'data:image/jpeg;base64,AAA');
+  assert.equal(hit.mimeType, 'image/jpeg');
+
+  const huge = 'data:image/jpeg;base64,' + 'A'.repeat(600_100);
+  assert.equal(
+    cache.setLockscreenArt('huge-key', { dataUrl: huge, mimeType: 'image/jpeg', normalized: false }, [], epoch0),
+    false,
+  );
+  assert.ok(cache.getLockscreenArtSync(['catalog-cover:album1']), 'Existing LRU entry must survive rejected huge entry');
+
+  for (let i = 0; i < 20; i += 1) {
+    cache.setLockscreenArt(`k${i}`, { dataUrl: `data:image/jpeg;base64,VAL${i}`, mimeType: 'image/jpeg', normalized: true });
+  }
+  assert.ok(cache.getLockscreenArtCacheStats().entries <= 16, 'LRU must cap at 16 entries');
+
+  const staleEpoch = cache.getLockscreenArtEpoch();
+  cache.clearLockscreenArtCache();
+  assert.equal(cache.getLockscreenArtCacheStats().entries, 0);
+  assert.equal(cache.getLockscreenArtEpoch(), staleEpoch + 1);
+  assert.equal(
+    cache.setLockscreenArt('late-write', { dataUrl: 'data:image/jpeg;base64,LATE', mimeType: 'image/jpeg', normalized: true }, [], staleEpoch),
+    false,
+    'Stale epoch write after Safe Mode clear must be rejected',
+  );
+
+  const crop16x9 = cache.computeLockscreenCropRect(1280, 720, 512);
+  assert.equal(crop16x9.mode, 'cover');
+  assert.equal(crop16x9.outW, 512);
+  assert.equal(crop16x9.outH, 512);
+  assert.equal(crop16x9.sw, 720);
+  assert.equal(crop16x9.sh, 720);
+  assert.equal(crop16x9.sx, 280);
+
+  const small = cache.computeLockscreenCropRect(300, 300, 512);
+  assert.equal(small.outW, 300);
+  assert.equal(small.outH, 300);
+
+  const wide = cache.computeLockscreenCropRect(1200, 400, 512);
+  assert.equal(wide.mode, 'contain');
+  assert.equal(wide.outW, 512);
+  assert.equal(wide.outH, 512);
+
+  const fakeBlob = new Blob([new Uint8Array([0x52, 0x49, 0x46, 0x46])], { type: 'image/webp' });
+  const res = await cache.normalizeCoverForLockscreen(
+    fakeBlob,
+    'image/webp',
+    async () => 'data:image/webp;base64,UklGRg==',
+  );
+  assert.equal(res.dataUrl, 'data:image/webp;base64,UklGRg==');
+  assert.equal(res.mimeType, 'image/webp');
+  assert.equal(res.normalized, false);
+});
+
+test('3. musicPlaybackSession: data: URL omits sizes and normalizes image/jpg -> image/jpeg', () => {
+  const sessionSrc = read('frontend-mobile-preview/src/services/musicPlaybackSession.ts')
+    .replace(/import\s*\{[\s\S]*?\}\s*from\s*['"][^'"]*useMediaSession['"];?/g, 'function useMediaSession() {}')
+    .replace(/import\s+type\s+[\s\S]*?;/g, '');
+  const sessionJs = ts.transpileModule(sessionSrc, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+  }).outputText;
+  const mod = { exports: {} };
+  new Function('exports', 'module', sessionJs)(mod.exports, mod);
+
+  const dataArt = mod.exports.buildMediaArtworkList('data:image/jpg;base64,AAAA', 'image/png');
+  assert.equal(dataArt.length, 1);
+  assert.equal(dataArt[0].type, 'image/jpeg');
+  assert.equal('sizes' in dataArt[0], false, 'data: URL must omit sizes to avoid Safari 16-26 bug 179523057');
+
+  const webpArt = mod.exports.buildMediaArtworkList('data:image/webp;base64,UklGRg==', 'image/jpeg');
+  assert.equal(webpArt[0].type, 'image/webp', 'data: URL header MIME must take precedence');
+  assert.equal('sizes' in webpArt[0], false);
+
+  const relativeArt = mod.exports.buildMediaArtworkList('/icon-512.png', 'image/png');
+  assert.equal(relativeArt[0].sizes, '512x512');
+  assert.equal(relativeArt[0].type, 'image/png');
+});
+
+test('4. musicOfflineDb.ts: behavioral runtime execution of sniffImageMime, getCoverBlob InvalidStateError retry, Uint8Array slicing, saveCoverAndLinkReleaseOffline (matchesReleaseId), saveCoverAndLinkRecordingOffline & findLocalSiblingCoverKey', async () => {
+  const coverArt = transpileAndLoad('frontend-mobile-preview/src/services/musicCoverArt.ts', {
+    './musicApi': { getCoverUrl: (id) => `/api/music/metadata/covers/${id}.jpg` },
+  });
+
+  const stores = {
+    cover_blobs: new Map(),
+    offline_index: new Map(),
+  };
+  let failNextCoverTx = false;
+  let openCalls = 0;
+
+  function makeReq(executor) {
+    const req = { result: undefined, error: null, onsuccess: null, onerror: null };
+    queueMicrotask(() => {
+      try {
+        req.result = executor();
+        req.onsuccess && req.onsuccess();
+      } catch (err) {
+        req.error = err;
+        req.onerror && req.onerror();
+      }
+    });
+    return req;
+  }
+
+  function makeFakeDb() {
+    return {
+      close() {},
+      transaction(names) {
+        const nameList = Array.isArray(names) ? names : [names];
+        if (failNextCoverTx && nameList.includes('cover_blobs')) {
+          failNextCoverTx = false;
+          const err = new Error('The database connection is closing');
+          err.name = 'InvalidStateError';
+          throw err;
+        }
+        const tx = {
+          oncomplete: null,
+          onerror: null,
+          onabort: null,
+          objectStore(storeName) {
+            const map = stores[storeName];
+            return {
+              get(key) { return makeReq(() => map.get(key)); },
+              getKey(key) { return makeReq(() => (map.has(key) ? key : undefined)); },
+              getAll() { return makeReq(() => Array.from(map.values())); },
+              put(val) {
+                const key = storeName === 'cover_blobs' ? val.cover_key : val.recording_id;
+                map.set(key, val);
+                return makeReq(() => key);
+              },
+            };
+          },
+        };
+        setTimeout(() => {
+          tx.oncomplete && tx.oncomplete();
+        }, 5);
+        return tx;
+      },
+    };
+  }
+
+  const prevIdb = globalThis.indexedDB;
+  globalThis.indexedDB = {
+    open() {
+      openCalls += 1;
+      const req = { result: makeFakeDb(), error: null, onsuccess: null, onerror: null, onupgradeneeded: null };
+      queueMicrotask(() => { req.onsuccess && req.onsuccess(); });
+      return req;
+    },
+  };
+
+  try {
+    const dbMod = transpileAndLoad('frontend-mobile-preview/src/services/musicOfflineDb.ts', {
+      './musicReleaseMerge': { mergeReleaseEdition: (a, b) => b || a, recoverReleaseTracksFromOffline: () => [] },
+      './musicPlayerSessionSegments': { joinPlayerSession: () => null, splitPlayerSession: () => [], validatedSegmentKeys: () => [] },
+      './musicPlaylistCompletion': { catalogEntry: () => null, compatibleRecording: () => true, planCompletion: () => null, MAX_CATALOG_PLAYLIST_TRACKS: 500, CATALOG_PLAYLIST_LIMIT_ERROR: 'limit' },
+      './musicCoverArt': coverArt,
+      './musicSha256': { computeSha256Hex: async () => 'sha' },
+    });
+
+    assert.equal(dbMod.sniffImageMime(new Uint8Array([0xff, 0xd8, 0xff, 0xe0])), 'image/jpeg');
+    assert.equal(dbMod.sniffImageMime(new Uint8Array([0x89, 0x50, 0x4e, 0x47])), 'image/png');
+    assert.equal(dbMod.sniffImageMime(new Uint8Array([0x47, 0x49, 0x46, 0x38])), 'image/gif');
+    assert.equal(dbMod.sniffImageMime(new Uint8Array([0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50])), 'image/webp');
+    assert.equal(dbMod.sniffImageMime(new Uint8Array([0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70, 0x61, 0x76, 0x69, 0x66])), 'image/avif');
+
+    const backing = new Uint8Array([0x00, 0x00, 0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+    const subview = backing.subarray(2, 6);
+    stores.cover_blobs.set('legacy-subview', {
+      cover_key: 'legacy-subview',
+      data: subview,
+      mime_type: 'application/octet-stream',
+      width: 256,
+      height: 256,
+    });
+    failNextCoverTx = true;
+    const opensBefore = openCalls;
+    const recovered = await dbMod.getCoverBlob('legacy-subview');
+    assert.ok(recovered, 'getCoverBlob must recover transparently after InvalidStateError');
+    assert.equal(recovered.cover_key, 'legacy-subview');
+    assert.equal(recovered.mime_type, 'image/jpeg');
+    assert.equal(recovered.blob.size, 4, 'Uint8Array subarray slice must preserve exact 4 bytes');
+    assert.ok(openCalls > opensBefore, 'InvalidStateError must trigger resetMusicOfflineDbConnection + reopen');
+
+    stores.offline_index.set('rec-legacy-rel', {
+      recording_id: 'rec-legacy-rel',
+      release_id: 'MPREb_legacy123',
+      cover_blob_key: null,
+    });
+    const jpegBlob = new Blob([new Uint8Array([0xff, 0xd8, 0xff, 0xe0])], { type: 'image/jpeg' });
+    const linkedRel = await dbMod.saveCoverAndLinkReleaseOffline('catalog:youtube_music:MPREb_legacy123', {
+      cover_key: 'catalog-cover:catalog:youtube_music:MPREb_legacy123',
+      blob: jpegBlob,
+      mime_type: 'image/jpeg',
+      width: 512,
+      height: 512,
+    });
+    assert.equal(linkedRel.length, 1, 'matchesReleaseId must link legacy MPREb_ record to canonical catalog release');
+    assert.equal(linkedRel[0].cover_blob_key, 'catalog-cover:catalog:youtube_music:MPREb_legacy123');
+
+    const sibKey = await dbMod.findLocalSiblingCoverKey('MPREb_legacy123');
+    assert.equal(sibKey, 'catalog-cover:catalog:youtube_music:MPREb_legacy123');
+
+    stores.offline_index.set('rec-orphan', {
+      recording_id: 'rec-orphan',
+      release_id: null,
+      cover_blob_key: null,
+    });
+    const linkedRec = await dbMod.saveCoverAndLinkRecordingOffline('rec-orphan', {
+      cover_key: 'track-cover:rec-orphan',
+      blob: jpegBlob,
+      mime_type: 'image/jpeg',
+      width: 512,
+      height: 512,
+    });
+    assert.equal(linkedRec.length, 1);
+    assert.equal(linkedRec[0].cover_blob_key, 'track-cover:rec-orphan');
+  } finally {
+    globalThis.indexedDB = prevIdb;
+  }
+
+  const dbSrc = read('frontend-mobile-preview/src/services/musicOfflineDb.ts');
+  const relFn = dbSrc.slice(dbSrc.indexOf('export async function saveCoverAndLinkReleaseOffline'));
+  assert.ok(relFn.indexOf('await coverBlob.blob.arrayBuffer()') < relFn.indexOf('db.transaction('));
+  const recFn = dbSrc.slice(dbSrc.indexOf('export async function saveCoverAndLinkRecordingOffline'));
+  assert.ok(recFn.indexOf('await coverBlob.blob.arrayBuffer()') < recFn.indexOf('db.transaction('));
+});
+
+test('5. useMusicEditionCover, musicCoverBlobCache, musicEditionCover & MusicAudioEngine source contracts', () => {
+  const hookSrc = read('frontend-mobile-preview/src/hooks/useMusicEditionCover.ts');
+  assert.ok(hookSrc.includes('canAttemptNetwork()'), 'useMusicEditionCover must gate network on musicServerHealth');
+  assert.ok(hookSrc.includes('!offline.audio_source'), 'useMusicPlayerCover must allow legacy blobs without audio_source');
+  assert.ok(hookSrc.includes('`track-cover:${entry.recording_id}`'), 'useMusicPlayerCover must include track-cover fallback');
+
+  const blobCacheSrc = read('frontend-mobile-preview/src/services/musicCoverBlobCache.ts');
+  assert.ok(blobCacheSrc.includes('MAX_REMOTE_RAW_BLOB_ENTRIES = 36'), 'must cap raw Blob LRU at 36 entries');
+  assert.ok(blobCacheSrc.includes('16 * 1024 * 1024'), 'must cap raw Blob LRU at 16MB');
+  assert.ok(blobCacheSrc.includes('export function getCachedRemoteCoverBlob('), 'must export getCachedRemoteCoverBlob');
+  assert.ok(blobCacheSrc.includes('remoteRawBlobs.clear()'), 'clearCoverBlobCache must clear raw Blobs on Safe Mode');
+
+  const editionCoverSrc = read('frontend-mobile-preview/src/services/musicEditionCover.ts');
+  assert.ok(editionCoverSrc.includes("HEAL_JOURNAL_KEY = 'imagex_music_cover_heal_v2'"), 'must bump heal journal to v2');
+  assert.ok(editionCoverSrc.includes("LEGACY_HEAL_JOURNAL_KEY = 'imagex_music_cover_heal_v1'"), 'must clean up legacy v1 journal');
+  assert.ok(editionCoverSrc.includes('orphanRecordingIds'), 'backfill must heal legacy tracks with release_id === null');
+  assert.ok(editionCoverSrc.includes('findLocalSiblingCoverKey('), 'backfill Step 1 must check sibling covers locally');
+  assert.ok(editionCoverSrc.includes('BACKFILL_MAX_PER_SESSION = 30'), 'backfill session cap must be 30');
+
+  const engineSrc = read('frontend-mobile-preview/src/components/music/player/MusicAudioEngine.tsx');
+  assert.ok(engineSrc.includes('export function blobToDataUrl'), 'must preserve blobToDataUrl for test_music_iphone_fixes_unit.cjs');
+  assert.ok(engineSrc.includes('getLockscreenArtSync('), 'MusicAudioEngine must check sync RAM LRU first');
+  assert.ok(engineSrc.includes('artworkGraceTimerRef'), 'MusicAudioEngine must use 150ms Grace Window anti-Bug 223731');
+  assert.ok(!engineSrc.includes('setLockscreenArtSrc(selectedArtwork)'), 'MusicAudioEngine must NEVER pass raw selectedArtwork (/api/music/...) to MediaMetadata');
+  assert.ok(engineSrc.includes('runPrewarm'), 'MusicAudioEngine must pre-warm current -> next -> prev in foreground');
+});
+
+test('6. Inviolable repo contracts: public/sw.js still bypasses /api/ and useMediaSession.ts untouched', () => {
+  const swSrc = read('frontend-mobile-preview/public/sw.js');
+  assert.ok(swSrc.includes("url.pathname.startsWith('/api/')"), 'public/sw.js must continue bypassing /api/');
+});

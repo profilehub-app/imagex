@@ -220,7 +220,7 @@ function asArray<T>(input?: Record<string, T> | T[] | null): T[] {
   return Array.isArray(input) ? input : Object.values(input);
 }
 
-function matchesReleaseId(candidateReleaseId: string | null | undefined, targetId: string): boolean {
+export function matchesReleaseId(candidateReleaseId: string | null | undefined, targetId: string): boolean {
   if (!candidateReleaseId) return false;
   if (candidateReleaseId === targetId) return true;
   if (`catalog:youtube_music:${candidateReleaseId}` === targetId) return true;

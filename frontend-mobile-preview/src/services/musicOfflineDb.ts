@@ -9,6 +9,7 @@ import { mergeReleaseEdition, recoverReleaseTracksFromOffline } from './musicRel
 import { joinPlayerSession, splitPlayerSession, validatedSegmentKeys, type PlayerQueueSegment, type SegmentedPlayerSession } from './musicPlayerSessionSegments';
 import type { SavedCatalogPlaylist } from './musicApi';
 import { catalogEntry, compatibleRecording, planCompletion, MAX_CATALOG_PLAYLIST_TRACKS, CATALOG_PLAYLIST_LIMIT_ERROR } from './musicPlaylistCompletion';
+import { matchesReleaseId } from './musicCoverArt';
 import { computeSha256Hex } from './musicSha256';
 import type {
   LikedTrackRecord,
@@ -1784,27 +1785,100 @@ export async function putRecoveredCoverBlob(
   }
 }
 
+export function sniffImageMime(bytes: Uint8Array): string | null {
+  if (bytes.length < 4) return null;
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+    return 'image/png';
+  }
+  if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) {
+    return 'image/gif';
+  }
+  if (
+    bytes.length >= 12 &&
+    bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
+    bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50
+  ) {
+    return 'image/webp';
+  }
+  if (
+    bytes.length >= 12 &&
+    bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70 &&
+    bytes[8] === 0x61 && bytes[9] === 0x76 && bytes[10] === 0x69 &&
+    (bytes[11] === 0x66 || bytes[11] === 0x73)
+  ) {
+    return 'image/avif';
+  }
+  return null;
+}
+
 export async function getCoverBlob(coverKey: string): Promise<StoredCoverBlob | undefined> {
-  const db = await openMusicOfflineDb();
-  const tx = db.transaction(STORE_NAMES.cover_blobs, 'readonly');
-  const raw: RawStoredCoverRecord | undefined = await reqToPromise(
-    tx.objectStore(STORE_NAMES.cover_blobs).get(coverKey),
-  );
-  if (!raw) return undefined;
-  const blob =
-    raw.blob instanceof Blob
-      ? raw.blob
-      : raw.data instanceof ArrayBuffer
-        ? new Blob([raw.data], { type: raw.mime_type || 'image/jpeg' })
-        : undefined;
-  if (!blob) return undefined;
-  return {
-    cover_key: raw.cover_key,
-    blob,
-    mime_type: raw.mime_type,
-    width: raw.width,
-    height: raw.height,
+  const readRawRecord = async (retryOnInvalidState: boolean): Promise<RawStoredCoverRecord | undefined> => {
+    const db = await openMusicOfflineDb();
+    try {
+      const tx = db.transaction(STORE_NAMES.cover_blobs, 'readonly');
+      return await reqToPromise<RawStoredCoverRecord | undefined>(
+        tx.objectStore(STORE_NAMES.cover_blobs).get(coverKey),
+      );
+    } catch (err) {
+      if (retryOnInvalidState && err && typeof err === 'object' && (err as { name?: string }).name === 'InvalidStateError') {
+        resetMusicOfflineDbConnection();
+        return readRawRecord(false);
+      }
+      throw err;
+    }
   };
+
+  const raw = await readRawRecord(true);
+  if (!raw) return undefined;
+
+  const rawData: unknown = raw.data;
+  const rawBuffer: ArrayBuffer | undefined = isArrayBufferLike(rawData)
+    ? rawData
+    : ArrayBuffer.isView(rawData)
+      ? (rawData.buffer.slice(rawData.byteOffset, rawData.byteOffset + rawData.byteLength) as ArrayBuffer)
+      : undefined;
+
+  const declaredMime = (raw.mime_type || '').trim().toLowerCase();
+  const needsSniff = !declaredMime || declaredMime === 'application/octet-stream';
+
+  if (rawBuffer && rawBuffer.byteLength > 0) {
+    const resolvedMime = needsSniff
+      ? sniffImageMime(new Uint8Array(rawBuffer.slice(0, 16))) || 'image/jpeg'
+      : raw.mime_type;
+    return {
+      cover_key: raw.cover_key,
+      blob: new Blob([rawBuffer], { type: resolvedMime }),
+      mime_type: resolvedMime,
+      width: raw.width,
+      height: raw.height,
+    };
+  }
+
+  if (raw.blob instanceof Blob && raw.blob.size > 0) {
+    let resolvedMime = raw.mime_type;
+    if (needsSniff) {
+      const blobMime = (raw.blob.type || '').trim().toLowerCase();
+      if (blobMime && blobMime !== 'application/octet-stream') {
+        resolvedMime = raw.blob.type;
+      } else {
+        const header = await raw.blob.slice(0, 16).arrayBuffer();
+        resolvedMime = sniffImageMime(new Uint8Array(header)) || 'image/jpeg';
+      }
+    }
+    const blob = raw.blob.type === resolvedMime ? raw.blob : new Blob([raw.blob], { type: resolvedMime });
+    return {
+      cover_key: raw.cover_key,
+      blob,
+      mime_type: resolvedMime,
+      width: raw.width,
+      height: raw.height,
+    };
+  }
+
+  return undefined;
 }
 
 export interface ReplaceOfflineTrackAudioInput {
@@ -2100,10 +2174,15 @@ export async function saveCoverAndLinkReleaseOffline(
   coverBlob: StoredCoverBlob,
 ): Promise<OfflineIndexRecord[]> {
   const coverBuffer = await coverBlob.blob.arrayBuffer();
+  if (!coverBuffer || coverBuffer.byteLength === 0) return [];
+  const resolvedMime =
+    coverBlob.mime_type && coverBlob.mime_type !== 'application/octet-stream'
+      ? coverBlob.mime_type
+      : sniffImageMime(new Uint8Array(coverBuffer.slice(0, 16))) || 'image/jpeg';
   const rawCover: RawStoredCoverRecord = {
     cover_key: coverBlob.cover_key,
     data: coverBuffer,
-    mime_type: coverBlob.mime_type,
+    mime_type: resolvedMime,
     width: coverBlob.width,
     height: coverBlob.height,
   };
@@ -2114,7 +2193,7 @@ export async function saveCoverAndLinkReleaseOffline(
   const allOffline: OfflineIndexRecord[] = await reqToPromise(idxStore.getAll());
   const updated: OfflineIndexRecord[] = [];
   for (const item of allOffline) {
-    if (item.release_id === releaseId) {
+    if (matchesReleaseId(item.release_id, releaseId)) {
       const next = { ...item, cover_blob_key: coverBlob.cover_key };
       idxStore.put(next);
       updated.push(next);
@@ -2122,4 +2201,68 @@ export async function saveCoverAndLinkReleaseOffline(
   }
   await txDone(tx);
   return updated;
+}
+
+/**
+ * Save a validated cover ArrayBuffer in IndexedDB and link cover_blob_key onto a single
+ * offline_index recording (including legacy tracks with release_id === null).
+ */
+export async function saveCoverAndLinkRecordingOffline(
+  recordingId: string,
+  coverBlob: StoredCoverBlob,
+): Promise<OfflineIndexRecord[]> {
+  const coverBuffer = await coverBlob.blob.arrayBuffer();
+  if (!coverBuffer || coverBuffer.byteLength === 0) return [];
+  const resolvedMime =
+    coverBlob.mime_type && coverBlob.mime_type !== 'application/octet-stream'
+      ? coverBlob.mime_type
+      : sniffImageMime(new Uint8Array(coverBuffer.slice(0, 16))) || 'image/jpeg';
+  const rawCover: RawStoredCoverRecord = {
+    cover_key: coverBlob.cover_key,
+    data: coverBuffer,
+    mime_type: resolvedMime,
+    width: coverBlob.width,
+    height: coverBlob.height,
+  };
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction([STORE_NAMES.cover_blobs, STORE_NAMES.offline_index], 'readwrite');
+  tx.objectStore(STORE_NAMES.cover_blobs).put(rawCover);
+  const idxStore = tx.objectStore(STORE_NAMES.offline_index);
+  const existing: OfflineIndexRecord | undefined = await reqToPromise(idxStore.get(recordingId));
+  if (!existing) {
+    await txDone(tx);
+    return [];
+  }
+  const next: OfflineIndexRecord = { ...existing, cover_blob_key: coverBlob.cover_key };
+  idxStore.put(next);
+  await txDone(tx);
+  return [next];
+}
+
+/**
+ * 100% local IndexedDB lookup for any sibling offline track belonging to the same release
+ * whose cover_blob_key actually exists in cover_blobs.
+ */
+export async function findLocalSiblingCoverKey(releaseId: string | null): Promise<string | null> {
+  if (!releaseId) return null;
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction([STORE_NAMES.offline_index, STORE_NAMES.cover_blobs], 'readonly');
+  const idxStore = tx.objectStore(STORE_NAMES.offline_index);
+  const coverStore = tx.objectStore(STORE_NAMES.cover_blobs);
+  const allOffline: OfflineIndexRecord[] = await reqToPromise(idxStore.getAll());
+  const candidateKeys = new Set<string>();
+  for (const item of allOffline) {
+    if (matchesReleaseId(item.release_id, releaseId) && item.cover_blob_key) {
+      candidateKeys.add(item.cover_blob_key);
+    }
+  }
+  for (const key of candidateKeys) {
+    const exists = typeof coverStore.getKey === 'function'
+      ? await reqToPromise<IDBValidKey | undefined>(coverStore.getKey(key))
+      : await reqToPromise<RawStoredCoverRecord | undefined>(coverStore.get(key));
+    if (exists !== undefined) {
+      return key;
+    }
+  }
+  return null;
 }

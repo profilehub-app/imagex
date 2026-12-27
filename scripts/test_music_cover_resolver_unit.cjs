@@ -380,8 +380,18 @@ async function testEditionRecovery() {
       resolveCoverUri: async (uri) => stored.has(coverArt.extractIdbCoverKey(uri)) ? 'blob:cached-cover' : null,
     },
     './musicOfflineDb': {
+      findLocalSiblingCoverKey: async () => null,
       getCoverBlob: async (key) => stored.get(key),
       putRecoveredCoverBlob: async (cover) => { stored.set(cover.cover_key, cover); return true; },
+      saveCoverAndLinkRecordingOffline: async () => [],
+      saveCoverAndLinkReleaseOffline: async () => [],
+    },
+    './musicServerHealth': {
+      canAttemptNetwork: () => true,
+      getServerHealthSnapshot: () => ({ status: 'reachable', lastFailureAt: 0, consecutiveFailures: 0, recoveryEpoch: 0 }),
+      reportNetworkFailure: () => {},
+      reportNetworkSuccess: () => {},
+      subscribeServerHealth: () => () => {},
     },
     './musicSafetyCleanup': {
       getMusicSafetyGeneration: () => 0, registerMusicSafetyCleanup: (cleanup) => { flushSafety = cleanup; },

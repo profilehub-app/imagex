@@ -29,7 +29,19 @@ import type { MusicQueueEntry } from '../../../types/musicHub';
 import { getAudioBlob, getCoverBlob } from '../../../services/musicOfflineDb';
 import { setOfflinePhotoAudioPriority } from '../../../services/photoOfflineDb';
 import { extractIdbCoverKey } from '../../../services/musicCoverArt';
-import { getCoverBlobRevision, subscribeCoverBlobCache } from '../../../services/musicCoverBlobCache';
+import {
+  getCachedRemoteCoverBlob,
+  getCoverBlobRevision,
+  resolveSessionCoverUrl,
+  subscribeCoverBlobCache,
+} from '../../../services/musicCoverBlobCache';
+import {
+  getLockscreenArtEpoch,
+  getLockscreenArtSync,
+  normalizeCoverForLockscreen,
+  setLockscreenArt,
+} from '../../../services/musicLockscreenArtCache';
+import { canAttemptNetwork } from '../../../services/musicServerHealth';
 import { useMusicPlayerCover } from '../../../hooks/useMusicEditionCover';
 import { getStreamAudioUrl } from '../../../services/musicApi';
 import {
@@ -372,6 +384,8 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
   });
   const [lockscreenArtSrc, setLockscreenArtSrc] = useState<string | null>(null);
   const [lockscreenArtMime, setLockscreenArtMime] = useState<string>('image/jpeg');
+  const artworkRequestIdRef = useRef<number>(0);
+  const artworkGraceTimerRef = useRef<number | null>(null);
   const [onlineRecoveryNonce, setOnlineRecoveryNonce] = useState(0);
 
   const markLoadedDeckGen = (gen: number) => {
@@ -1514,25 +1528,261 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
     return () => window.clearInterval(id);
   }, [sleepTimerMode, sleepTimerEndsAt, setPlaying]);
 
-  // MediaSession artwork can change during playback without reopening the audio source.
+  // MediaSession artwork: Synchronous-First RAM LRU + 150ms Grace Window (anti-WebKit Bug 223731)
+  // + local IDB/RAM Blob fallback + online single-flight fetch for /api/music/... & https:// imported covers.
+  // NEVER sends raw /api/music/... URLs to iOS MediaMetadata.
   useEffect(() => {
     let active = true;
-    const key = selectedArtwork && extractIdbCoverKey(selectedArtwork);
-    if (key) {
-      void getCoverBlob(key).then(async (stored) => {
-        if (!stored?.blob) return;
-        const dataUrl = await blobToDataUrl(stored.blob);
-        if (active) {
-          setLockscreenArtMime(stored.mime_type || 'image/jpeg');
-          setLockscreenArtSrc(dataUrl);
-        }
-      }).catch(() => undefined);
-    } else {
+    const clearGraceTimer = () => {
+      if (artworkGraceTimerRef.current !== null && typeof window !== 'undefined') {
+        window.clearTimeout(artworkGraceTimerRef.current);
+        artworkGraceTimerRef.current = null;
+      }
+    };
+
+    if (safeModeEnabled || !currentEntry) {
+      clearGraceTimer();
+      artworkRequestIdRef.current += 1;
       setLockscreenArtMime('image/jpeg');
-      setLockscreenArtSrc(selectedArtwork);
+      setLockscreenArtSrc(null);
+      return () => { active = false; };
     }
-    return () => { active = false; };
-  }, [selectedArtwork, artworkRevision]);
+
+    const recordingId = currentEntry.recording_id ?? null;
+    const offlineCoverKey = recordingId ? (offlineIndex[recordingId]?.cover_blob_key ?? null) : null;
+    const selectedIdbKey = selectedArtwork ? extractIdbCoverKey(selectedArtwork) : null;
+    const candidateKeys = Array.from(
+      new Set(
+        [
+          selectedIdbKey,
+          offlineCoverKey,
+          recordingId ? `track-cover:${recordingId}` : null,
+          selectedArtwork,
+        ].filter((k): k is string => Boolean(k)),
+      ),
+    );
+
+    if (candidateKeys.length === 0) {
+      clearGraceTimer();
+      artworkRequestIdRef.current += 1;
+      setLockscreenArtMime('image/jpeg');
+      setLockscreenArtSrc(null);
+      return () => { active = false; };
+    }
+
+    // 1. Synchronous RAM LRU hit (0ms -> zero artwork:[] flash on lockscreen)
+    const syncHit = getLockscreenArtSync(candidateKeys);
+    if (syncHit) {
+      clearGraceTimer();
+      setLockscreenArtMime(syncHit.mimeType);
+      setLockscreenArtSrc(syncHit.dataUrl);
+      return () => { active = false; };
+    }
+
+    // 2. Miss: open 150ms grace window so fast local IDB reads publish with artwork on first paint.
+    const requestId = ++artworkRequestIdRef.current;
+    const epoch = getLockscreenArtEpoch();
+    const allowOnlineCover = !localOnly && !offlineModeManual && !safeModeEnabled && canAttemptNetwork();
+    clearGraceTimer();
+    if (typeof window !== 'undefined') {
+      artworkGraceTimerRef.current = window.setTimeout(() => {
+        artworkGraceTimerRef.current = null;
+        if (active && requestId === artworkRequestIdRef.current) {
+          setLockscreenArtMime('image/jpeg');
+          setLockscreenArtSrc(null);
+        }
+      }, 150);
+    }
+
+    const isStillValid = () => active && requestId === artworkRequestIdRef.current && epoch === getLockscreenArtEpoch();
+
+    const resolveArtwork = async (): Promise<{ result: { dataUrl: string; mimeType: string; normalized: boolean }; primaryKey: string; cacheable: boolean } | null> => {
+      // (a) Local IDB keys in priority order (zero network)
+      const localKeys = Array.from(
+        new Set(
+          [
+            selectedIdbKey,
+            offlineCoverKey,
+            recordingId ? `track-cover:${recordingId}` : null,
+          ].filter((k): k is string => Boolean(k)),
+        ),
+      );
+      for (const localKey of localKeys) {
+        try {
+          const stored = await getCoverBlob(localKey);
+          if (!isStillValid()) return null;
+          if (stored?.blob) {
+            const normalized = await normalizeCoverForLockscreen(
+              stored.blob,
+              stored.mime_type,
+              blobToDataUrl,
+              { width: stored.width, height: stored.height },
+            );
+            if (!isStillValid() || !normalized.dataUrl) return null;
+            return { result: normalized, primaryKey: localKey, cacheable: true };
+          }
+        } catch {
+          // Try next local candidate key
+        }
+      }
+
+      // (b) RAM-cached Blob (or online single-flight fetch) for /api/music/... -> ALWAYS convert to data: URL
+      if (selectedArtwork && selectedArtwork.startsWith('/api/music/')) {
+        let cachedBlob = getCachedRemoteCoverBlob(selectedArtwork);
+        if (!cachedBlob && allowOnlineCover) {
+          await resolveSessionCoverUrl(selectedArtwork).catch(() => null);
+          if (!isStillValid()) return null;
+          cachedBlob = getCachedRemoteCoverBlob(selectedArtwork);
+        }
+        if (cachedBlob) {
+          const normalized = await normalizeCoverForLockscreen(
+            cachedBlob,
+            cachedBlob.type || undefined,
+            blobToDataUrl,
+          );
+          if (!isStillValid() || !normalized.dataUrl) return null;
+          return { result: normalized, primaryKey: selectedArtwork, cacheable: true };
+        }
+      }
+
+      // (c) Direct data: URL already embedded
+      if (selectedArtwork && selectedArtwork.startsWith('data:')) {
+        const mimeMatch = /^data:(image\/[a-zA-Z0-9.+-]+)(?:;[a-zA-Z0-9=.-]+)*,/i.exec(selectedArtwork);
+        const rawMime = (mimeMatch?.[1] || 'image/jpeg').toLowerCase();
+        return {
+          result: {
+            dataUrl: selectedArtwork,
+            mimeType: rawMime === 'image/jpg' ? 'image/jpeg' : rawMime,
+            normalized: true,
+          },
+          primaryKey: candidateKeys[0] || selectedArtwork,
+          cacheable: true,
+        };
+      }
+
+      // (d) Imported external HTTPS artwork (e.g. Spotify/Apple CDN) when online
+      if (selectedArtwork && selectedArtwork.startsWith('https://') && allowOnlineCover) {
+        return {
+          result: {
+            dataUrl: selectedArtwork,
+            mimeType: 'image/jpeg',
+            normalized: true,
+          },
+          primaryKey: selectedArtwork,
+          cacheable: false,
+        };
+      }
+
+      return null;
+    };
+
+    void resolveArtwork()
+      .then((resolved) => {
+        if (!isStillValid()) return;
+        clearGraceTimer();
+        if (!resolved) {
+          setLockscreenArtMime('image/jpeg');
+          setLockscreenArtSrc(null);
+          return;
+        }
+        if (resolved.cacheable) {
+          setLockscreenArt(resolved.primaryKey, resolved.result, candidateKeys, epoch);
+        }
+        setLockscreenArtMime(resolved.result.mimeType);
+        setLockscreenArtSrc(resolved.result.dataUrl);
+      })
+      .catch(() => {
+        if (active && requestId === artworkRequestIdRef.current) {
+          clearGraceTimer();
+          setLockscreenArtMime('image/jpeg');
+          setLockscreenArtSrc(null);
+        }
+      });
+
+    return () => {
+      active = false;
+      clearGraceTimer();
+    };
+  }, [currentEntry?.entry_id, currentEntry?.recording_id, selectedArtwork, artworkRevision, offlineIndex, safeModeEnabled, localOnly, offlineModeManual]);
+
+  // Foreground pre-warm of lockscreen artwork for current -> next -> prev tracks
+  // so background/lockscreen track switches hit RAM synchronously (0ms).
+  useEffect(() => {
+    if (typeof window === 'undefined' || connectMode === 'remote_controlling' || safeModeEnabled) return;
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    const nextEntry = repeat === 'one' ? currentEntry : (userQueue[0] ?? contextQueue[0] ?? autoplayQueue[0] ?? null);
+    const prevEntry = sessionHistory.length > 0 ? sessionHistory[sessionHistory.length - 1] : null;
+    const targets = [currentEntry, nextEntry, prevEntry].filter((e): e is MusicQueueEntry => Boolean(e));
+    if (targets.length === 0) return;
+
+    let cancelled = false;
+    const epoch = getLockscreenArtEpoch();
+
+    const warmEntry = async (entry: MusicQueueEntry): Promise<void> => {
+      if (cancelled || epoch !== getLockscreenArtEpoch()) return;
+      const recId = entry.recording_id ?? null;
+      const offKey = recId ? (offlineIndex[recId]?.cover_blob_key ?? null) : null;
+      const keys = Array.from(
+        new Set(
+          [
+            entry.cover_blob_key,
+            offKey,
+            recId ? `track-cover:${recId}` : null,
+          ].filter((k): k is string => Boolean(k)),
+        ),
+      );
+      if (keys.length === 0) return;
+      const existing = getLockscreenArtSync(keys);
+      if (existing && existing.normalized) return;
+      for (const k of keys) {
+        if (cancelled || epoch !== getLockscreenArtEpoch()) return;
+        try {
+          const stored = await getCoverBlob(k);
+          if (stored?.blob) {
+            const normalized = await normalizeCoverForLockscreen(
+              stored.blob,
+              stored.mime_type,
+              blobToDataUrl,
+              { width: stored.width, height: stored.height },
+            );
+            if (!cancelled && epoch === getLockscreenArtEpoch()) {
+              setLockscreenArt(k, normalized, keys, epoch);
+            }
+            return;
+          }
+        } catch {
+          // Try next key
+        }
+      }
+    };
+
+    const runPrewarm = () => {
+      const queue = [...targets];
+      const workers = Math.min(2, queue.length);
+      for (let i = 0; i < workers; i += 1) {
+        void (async () => {
+          while (queue.length > 0 && !cancelled && epoch === getLockscreenArtEpoch()) {
+            const next = queue.shift();
+            if (next) await warmEntry(next);
+          }
+        })();
+      }
+    };
+
+    const ric = (window as unknown as { requestIdleCallback?: (cb: () => void) => number; cancelIdleCallback?: (id: number) => void });
+    if (typeof ric.requestIdleCallback === 'function') {
+      const idleId = ric.requestIdleCallback(runPrewarm);
+      return () => {
+        cancelled = true;
+        ric.cancelIdleCallback?.(idleId);
+      };
+    }
+    const timerId = window.setTimeout(runPrewarm, 0);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timerId);
+    };
+  }, [currentEntry?.entry_id, userQueue[0]?.entry_id, contextQueue[0]?.entry_id, autoplayQueue[0]?.entry_id, sessionHistory.length, repeat, connectMode, safeModeEnabled, offlineIndex]);
 
   function startDeckPlayback(el: HTMLAudioElement, generation: number, retryAbort = true) {
     if (useMusicPlayerStore.getState().youtubeEmbedFallback) return;
