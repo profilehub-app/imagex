@@ -524,13 +524,12 @@ def main() -> int:
                 }"""
             )
             music_imgs = [img for img in img_report if img["alt"] != "IMAGEX"]
-            app_logo_broken = [img for img in img_report if img["alt"] == "IMAGEX" and ((not img["complete"]) or img["naturalWidth"] == 0)]
-            broken = [img for img in music_imgs if (not img["complete"]) or img["naturalWidth"] == 0]
+            all_broken = [img for img in img_report if (not img["complete"]) or img["naturalWidth"] == 0]
+            app_logo_imgs = [img for img in img_report if img["alt"] == "IMAGEX"]
             print("E2E_MUSIC_IMGS:", json.dumps(music_imgs, ensure_ascii=False))
-            if app_logo_broken:
-                print("E2E_NOTE_APP_LOGO_NOT_PRECACHED:", len(app_logo_broken))
+            print("E2E_APP_LOGO_IMGS:", json.dumps(app_logo_imgs, ensure_ascii=False))
             assert len(music_imgs) > 0, f"Expected rendered offline music cover <img> elements, got none (all: {img_report})"
-            assert len(broken) == 0, f"Broken music cover images found offline: {broken}"
+            assert len(all_broken) == 0, f"Broken images found offline (music or app logo): {all_broken}"
 
             # 4. Foreground MediaMetadata artwork check (INV-030: data: URL, NO /api/music/, NO sizes)
             page.wait_for_function(

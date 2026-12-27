@@ -8,7 +8,7 @@
  */
 
 const APP_SHELL_CACHE = 'imagex-app-shell-v62';
-const AUXILIARY_PRECACHE = ['/manifest.webmanifest', '/icon-192.png'];
+const AUXILIARY_PRECACHE = ['/manifest.webmanifest', '/icon-192.png', '/app-icon.png'];
 const SHELL_CACHE_PROGRESS_TYPE = 'IMAGEX_SHELL_CACHE_PROGRESS';
 
 async function broadcastShellProgress(payload) {

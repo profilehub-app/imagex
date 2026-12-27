@@ -235,6 +235,12 @@ async function runTests() {
         if (id === './musicPlayerSessionSegments') return loadTsModule(ts,
           path.join(path.dirname(dbPath), 'musicPlayerSessionSegments.ts'),
           name => { throw new Error('Unexpected segment dependency ' + name); }, {});
+        if (id === './musicCoverArt') return loadTsModule(ts,
+          path.join(path.dirname(dbPath), 'musicCoverArt.ts'),
+          name => {
+            if (name === './musicApi') return { getCoverUrl: (coverId) => `/api/music/metadata/covers/${coverId}` };
+            throw new Error('Unexpected coverArt dependency ' + name);
+          }, {});
         throw new Error(`Unexpected import in musicOfflineDb: ${id}`);
       },
       { indexedDB: fake.indexedDB },
