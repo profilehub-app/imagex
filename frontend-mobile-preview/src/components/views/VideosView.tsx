@@ -38,6 +38,7 @@ import {
   AlertTriangle,
   AlertCircle,
   WifiOff,
+  Loader2,
 } from 'lucide-react';
 import { useAppStore, getCanonicalMediaFingerprint } from '../../store/useAppStore';
 import { reconcileOfflineSafetyFromCatalog, resolveEffectiveIsNsfw, useContentSafetyStore } from '../../store/useContentSafetyStore';
@@ -62,6 +63,16 @@ import {
   removeOfflineVideo,
   saveVideoOffline,
 } from '../../services/videoOfflineDb';
+import { isOfflineSafeModeLocked } from '../../services/offlineBootPolicy';
+import {
+  computeHideNsfwOffline,
+  computeShowSafetySelector,
+  isServerUnreachableState,
+  isUnattributedAutoVideo,
+  resolvePlayableVideo,
+  shouldShowOfflineVideos,
+  type VideosOriginFilter,
+} from '../../services/videosViewOfflinePolicy';
 import { launchFlyToBell } from '../../services/flyToBell';
 import { isAndroidEmbeddedApp, isServerConfigured, resolveApiUrl } from '../../services/apiBase';
 import { useBrowserOnline } from '../../hooks/useBrowserOnline';
@@ -237,11 +248,22 @@ export const VideosView: React.FC = () => {
   }, []);
 
   const safetyHydrated = useContentSafetyStore((s) => s.hydrated);
+  const safetyConnection = useContentSafetyStore((s) => s.connection);
   const canSyncRemote = safetyHydrated && !(isAndroidEmbeddedApp() && !isServerConfigured());
-  const hideNsfwOffline = useContentSafetyStore(
-    s => s.connection === 'denied',
+  const isLocalHostClient = useMemo(
+    () =>
+      !isAndroidEmbeddedApp() &&
+      typeof window !== 'undefined' &&
+      ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname),
+    [],
   );
+  const isServerUnreachable = isServerUnreachableState(safetyConnection);
   const safeModeEnabled = useContentSafetyStore(s => s.enabled);
+  const hideNsfwOffline = computeHideNsfwOffline({
+    safetyConnection,
+    safeModeEnabled,
+    offlineSafeModeLocked: isOfflineSafeModeLocked(),
+  });
   const safetyOverrides = useContentSafetyStore(s => s.overrides);
   const isBrowserOnline = useBrowserOnline();
   const onlineVideoById = useMemo(
@@ -273,17 +295,35 @@ export const VideosView: React.FC = () => {
     () => new Map(visibleOfflineVideos.map(v => [v.id, v])),
     [visibleOfflineVideos],
   );
-  const [videoOriginFilter, setVideoOriginFilter] = useState<'all' | 'pc' | 'web' | 'hf' | 'offline' | 'broken'>('all');
+  const [videoOriginFilter, setVideoOriginFilter] = useState<VideosOriginFilter>('all');
   const [videoSafetyFilter, setVideoSafetyFilter] = useState<OfflineSafetyFilter>(() =>
     safeModeEnabled ? 'sfw' : 'all',
   );
+  const isShowingOfflineVideos = shouldShowOfflineVideos({
+    videoOriginFilter,
+    isLocalHostClient,
+    safetyConnection,
+    isBrowserOnline,
+    canSyncRemote,
+    videosLength: videos.length,
+  });
   useEffect(() => {
     setVideoSafetyFilter(safeModeEnabled ? 'sfw' : 'all');
   }, [safeModeEnabled]);
-  const isShowingOfflineVideos =
-    videoOriginFilter === 'offline' || !isBrowserOnline || (!canSyncRemote && videos.length === 0);
-  const showSafetySelector = !safeModeEnabled || isShowingOfflineVideos;
+  useEffect(() => {
+    if ((safeModeEnabled || isShowingOfflineVideos) && videoOriginFilter === 'unattributed') {
+      setVideoOriginFilter('all');
+    }
+  }, [safeModeEnabled, isShowingOfflineVideos, videoOriginFilter]);
+  const showSafetySelector = computeShowSafetySelector({
+    safeModeEnabled,
+    hideNsfwOffline,
+  });
   const displayVideos = isShowingOfflineVideos ? visibleOfflineVideos : videos;
+  const unattributedVideosCount = useMemo(
+    () => displayVideos.filter(v => isUnattributedAutoVideo(v, safetyOverrides)).length,
+    [displayVideos, safetyOverrides],
+  );
   const nsfwVideosCount = useMemo(
     () => displayVideos.filter(v => isVideoEffectiveNsfw(v)).length,
     [displayVideos, isVideoEffectiveNsfw],
@@ -477,7 +517,8 @@ export const VideosView: React.FC = () => {
     };
   }, [activeMenuVideoId, closeVideoActionMenu]);
   const [activeFolderMenuName, setActiveFolderMenuName] = useState<string | null>(null);
-  const setEntityOverride = useContentSafetyStore((s) => s.setEntityOverride);
+  const setEntityOverridesBatch = useContentSafetyStore((s) => s.setEntityOverridesBatch);
+  const [batchSafetyAction, setBatchSafetyAction] = useState<'nsfw' | 'sfw' | null>(null);
   const tSafe = translations[settings.language]?.safeMode || translations['pt-BR'].safeMode;
   const [isUrlModalOpen, setIsUrlModalOpen] = useState<boolean>(false);
   const [urlInput, setUrlInput] = useState<string>('');
@@ -596,6 +637,8 @@ export const VideosView: React.FC = () => {
         if (!isVideoHuggingFace(v)) return false;
       } else if (videoOriginFilter === 'broken') {
         if (v.streamStatus !== 'deleted_on_source' && v.streamStatus !== 'expired') return false;
+      } else if (videoOriginFilter === 'unattributed') {
+        if (!isUnattributedAutoVideo(v, safetyOverrides)) return false;
       } else if (videoOriginFilter === 'pc') {
         const isWeb = isVideoWebOrigin(v);
         const isHf = isVideoHuggingFace(v);
@@ -1122,34 +1165,70 @@ export const VideosView: React.FC = () => {
 
             <button
               type="button"
+              disabled={batchSafetyAction !== null}
               onClick={async () => {
+                if (batchSafetyAction || selectedVideoIds.length === 0) return;
                 const ids = [...selectedVideoIds];
-                for (const vid of ids) {
-                  await setEntityOverride('videos', vid, 'nsfw');
+                setBatchSafetyAction('nsfw');
+                try {
+                  const res = await setEntityOverridesBatch('videos', ids, 'nsfw');
+                  if (!res.ok) {
+                    addNotification({
+                      type: 'error',
+                      title: tSafe.overrideMarkNsfw,
+                      message: res.message || tSafe.blockedToastDesc,
+                    });
+                    return;
+                  }
+                  clearSelectedVideos();
+                  setIsSelectionMode(false);
+                  addNotification({
+                    type: 'success',
+                    title: tSafe.overrideMarkNsfw,
+                    message: `${tSafe.overrideSavedToast} (${res.count ?? ids.length})`,
+                  });
+                } finally {
+                  setBatchSafetyAction(null);
                 }
-                clearSelectedVideos();
-                setIsSelectionMode(false);
-                addNotification({ type: 'success', title: tSafe.overrideMarkNsfw, message: `${tSafe.overrideSavedToast} (${ids.length})` });
               }}
-              className="px-3 py-1.5 rounded-xl bg-amber-600/20 hover:bg-amber-600/30 text-amber-300 text-xs font-bold border border-amber-500/40 transition-colors flex items-center gap-1.5"
+              className="px-3 py-1.5 rounded-xl bg-amber-600/20 hover:bg-amber-600/30 text-amber-300 text-xs font-bold border border-amber-500/40 transition-colors flex items-center gap-1.5 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
             >
+              {batchSafetyAction === 'nsfw' && <Loader2 size={13} className="animate-spin" />}
               <span>{tSafe.overrideMarkNsfw} ({selectedVideoIds.length})</span>
             </button>
 
             {!safeModeEnabled && (
               <button
                 type="button"
+                disabled={batchSafetyAction !== null}
                 onClick={async () => {
+                  if (batchSafetyAction || selectedVideoIds.length === 0) return;
                   const ids = [...selectedVideoIds];
-                  for (const vid of ids) {
-                    await setEntityOverride('videos', vid, 'sfw');
+                  setBatchSafetyAction('sfw');
+                  try {
+                    const res = await setEntityOverridesBatch('videos', ids, 'sfw');
+                    if (!res.ok) {
+                      addNotification({
+                        type: 'error',
+                        title: tSafe.overrideMarkSafe,
+                        message: res.message || tSafe.blockedToastDesc,
+                      });
+                      return;
+                    }
+                    clearSelectedVideos();
+                    setIsSelectionMode(false);
+                    addNotification({
+                      type: 'success',
+                      title: tSafe.overrideMarkSafe,
+                      message: `${tSafe.overrideSavedToast} (${res.count ?? ids.length})`,
+                    });
+                  } finally {
+                    setBatchSafetyAction(null);
                   }
-                  clearSelectedVideos();
-                  setIsSelectionMode(false);
-                  addNotification({ type: 'success', title: tSafe.overrideMarkSafe, message: `${tSafe.overrideSavedToast} (${ids.length})` });
                 }}
-                className="px-3 py-1.5 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 text-xs font-bold border border-emerald-500/40 transition-colors flex items-center gap-1.5"
+                className="px-3 py-1.5 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 text-xs font-bold border border-emerald-500/40 transition-colors flex items-center gap-1.5 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
               >
+                {batchSafetyAction === 'sfw' && <Loader2 size={13} className="animate-spin" />}
                 <span>{tSafe.overrideMarkSafe} ({selectedVideoIds.length})</span>
               </button>
             )}
@@ -1450,7 +1529,7 @@ export const VideosView: React.FC = () => {
           <button
             type="button"
             onClick={() => setVideoOriginFilter('all')}
-            className={`px-3 py-1.5 rounded-lg border font-semibold transition-all ${
+            className={`cute-press h-8 leading-tight inline-flex items-center justify-center px-3 rounded-lg border font-semibold transition-all ${
               videoOriginFilter === 'all'
                 ? 'bg-brand-600 text-white border-brand-500/60 shadow-sm'
                 : 'border-transparent text-slate-400 hover:text-slate-200'
@@ -1461,7 +1540,7 @@ export const VideosView: React.FC = () => {
           <button
             type="button"
             onClick={() => setVideoOriginFilter('pc')}
-            className={`px-3 py-1.5 rounded-lg border font-semibold flex items-center gap-1.5 transition-all ${
+            className={`cute-press h-8 leading-tight inline-flex items-center justify-center px-3 rounded-lg border font-semibold gap-1.5 transition-all ${
               videoOriginFilter === 'pc'
                 ? 'bg-amber-600 text-white border-amber-400/60 shadow-sm'
                 : 'border-transparent text-slate-400 hover:text-slate-200'
@@ -1474,7 +1553,7 @@ export const VideosView: React.FC = () => {
           <button
             type="button"
             onClick={() => setVideoOriginFilter('web')}
-            className={`px-3 py-1.5 rounded-lg border font-semibold flex items-center gap-1.5 transition-all ${
+            className={`cute-press h-8 leading-tight inline-flex items-center justify-center px-3 rounded-lg border font-semibold gap-1.5 transition-all ${
               videoOriginFilter === 'web'
                 ? 'bg-sky-600 text-white border-sky-400/60 shadow-sm'
                 : 'border-transparent text-slate-400 hover:text-slate-200'
@@ -1487,7 +1566,7 @@ export const VideosView: React.FC = () => {
           <button
             type="button"
             onClick={() => setVideoOriginFilter('hf')}
-            className={`px-3 py-1.5 rounded-lg border font-semibold flex items-center gap-1.5 transition-all ${
+            className={`cute-press h-8 leading-tight inline-flex items-center justify-center px-3 rounded-lg border font-semibold gap-1.5 transition-all ${
               videoOriginFilter === 'hf'
                 ? 'bg-purple-600 text-white border-purple-400/60 shadow-sm'
                 : 'border-transparent text-slate-400 hover:text-slate-200'
@@ -1502,7 +1581,7 @@ export const VideosView: React.FC = () => {
             aria-pressed={videoOriginFilter === 'offline'}
             data-testid="videos-offline-filter-btn"
             onClick={() => setVideoOriginFilter(videoOriginFilter === 'offline' ? 'all' : 'offline')}
-            className={`px-3 py-1.5 rounded-lg border font-semibold flex items-center gap-1.5 transition-all cursor-pointer ${
+            className={`cute-press h-8 leading-tight inline-flex items-center justify-center px-3 rounded-lg border font-semibold gap-1.5 transition-all cursor-pointer ${
               videoOriginFilter === 'offline'
                 ? 'bg-emerald-600 text-white border-emerald-400/70 shadow-sm'
                 : 'border-transparent text-emerald-400 hover:text-emerald-300'
@@ -1512,11 +1591,28 @@ export const VideosView: React.FC = () => {
             <WifiOff size={13} className={videoOriginFilter === 'offline' ? 'text-white' : 'text-emerald-400'} aria-hidden="true" />
             <span>{isEn ? "Offline" : "Offline"} ({visibleOfflineVideos.length})</span>
           </button>
+          {!safeModeEnabled && !isShowingOfflineVideos && (
+            <button
+              type="button"
+              aria-pressed={videoOriginFilter === 'unattributed'}
+              data-testid="videos-unattributed-filter-btn"
+              onClick={() => setVideoOriginFilter(videoOriginFilter === 'unattributed' ? 'all' : 'unattributed')}
+              className={`cute-press h-8 leading-tight inline-flex items-center justify-center px-3 rounded-lg border font-semibold gap-1.5 transition-all cursor-pointer ${
+                videoOriginFilter === 'unattributed'
+                  ? 'bg-amber-600 text-white border-amber-400/70 shadow-sm'
+                  : 'border-transparent text-amber-400 hover:text-amber-300'
+              }`}
+              title={t.originUnattributedTooltip || (isEn ? "Local videos without a source URL and no manual rating yet (use multi-select to mark as NSFW or SFW)" : "Vídeos locais sem URL de origem e ainda sem classificação manual (use a seleção múltipla para marcar como NSFW ou SFW)")}
+            >
+              <AlertCircle size={13} className={videoOriginFilter === 'unattributed' ? 'text-white' : 'text-amber-400'} aria-hidden="true" />
+              <span>{t.originUnattributed || (isEn ? "Unattributed / Review" : "Sem origem / Revisar")} ({unattributedVideosCount})</span>
+            </button>
+          )}
           {brokenVideosCount > 0 && (
             <button
               type="button"
               onClick={() => setVideoOriginFilter('broken')}
-              className={`px-3 py-1.5 rounded-lg border font-semibold flex items-center gap-1.5 transition-all ${
+              className={`cute-press h-8 leading-tight inline-flex items-center justify-center px-3 rounded-lg border font-semibold gap-1.5 transition-all ${
                 videoOriginFilter === 'broken'
                   ? 'bg-rose-600 text-white border-rose-400/60 shadow-sm'
                   : 'border-transparent text-rose-400 hover:text-rose-300'
@@ -1582,7 +1678,9 @@ export const VideosView: React.FC = () => {
               ? (t.noHfVideosFound || (isEn ? "No videos on Hugging Face" : "Nenhum vídeo no Hugging Face"))
               : videoOriginFilter === 'offline'
                 ? (isEn ? "No videos saved offline" : "Nenhum vídeo salvo offline")
-                : (t.noVideosFound || "No videos found")}
+                : videoOriginFilter === 'unattributed'
+                  ? (t.noUnattributedVideosFound || (isEn ? "No unattributed videos to review" : "Nenhum vídeo sem origem para revisar"))
+                  : (t.noVideosFound || "No videos found")}
           </h3>
           <p className="text-xs text-slate-400 max-w-sm">
             {videoFilterFavoritesOnly
@@ -1591,7 +1689,9 @@ export const VideosView: React.FC = () => {
                 ? (t.noHfVideosDesc || (isEn ? 'No videos have been uploaded to your Hugging Face dataset yet. You can backup local videos using the video options menu or sync your cloud dataset in Settings.' : 'Nenhum vídeo foi enviado para o repositório do Hugging Face ainda. Você pode fazer backup de vídeos locais pelo menu de opções do vídeo ou sincronizar seu repositório nas Configurações.'))
                 : videoOriginFilter === 'offline'
                   ? (isEn ? 'Use the video options menu (•••) → Save offline to keep videos on this device.' : 'Use o menu de opções do vídeo (•••) → Salvar offline para manter vídeos neste aparelho.')
-                  : (t.noVideosDesc || (isEn ? 'Import videos from your computer or add via direct URL to start your gallery.' : 'Importe vídeos do seu computador ou adicione por URL direta para começar sua galeria.'))}
+                  : videoOriginFilter === 'unattributed'
+                    ? (t.noUnattributedVideosDesc || (isEn ? 'All videos in this view already have a source URL or a manual rating.' : 'Todos os vídeos desta visualização já possuem URL de origem ou classificação manual.'))
+                    : (t.noVideosDesc || (isEn ? 'Import videos from your computer or add via direct URL to start your gallery.' : 'Importe vídeos do seu computador ou adicione por URL direta para começar sua galeria.'))}
           </p>
           {videoOriginFilter === 'hf' ? (
             <div className="flex items-center gap-2 mt-2">
@@ -1611,6 +1711,14 @@ export const VideosView: React.FC = () => {
                 <span>{t.hfSettingsBtn || (isEn ? "Hugging Face Settings" : "Configurações do Hugging Face")}</span>
               </button>
             </div>
+          ) : videoOriginFilter === 'unattributed' ? (
+            <button
+              type="button"
+              onClick={() => setVideoOriginFilter('all')}
+              className="cute-press mt-2 px-4 py-2 rounded-xl bg-surface-elevated hover:bg-surface-hover border border-border text-slate-200 text-xs font-bold transition-all"
+            >
+              <span>{t.viewAllVideosBtn || (isEn ? "View All Videos" : "Ver Todos os Vídeos")}</span>
+            </button>
           ) : (
             <button
               onClick={() => fileInputRef.current?.click()}
@@ -1660,7 +1768,13 @@ export const VideosView: React.FC = () => {
                     onClick={e => e.stopPropagation()}
                   >
                     {(() => {
-                      let rawStream = video.streamUrl || '';
+                      const playableVideo = resolvePlayableVideo(video, {
+                        isServerUnreachable,
+                        isBrowserOnline,
+                        isLocalHostClient,
+                        offlineVideoById,
+                      });
+                      let rawStream = playableVideo.streamUrl || '';
                       let unwrapCount = 0;
                       while (rawStream.includes('/api/proxy-video-stream') && rawStream.includes('url=') && unwrapCount < 5) {
                         unwrapCount++;
@@ -1670,20 +1784,20 @@ export const VideosView: React.FC = () => {
                       }
                       let defaultRef = '';
                       try {
-                        defaultRef = new URL(video.sourceUrl || rawStream).origin;
+                        defaultRef = new URL(playableVideo.sourceUrl || rawStream).origin;
                       } catch {
                         defaultRef = '';
                       }
                       const isOwnApiStream = rawStream.startsWith('/api/') || rawStream.includes('/api/videos/') || rawStream.includes('/api/proxy-video-stream') || rawStream.includes('/api/trash/videos/') || rawStream.includes('/api/profile-hub/timeline/x-video-stream');
                       const effectiveStream = (!rawStream.startsWith('blob:') && !isOwnApiStream && rawStream.startsWith('http'))
-                        ? resolveApiUrl(`/api/proxy-video-stream?url=${encodeURIComponent(rawStream)}&referer=${encodeURIComponent(video.sourceUrl || defaultRef)}`)
+                        ? resolveApiUrl(`/api/proxy-video-stream?url=${encodeURIComponent(rawStream)}&referer=${encodeURIComponent(playableVideo.sourceUrl || defaultRef)}`)
                         : rawStream.startsWith('/api/')
                           ? resolveApiUrl(rawStream)
                           : rawStream;
-                      const inlinePoster = video.thumbnailUrl
-                        ? video.thumbnailUrl.startsWith('blob:')
-                          ? video.thumbnailUrl
-                          : `${video.thumbnailUrl}${video.thumbnailUrl.includes('?') ? '&' : '?'}_k=${thumbRefreshKey}&v=${encodeURIComponent(video.createdAt || 'now')}`
+                      const inlinePoster = playableVideo.thumbnailUrl
+                        ? playableVideo.thumbnailUrl.startsWith('blob:')
+                          ? playableVideo.thumbnailUrl
+                          : `${playableVideo.thumbnailUrl}${playableVideo.thumbnailUrl.includes('?') ? '&' : '?'}_k=${thumbRefreshKey}&v=${encodeURIComponent(playableVideo.createdAt || 'now')}`
                         : undefined;
                       return (
                         <UniversalVideoPlayer
@@ -1691,14 +1805,14 @@ export const VideosView: React.FC = () => {
                           autoPlayOnActive
                           posterUrl={inlinePoster}
                           source={{
-                            id: video.id,
-                            highlightVideoId: video.id,
-                            highlights: video.highlights,
-                            highlightStart: video.highlightStart,
-                            highlightEnd: video.highlightEnd,
-                            title: video.title,
+                            id: playableVideo.id,
+                            highlightVideoId: playableVideo.id,
+                            highlights: playableVideo.highlights,
+                            highlightStart: playableVideo.highlightStart,
+                            highlightEnd: playableVideo.highlightEnd,
+                            title: playableVideo.title,
                             streamUrl: effectiveStream,
-                            sourceUrl: video.sourceUrl || (effectiveStream.startsWith('blob:') ? undefined : effectiveStream),
+                            sourceUrl: playableVideo.sourceUrl || (effectiveStream.startsWith('blob:') ? undefined : effectiveStream),
                             posterUrl: inlinePoster,
                           }}
                           onPlaybackDiagnostic={(diagnostic) => {
@@ -1716,7 +1830,12 @@ export const VideosView: React.FC = () => {
                       onClick={(e) => {
                         e.stopPropagation();
                         closeInlinePlay(video.id);
-                        const targetVideo = (!isBrowserOnline && !video.streamUrl?.startsWith('blob:') && offlineVideoById.get(video.id)) || video;
+                        const targetVideo = resolvePlayableVideo(video, {
+                          isServerUnreachable,
+                          isBrowserOnline,
+                          isLocalHostClient,
+                          offlineVideoById,
+                        });
                         setActivePlayingVideo(targetVideo);
                       }}
                       className="absolute top-2 right-10 z-30 p-1.5 rounded-full bg-black/80 text-white hover:bg-white hover:text-black border border-white/30 transition-all shadow-lg"
@@ -2109,7 +2228,12 @@ export const VideosView: React.FC = () => {
                       type="button"
                       role="menuitem"
                       onClick={() => {
-                        const targetVideo = (!isBrowserOnline && !video.streamUrl?.startsWith('blob:') && offlineVideoById.get(video.id)) || video;
+                        const targetVideo = resolvePlayableVideo(video, {
+                          isServerUnreachable,
+                          isBrowserOnline,
+                          isLocalHostClient,
+                          offlineVideoById,
+                        });
                         setActivePlayingVideo(targetVideo);
                         closeVideoActionMenu();
                       }}
@@ -2367,7 +2491,6 @@ export const VideosView: React.FC = () => {
                               }
 
                               // 2. Execute host background download only on local PC host (avoid duplicate downloads on LAN/mobile/Android APK)
-                              const isLocalHostClient = !isAndroidEmbeddedApp() && typeof window !== 'undefined' && ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname);
                               if (isLocalHostClient) {
                                 const res = await backendApi.downloadToDisk(effectiveDl || video.streamUrl || '', video.filename, true);
                                 if (res && res.success) {
@@ -3065,9 +3188,9 @@ export const VideosView: React.FC = () => {
               </h3>
               <p className="text-xs text-slate-400 mb-4">
                 {isEn ? (
-                  <>Paste the path to a video file (e.g. <code className="bg-surface px-1 text-slate-300">C:\Users\...\video.mp4</code>) or an entire folder. It will be imported in milliseconds without network transfer delay.</>
+                  <>Paste the path to a video file (e.g. <code className="bg-surface px-1 text-slate-300">D:\Videos\video.mp4</code>) or an entire folder. It will be imported in milliseconds without network transfer delay.</>
                 ) : (
-                  <>Cole o caminho de um arquivo de vídeo (ex: <code className="bg-surface px-1 text-slate-300">C:\Users\...\video.mp4</code>) ou de uma pasta inteira. O arquivo será importado em milissegundos sem demora de rede.</>
+                  <>Cole o caminho de um arquivo de vídeo (ex: <code className="bg-surface px-1 text-slate-300">D:\Videos\video.mp4</code>) ou de uma pasta inteira. O arquivo será importado em milissegundos sem demora de rede.</>
                 )}
               </p>
 

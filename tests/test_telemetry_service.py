@@ -34,7 +34,7 @@ def test_unconfigured_telemetry_never_sends(tmp_path: Path, monkeypatch):
 def test_first_launch_throttle_next_day_and_upgrade_events(tmp_path: Path):
     captured: list[dict] = []
 
-    def _fake_urlopen(req, timeout=4):
+    def _fake_urlopen(req, timeout=4, context=None):
         captured.append(json.loads(req.data.decode("utf-8")))
         return _OkResponse()
 
@@ -78,7 +78,7 @@ def test_first_launch_throttle_next_day_and_upgrade_events(tmp_path: Path):
 def test_opt_out_emits_single_disabled_event_and_stops_all_pings(tmp_path: Path):
     captured: list[dict] = []
 
-    def _fake_urlopen(req, timeout=4):
+    def _fake_urlopen(req, timeout=4, context=None):
         captured.append(json.loads(req.data.decode("utf-8")))
         return _OkResponse()
 
@@ -132,7 +132,7 @@ def test_opt_out_emits_single_disabled_event_and_stops_all_pings(tmp_path: Path)
 def test_client_platform_daily_dedup_sanitization_and_privacy(tmp_path: Path):
     captured: list[dict] = []
 
-    def _fake_urlopen(req, timeout=4):
+    def _fake_urlopen(req, timeout=4, context=None):
         captured.append(json.loads(req.data.decode("utf-8")))
         return _OkResponse()
 
@@ -208,7 +208,7 @@ def test_concurrent_client_pings_deduplicated_to_single_event(tmp_path: Path):
     captured: list[dict] = []
     lock = threading.Lock()
 
-    def _slow_urlopen(req, timeout=4):
+    def _slow_urlopen(req, timeout=4, context=None):
         time.sleep(0.05)
         with lock:
             captured.append(json.loads(req.data.decode("utf-8")))
@@ -243,7 +243,7 @@ def test_concurrent_client_pings_deduplicated_to_single_event(tmp_path: Path):
 def test_offline_opt_out_retries_disabled_signal_once_and_stays_silent(tmp_path: Path):
     captured: list[dict] = []
 
-    def _fake_urlopen(req, timeout=4):
+    def _fake_urlopen(req, timeout=4, context=None):
         captured.append(json.loads(req.data.decode("utf-8")))
         return _OkResponse()
 
@@ -315,7 +315,7 @@ def test_telemetry_api_routes_and_android_pna_preflight(tmp_path: Path, monkeypa
     monkeypatch.setattr(telemetry_mod, "_TELEMETRY_SERVICE", isolated)
     captured: list[dict] = []
 
-    def _fake_urlopen(req, timeout=4):
+    def _fake_urlopen(req, timeout=4, context=None):
         captured.append(json.loads(req.data.decode("utf-8")))
         return _OkResponse()
 

@@ -48,7 +48,7 @@ logger = logging.getLogger("imagex_notifications")
 _ANNOUNCEMENTS_INTERVAL_SECONDS = 6 * 3600
 _UPDATES_INTERVAL_SECONDS = 6 * 3600
 _STARTUP_DELAY_SECONDS = 5.0
-_DEFAULT_WATCH_CADENCE_SECONDS = 120
+_DEFAULT_WATCH_CADENCE_SECONDS = 1800
 _MIN_WATCH_CADENCE_SECONDS = 60
 _MAX_WATCH_CADENCE_SECONDS = 1800
 _AUTODISCOVER_FAIL_COOLDOWN_SECONDS = 300.0
@@ -705,13 +705,17 @@ def _compute_next_cadence_seconds(
     if needs_fast_recheck:
         return 75
 
+    clamped_base = max(_MIN_WATCH_CADENCE_SECONDS, min(_MAX_WATCH_CADENCE_SECONDS, int(base_cadence)))
     eff_tier = (tier or "tier_b").strip().lower()
     if eff_tier == "tier_a" or adapter in ("youtube_atom", "pinterest_rss"):
-        floor, cap = max(120, min(300, base_cadence)), 600
+        floor = max(120, clamped_base)
+        cap = max(600, floor)
     elif eff_tier == "tier_c":
-        floor, cap = max(600, base_cadence), 1800
+        floor = max(600, clamped_base)
+        cap = max(1800, floor)
     else:
-        floor, cap = max(180, min(300, base_cadence)), 900
+        floor = max(180, clamped_base)
+        cap = max(900, floor)
 
     if got_new_item:
         raw = floor
@@ -1359,7 +1363,13 @@ async def poll_creator_watch(
                 err_msg = (err_detail or f"channel_lookup_http_{http_status}")[:240]
                 event_type = "channel_not_found" if new_streak >= 3 else "poll_err"
             else:
-                backoff_sec = governor.record_error(raw_url, status_code=http_status, now=ref_now) if fetcher is None else 0
+                if fetcher is None:
+                    if getattr(fetch_result, "error_recorded", False):
+                        _, backoff_sec = governor.is_backed_off(raw_url, now=ref_now)
+                    else:
+                        backoff_sec = governor.record_error(raw_url, status_code=http_status, now=ref_now)
+                else:
+                    backoff_sec = 0
                 cadence = max(backoff_sec, _compute_next_cadence_seconds(eff_tier, eff_adapter, base_cadence=base_cadence))
                 last_status = "error"
                 err_msg = (err_detail or f"HTTP {http_status}")[:240]
@@ -1421,7 +1431,10 @@ async def poll_creator_watch(
             err_msg = str(getattr(fetch_result, "error_detail", "") or "empty_or_deferred_fetch")[:240]
             is_deferred = err_msg in ("deferred", "redirected_to_listing", "syndication_rate_limited")
             if fetcher is None and not is_deferred:
-                backoff_sec = governor.record_error(raw_url, status_code=None, now=ref_now)
+                if getattr(fetch_result, "error_recorded", False):
+                    _, backoff_sec = governor.is_backed_off(raw_url, now=ref_now)
+                else:
+                    backoff_sec = governor.record_error(raw_url, status_code=None, now=ref_now)
             elif err_msg == "syndication_rate_limited":
                 prev_err_msg = str((target_row or {}).get("last_error") or "").strip()
                 prev_cadence = int((target_row or {}).get("cadence_seconds") or 0)

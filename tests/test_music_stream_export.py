@@ -161,7 +161,21 @@ def test_stream_zero_disk_range_206_and_retry_on_expired_url(tmp_path):
     # Before streaming: tmp_path has 0 files
     assert list(tmp_path.rglob("*")) == []
 
-    # Telemetry endpoint reports stream_only and saved_file=None
+    # Telemetry endpoint is cache-only (INV-026): returns 204 on cache miss without resolving
+    tel_miss = client.get("/api/music/stream/dQw4w9WgXcQ/telemetry")
+    assert tel_miss.status_code == 204
+    assert calls["resolve"] == 0
+
+    # Range 206 streaming resolves attempt 0 (403 expired), then retries once in-memory (206)
+    res = client.get("/api/music/stream/dQw4w9WgXcQ", headers={"Range": "bytes=0-9"})
+    assert res.status_code == 206
+    assert res.content == b"ABCDEFGHIJ"
+    assert res.headers["content-range"] == "bytes 0-9/26"
+    assert res.headers["accept-ranges"] == "bytes"
+    assert res.headers["x-imagex-processing-mode"] == "stream_only"
+    assert calls["resolve"] == 2
+
+    # Once warmed in stream_cache, telemetry reports stream_only and saved_file=None without re-resolving
     tel_res = client.get("/api/music/stream/dQw4w9WgXcQ/telemetry")
     assert tel_res.status_code == 200
     tel_body = tel_res.json()
@@ -169,24 +183,14 @@ def test_stream_zero_disk_range_206_and_retry_on_expired_url(tmp_path):
     assert tel_body["saved_file"] is None
     assert tel_body["source"]["codec"] == "aac"
     assert tel_body["source"]["is_lossless"] is False
-
-    # Range 206 streaming reuses telemetry's cached URL on attempt 0, then retries once on 403 expiry
-    assert calls["resolve"] == 1
-    calls["resolve"] = 0
-    res = client.get("/api/music/stream/dQw4w9WgXcQ", headers={"Range": "bytes=0-9"})
-    assert res.status_code == 206
-    assert res.content == b"ABCDEFGHIJ"
-    assert res.headers["content-range"] == "bytes 0-9/26"
-    assert res.headers["accept-ranges"] == "bytes"
-    assert res.headers["x-imagex-processing-mode"] == "stream_only"
-    assert calls["resolve"] == 1
+    assert calls["resolve"] == 2
 
     again = client.get("/api/music/stream/dQw4w9WgXcQ", headers={"Range": "bytes=0-9"})
     assert again.status_code == 206
-    assert calls["resolve"] == 1
+    assert calls["resolve"] == 2
     other = client.get("/api/music/stream/dQw4w9WgXcQ", headers={"X-ImageX-Device-Id": "second-device"})
     assert other.status_code == 200
-    assert calls["resolve"] == 2
+    assert calls["resolve"] == 3
 
     # ZERO files written to disk during streaming!
     assert list(tmp_path.rglob("*")) == []

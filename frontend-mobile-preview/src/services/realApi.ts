@@ -2399,6 +2399,40 @@ export class BackendApiClient {
     return await res.json();
   }
 
+  async setContentSafetyOverridesBatch(
+    entityType: ContentSafetyEntityType,
+    entityIds: string[],
+    state: ContentSafetyOverrideValue
+  ): Promise<{ ok: boolean; entityType: string; entityIds: string[]; count: number; state: string; revision: number }> {
+    const res = await fetch('/api/content-safety/overrides/batch', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      cache: 'no-store',
+      body: JSON.stringify({ entityType, entityIds, state }),
+    });
+    if (res.status === 404 || res.status === 405) {
+      let lastRevision = 0;
+      const appliedIds: string[] = [];
+      for (const id of entityIds) {
+        const single = await this.setContentSafetyOverride(entityType, id, state);
+        appliedIds.push(single.entityId || id);
+        lastRevision = Math.max(lastRevision, Number(single.revision || 0));
+      }
+      return {
+        ok: true,
+        entityType,
+        entityIds: appliedIds,
+        count: appliedIds.length,
+        state,
+        revision: lastRevision,
+      };
+    }
+    const safetyErr = await parseSafeModeErrorResponse(res);
+    if (safetyErr) throw safetyErr;
+    if (!res.ok) throw new Error(`Content safety batch override failed (${res.status})`);
+    return await res.json();
+  }
+
   async deleteContentSafetyLearnedDomain(domain: string): Promise<{ ok: boolean; deleted: boolean; domain: string }> {
     const res = await fetch(`/api/content-safety/learned-domains/${encodeURIComponent(domain)}`, {
       method: 'DELETE',

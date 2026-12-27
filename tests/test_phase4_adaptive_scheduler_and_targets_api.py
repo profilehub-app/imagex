@@ -98,12 +98,35 @@ def test_adaptive_next_check_cadence_per_tier_and_fast_recheck(monkeypatch):
     assert 600 <= tier_c <= 1800
     assert tier_a_fresh <= tier_b <= tier_c
 
+    # Higher user-configured cadences (15m / 30m) must be respected across all tiers
+    for user_cadence in (900, 1800):
+        assert (
+            np_mod._compute_next_cadence_seconds(
+                "tier_a", "youtube_atom", base_cadence=user_cadence
+            )
+            == user_cadence
+        )
+        assert (
+            np_mod._compute_next_cadence_seconds(
+                "tier_b", "catalog_entity", base_cadence=user_cadence
+            )
+            == user_cadence
+        )
+        assert (
+            np_mod._compute_next_cadence_seconds(
+                "tier_c", "x_public", base_cadence=user_cadence
+            )
+            == user_cadence
+        )
+
 
 def test_targets_api_safe_mode_cooldown_patch_events_read_and_x_session(tmp_path: Path, monkeypatch):
     app, svc = _make_app(tmp_path)
     safe_locked = {"value": False}
     monkeypatch.setattr(svc, "_is_safe_mode_locked", lambda override=None: safe_locked["value"])
     monkeypatch.setattr(svc, "_is_music_safe_mode_locked", lambda safe_mode_enabled=None: False)
+    # Keep test hermetic from the developer's local favorite_profiles.json / dedup key rewriting
+    monkeypatch.setattr(nr_mod, "sync_watch_targets_from_favorites", lambda _svc: None)
     monkeypatch.setattr(
         nr_mod,
         "get_x_session_status",
@@ -259,3 +282,130 @@ def test_on_favorite_changed_creates_watch_target_and_wakes_scheduler(tmp_path: 
     # Unfavoriting removes the watch target
     svc.on_favorite_changed(fav_url, False)
     assert svc.store.get_target(target["target_key"]) is None
+
+
+@pytest.mark.asyncio
+async def test_host_quota_normalizes_www_and_no_double_503_and_deferred_youtube(tmp_path: Path, monkeypatch):
+    from unittest.mock import AsyncMock, patch
+    from src.server import creator_watch_adapters as cwa
+
+    svc = NotificationsService(data_dir=tmp_path)
+    gov = HostQuotaGovernor(svc.store)
+
+    # 1. www.youtube.com, m.youtube.com, and youtube.com share one canonical host key
+    gov.record_error("https://www.youtube.com/feeds/videos.xml?channel_id=UC123", status_code=503, now=NOW)
+    row = svc.store.get_host_quota("youtube.com")
+    assert row is not None
+    assert row["consecutive_errors"] == 1
+    gov.record_error("https://youtube.com/@example", status_code=503, now=NOW)
+    row2 = svc.store.get_host_quota("youtube.com")
+    assert row2["consecutive_errors"] == 2
+    gov.record_error("https://m.youtube.com/@example", status_code=503, now=NOW)
+    blocked, rem = gov.is_backed_off("https://www.youtube.com/feeds/videos.xml?channel_id=UC123", now=NOW)
+    assert blocked is True
+    assert rem > 0
+
+    # 2. A single HTTP 503 with error_recorded=True must NOT double-increment consecutive_errors
+    svc2 = NotificationsService(data_dir=tmp_path / "case2")
+    gov2 = HostQuotaGovernor(svc2.store)
+    tk = "creator:https://youtube.com/@singleshot"
+    svc2.store.upsert_target(
+        tk,
+        kind="creator",
+        url_or_id="https://www.youtube.com/@SingleShot",
+        display_name="Single Shot",
+        source="youtube",
+        adapter="youtube_atom",
+        tier="tier_a",
+        last_status="ok",
+        error_streak=0,
+        cadence_seconds=900,
+        next_check_at=NOW.isoformat(),
+    )
+    gov2.record_error("https://www.youtube.com/feeds/videos.xml?channel_id=UC1234567890123456789012", status_code=503, now=NOW)
+    err_res = cwa.CreatorFetchResult(
+        items=[],
+        adapter="youtube_atom",
+        tier="tier_a",
+        http_status=503,
+        error_recorded=True,
+    )
+    with (
+        patch("src.server.notifications_pollers.get_host_quota_governor", return_value=gov2),
+        patch("src.server.notifications_pollers.fetch_creator_recent_items", new=AsyncMock(return_value=err_res)),
+        patch("src.server.notifications_pollers._classify_is_nsfw", return_value=False),
+        patch("src.server.notifications_pollers._is_safe_mode_locked", return_value=False),
+    ):
+        await np_mod.poll_creator_watch(svc2, target_key=tk, now=NOW, delay_seconds=0)
+    assert svc2.store.get_host_quota("youtube.com")["consecutive_errors"] == 1
+
+    # 3. fetch_youtube_atom returning response=None must emit error_detail="deferred" and NOT record an error
+    with (
+        patch.object(cwa, "_resolve_youtube_channel_id_with_status", new=AsyncMock(return_value=("UC1234567890123456789012", 200, ""))),
+        patch.object(cwa, "_conditional_get", new=AsyncMock(return_value=None)),
+    ):
+        def_res = await cwa.fetch_youtube_atom("https://youtube.com/@example")
+    assert def_res.http_status == 0
+    assert def_res.error_detail == "deferred"
+    assert svc2.store.get_host_quota("youtube.com")["consecutive_errors"] == 1
+
+
+def test_update_config_propagates_watch_cadence_to_active_targets(tmp_path: Path):
+    svc = NotificationsService(data_dir=tmp_path)
+    last_chk = (datetime.now(timezone.utc) - timedelta(minutes=2)).isoformat()
+
+    svc.store.upsert_target(
+        "creator:https://youtube.com/@active_a",
+        kind="creator",
+        url_or_id="https://youtube.com/@active_a",
+        adapter="youtube_atom",
+        tier="tier_a",
+        paused=False,
+        error_streak=0,
+        last_status="ok",
+        cadence_seconds=140,
+        last_checked_at=last_chk,
+    )
+    svc.store.upsert_target(
+        "creator:https://portal.example/paused",
+        kind="creator",
+        url_or_id="https://portal.example/paused",
+        adapter="generic_portal",
+        tier="tier_b",
+        paused=True,
+        error_streak=0,
+        last_status="ok",
+        cadence_seconds=140,
+        last_checked_at=last_chk,
+    )
+    svc.store.upsert_target(
+        "creator:https://youtube.com/@missing",
+        kind="creator",
+        url_or_id="https://youtube.com/@missing",
+        adapter="youtube_atom",
+        tier="tier_a",
+        paused=False,
+        error_streak=41,
+        last_status="channel_not_found",
+        cadence_seconds=86400,
+        last_checked_at=last_chk,
+    )
+    svc.store.upsert_target(
+        "creator:https://youtube.com/@errored",
+        kind="creator",
+        url_or_id="https://youtube.com/@errored",
+        adapter="youtube_atom",
+        tier="tier_a",
+        paused=False,
+        error_streak=3,
+        last_status="error",
+        cadence_seconds=3600,
+        last_checked_at=last_chk,
+    )
+
+    svc.update_config({"watchCadenceSeconds": 900})
+
+    assert svc.store.get_target("creator:https://youtube.com/@active_a")["cadence_seconds"] == 900
+    assert svc.store.get_target("creator:https://portal.example/paused")["cadence_seconds"] == 140
+    assert svc.store.get_target("creator:https://youtube.com/@missing")["cadence_seconds"] == 86400
+    assert svc.store.get_target("creator:https://youtube.com/@errored")["cadence_seconds"] == 3600

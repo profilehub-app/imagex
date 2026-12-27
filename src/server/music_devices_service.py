@@ -1,6 +1,6 @@
 """In-memory IMAGEX Connect LAN Device Registry & Handoff Broker (Phase 12 / U8).
 
-100% RAM-only (zero SQLite persistence): expires leases automatically after 45s
+100% RAM-only (zero SQLite persistence): expires leases automatically after 90s
 and purges all state & notifies SSE subscribers immediately when Safe Mode locks.
 """
 from __future__ import annotations
@@ -11,7 +11,7 @@ import threading
 import time
 from typing import Any
 
-LEASE_SECONDS = 45.0
+LEASE_SECONDS = 90.0
 MAX_HANDOFF_QUEUE_ITEMS = 200
 MAX_SUBSCRIBER_QUEUE = 64
 _UNSET: Any = object()
@@ -50,8 +50,14 @@ class DeviceRecord:
     repeat: str = "off"
     active_jam_id: str | None = None
 
-    def to_dict(self, now_mono: float, *, active_subscribers: int = 0) -> dict[str, Any]:
-        remaining = max(0.0, LEASE_SECONDS - (now_mono - self.last_seen))
+    def to_dict(
+        self,
+        now_mono: float,
+        *,
+        active_subscribers: int = 0,
+        lease_seconds: float = LEASE_SECONDS,
+    ) -> dict[str, Any]:
+        remaining = max(0.0, float(lease_seconds) - (now_mono - self.last_seen))
         subs = max(0, int(active_subscribers))
         return {
             "device_id": self.device_id,
@@ -90,7 +96,11 @@ class MusicDeviceRegistry:
 
     def _device_dict_locked(self, rec: DeviceRecord, now: float) -> dict[str, Any]:
         subs = self._subscribers.get(rec.device_id)
-        return rec.to_dict(now, active_subscribers=len(subs) if subs else 0)
+        return rec.to_dict(
+            now,
+            active_subscribers=len(subs) if subs else 0,
+            lease_seconds=self._lease_seconds,
+        )
 
     def _snapshot_locked(self, now: float) -> list[dict[str, Any]]:
         return [self._device_dict_locked(d, now) for d in self._devices.values()]

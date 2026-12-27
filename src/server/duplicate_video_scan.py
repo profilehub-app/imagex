@@ -39,18 +39,24 @@ class DuplicateVideoScanner:
             return groups
         from src.server.connector_registry import connector_config_paths_for_scan
         creator_map = {}
+        fav_profiles = []
         try:
-            creator_map, _ = self.video_service._load_safety_helpers()
+            creator_map, fav_profiles = self.service._load_safety_helpers()
         except Exception:
             pass
+        nsfw_creators = safety.build_nsfw_creator_folder_set(fav_profiles)
         filtered = []
         with connector_config_paths_for_scan():
             for g in groups:
                 if isinstance(g, dict) and isinstance(g.get("videoIds"), list):
                     kept = []
                     for vid_id in g["videoIds"]:
-                        vid = self.video_service.get_video_by_id(vid_id)
-                        if vid and safety.classify_video(vid, creator_folder_map=creator_map).is_nsfw:
+                        vid = self.service.get_video_by_id(vid_id)
+                        if vid and safety.classify_video(
+                            vid,
+                            creator_folder_map=creator_map,
+                            nsfw_creator_folders=nsfw_creators,
+                        ).is_nsfw:
                             continue
                         kept.append(vid_id)
                     if len(kept) >= 2:
@@ -96,7 +102,8 @@ class DuplicateVideoScanner:
             from src.server.content_safety_service import get_content_safety_service
             safety = get_content_safety_service()
             safe_locked = safety.is_enabled()
-            creator_map, _ = self.service._load_safety_helpers() if hasattr(self.service, "_load_safety_helpers") else ({}, [])
+            creator_map, fav_profiles = self.service._load_safety_helpers() if hasattr(self.service, "_load_safety_helpers") else ({}, [])
+            nsfw_creators = safety.build_nsfw_creator_folder_set(fav_profiles)
             sizes = defaultdict(list)
             seen_ids = set()
             for root, _, names in os.walk(base):
@@ -120,7 +127,11 @@ class DuplicateVideoScanner:
                                 "folder": rel.split("/", 1)[0] if "/" in rel else "Geral",
                                 "title": path.stem,
                             }
-                            if safety.classify_video(entry, creator_folder_map=creator_map).is_nsfw:
+                            if safety.classify_video(
+                                entry,
+                                creator_folder_map=creator_map,
+                                nsfw_creator_folders=nsfw_creators,
+                            ).is_nsfw:
                                 seen_ids.add(video_id)
                                 continue
                         if video_id in seen_ids:
@@ -138,7 +149,14 @@ class DuplicateVideoScanner:
                 for key, entry in meta.items()
                 if key not in seen_ids
                 and isinstance(entry, dict)
-                and not (safe_locked and safety.classify_video(entry, creator_folder_map=creator_map).is_nsfw)
+                and not (
+                    safe_locked
+                    and safety.classify_video(
+                        entry,
+                        creator_folder_map=creator_map,
+                        nsfw_creator_folders=nsfw_creators,
+                    ).is_nsfw
+                )
             )
             if job['mode'] == 'similar':
                 self._scan_similar(job, [item for group in sizes.values() for item in group], meta)

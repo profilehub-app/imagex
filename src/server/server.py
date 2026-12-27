@@ -25,7 +25,9 @@ import re
 import time
 import json
 import hashlib
+import inspect
 import threading
+import uuid
 import weakref
 import logging
 import asyncio
@@ -133,7 +135,12 @@ from .content_safety_service import (
     get_content_safety_service,
     register_global_state_change_hook,
 )
-from .os_file_hider import clear_os_hidden_before_write, reconcile_os_hidden_files, resolve_existing_os_path
+from .os_file_hider import (
+    clear_os_hidden_before_write,
+    reconcile_os_hidden_files,
+    reconcile_os_hidden_targets,
+    resolve_existing_os_path,
+)
 
 from .server_log_buffer import create_logs_router, setup_server_logging
 
@@ -273,6 +280,11 @@ async def on_app_startup():
     except Exception:
         logger.exception("[Startup] Legacy Profile Hub migration failed")
     _install_windows_proactor_disconnect_guard(asyncio.get_running_loop())
+    try:
+        import anyio.to_thread
+        anyio.to_thread.current_default_thread_limiter().total_tokens = 64
+    except Exception as e_lim:
+        logger.warning(f"Could not raise anyio thread limiter: {e_lim}")
     browser_runtime.prepare()
     # Load existing albums, jobs and start thumbnail healing at server startup
     _load_albums_from_disk()
@@ -346,6 +358,10 @@ async def on_app_startup():
 
 @app.on_event("shutdown")
 async def on_app_shutdown():
+    try:
+        _safety_maintenance_coalescer.shutdown(timeout=2.0)
+    except Exception:
+        pass
     try:
         from .music_sources.youtube_session import shutdown_youtube_session
         await shutdown_youtube_session()
@@ -1386,11 +1402,19 @@ async def auto_migrate_palettes_in_background():
         logger.warning(f"Background palette auto-migration notice: {e}")
 
 
+_albums_disk_lock = threading.RLock()
 _last_albums_dir_mtime: float = 0.0
 
 def _load_albums_from_disk():
     """Loads previously saved albums from data/albums/ on startup.
     Fast path: returns in 0ms if directory mtime has not changed."""
+    global _hf_restore_done, _last_albums_dir_mtime, _summaries_dirty, _disk_album_mtimes
+    with _albums_disk_lock:
+        _load_albums_from_disk_locked()
+
+
+def _load_albums_from_disk_locked():
+    """Inner implementation of _load_albums_from_disk; caller must hold _albums_disk_lock."""
     global _hf_restore_done, _last_albums_dir_mtime, _summaries_dirty, _disk_album_mtimes
     from src.core.startup_policy import startup_maintenance_enabled
     maintenance = startup_maintenance_enabled()
@@ -1704,7 +1728,7 @@ def _infer_extension_from_magic_or_mime(raw_bytes: bytes = b"", content_type: st
     return ".jpg" 
 
 
-APP_VERSION = "6.6.0"
+APP_VERSION = "6.6.1"
 
 
 @app.get("/api/health")
@@ -2041,7 +2065,7 @@ def _assert_album_safe_or_block(session_id: str, reason: str = "album_nsfw", *, 
         if folder and not is_generic_folder(folder):
             same_folder = [
                 _album_to_safety_dict(a, k)
-                for k, a in _completed_albums.items()
+                for k, a in tuple(_completed_albums.items())
                 if str(getattr(a, "folder", None) or (a.metadata.get("folder") if isinstance(a.metadata, dict) else None) or "Geral").strip().casefold() == folder.casefold()
             ]
             if safety.classify_album_folder(folder, same_folder, nsfw_creator_folders=nsfw_creators).is_nsfw:
@@ -2263,6 +2287,161 @@ def _generate_thumbnail_webp_sync(raw_bytes: bytes, target_width: int) -> Option
         return None
 
 
+_YOUTUBE_THUMB_HOST_ALLOWLIST = frozenset({
+    "i.ytimg.com",
+    "i9.ytimg.com",
+    "img.youtube.com",
+    "i1.ytimg.com",
+    "i2.ytimg.com",
+    "i3.ytimg.com",
+    "i4.ytimg.com",
+})
+_YOUTUBE_THUMB_PATH_RE = re.compile(
+    r"^/(vi|vi_webp)/([A-Za-z0-9_-]{11})/(hq720_custom_\d+|hq720|maxresdefault|sddefault)\.(jpg|webp)$",
+    re.IGNORECASE,
+)
+
+
+def _build_youtube_thumbnail_fallback_urls(raw_url: str) -> list[str]:
+    """Return ordered fallback URLs for expired/404 temporary YouTube thumbnails."""
+    try:
+        parsed = urllib.parse.urlsplit(raw_url)
+    except Exception:
+        return []
+    scheme = (parsed.scheme or "").lower()
+    host = (parsed.hostname or "").lower()
+    if scheme not in ("http", "https") or host not in _YOUTUBE_THUMB_HOST_ALLOWLIST:
+        return []
+    match = _YOUTUBE_THUMB_PATH_RE.match(parsed.path or "")
+    if not match:
+        return []
+    prefix_raw, vid, variant_raw, ext_raw = match.groups()
+    prefix = prefix_raw.lower()
+    variant = variant_raw.lower()
+    ext = ext_raw.lower()
+    netloc = parsed.netloc.lower()
+    if ext == "webp":
+        candidates = [
+            f"/{prefix}/{vid}/hqdefault.webp",
+            f"/vi/{vid}/hqdefault.jpg",
+            f"/vi/{vid}/mqdefault.jpg",
+        ]
+    elif variant == "sddefault":
+        candidates = [
+            f"/{prefix}/{vid}/hqdefault.jpg",
+            f"/{prefix}/{vid}/mqdefault.jpg",
+        ]
+    else:
+        candidates = [
+            f"/{prefix}/{vid}/sddefault.jpg",
+            f"/{prefix}/{vid}/hqdefault.jpg",
+            f"/{prefix}/{vid}/mqdefault.jpg",
+        ]
+    # Strip query string (signed sqp/rs tokens) on all fallback candidates.
+    return [urllib.parse.urlunsplit((scheme, netloc, path, "", "")) for path in candidates]
+
+
+def _atomic_write_bytes_unique(dst: str, payload: bytes) -> None:
+    os.makedirs(os.path.dirname(dst) or ".", exist_ok=True)
+    tmp = f"{dst}.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex}.tmp"
+    try:
+        with open(tmp, "wb") as fh:
+            fh.write(payload)
+        _atomic_replace_with_retry(tmp, dst)
+    except Exception:
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _atomic_write_json_unique(dst: str, data: dict[str, Any]) -> None:
+    _atomic_write_bytes_unique(dst, json.dumps(data).encode("utf-8"))
+
+
+def _read_local_album_image_sync(url: str, if_none_match: Optional[str]) -> Optional[tuple[bool, Optional[bytes], str, str]]:
+    """Read local://albums/ image off the event loop. Returns (not_modified, content, media_type, etag) or None."""
+    rel_fpath = url.replace("local://albums/", "").replace("\\", "/")
+    local_full = os.path.join(ALBUMS_DIR, rel_fpath.replace("/", os.sep))
+    local_full = str(resolve_existing_os_path(local_full))
+    if not os.path.exists(local_full):
+        local_full = str(resolve_existing_os_path(os.path.join(DATA_DIR, "albums", rel_fpath.replace("/", os.sep))))
+    if not os.path.exists(local_full):
+        return None
+    mt, _ = mimetypes.guess_type(local_full)
+    mtime = os.path.getmtime(local_full)
+    etag = f'W/"{int(mtime)}-{os.path.getsize(local_full)}"'
+    if if_none_match == etag:
+        return (True, None, mt or "image/jpeg", etag)
+    with open(local_full, "rb") as f:
+        return (False, f.read(), mt or "image/jpeg", etag)
+
+
+def _read_proxy_cache_hit_sync(
+    cache_thumb_bin: Optional[str],
+    cache_bin: str,
+    cache_meta: str,
+    target_w: Optional[int],
+    *,
+    coalesced: bool = False,
+) -> Optional[tuple[str, bytes, str, Optional[str]]]:
+    """Read cached proxy image/thumb off the event loop."""
+    prefix = "HIT-COALESCED" if coalesced else "HIT"
+    if target_w and cache_thumb_bin and os.path.exists(cache_thumb_bin):
+        try:
+            with open(cache_thumb_bin, "rb") as tbf:
+                return ("thumb", tbf.read(), "image/webp", f"{prefix}-THUMB")
+        except Exception:
+            pass
+    if os.path.exists(cache_bin) and os.path.exists(cache_meta):
+        try:
+            with open(cache_meta, "r", encoding="utf-8") as mf:
+                meta = json.load(mf)
+            with open(cache_bin, "rb") as bf:
+                raw_bytes = bf.read()
+            if target_w and cache_thumb_bin:
+                thumb_bytes = _generate_thumbnail_webp_sync(raw_bytes, target_w)
+                if thumb_bytes:
+                    try:
+                        _atomic_write_bytes_unique(cache_thumb_bin, thumb_bytes)
+                    except Exception:
+                        pass
+                    return ("thumb", thumb_bytes, "image/webp", f"{prefix}-GENERATED-THUMB")
+            return ("orig", raw_bytes, meta.get("media_type", "image/jpeg"), meta.get("etag"))
+        except Exception as e:
+            if not coalesced:
+                logger.warning(f"[ProxyImage Cache] Falha ao ler cache {cache_bin}: {e}")
+    return None
+
+
+def _write_proxy_cache_sync(
+    cache_bin: str,
+    cache_meta: str,
+    raw_bytes: bytes,
+    meta_payload: dict[str, Any],
+    cache_thumb_bin: Optional[str] = None,
+    thumb_bytes: Optional[bytes] = None,
+) -> None:
+    _atomic_write_bytes_unique(cache_bin, raw_bytes)
+    _atomic_write_json_unique(cache_meta, meta_payload)
+    if cache_thumb_bin and thumb_bytes:
+        try:
+            _atomic_write_bytes_unique(cache_thumb_bin, thumb_bytes)
+        except Exception:
+            pass
+
+
+def _is_placeholder_image_size_sync(raw_bytes: bytes, blocked_sizes: tuple[tuple[int, int], ...]) -> bool:
+    try:
+        from PIL import Image as PILImage
+        with PILImage.open(io.BytesIO(raw_bytes)) as pim:
+            return pim.size in blocked_sizes
+    except Exception:
+        return False
+
+
 @app.get("/api/proxy-image")
 async def proxy_image(
     request: Request,
@@ -2278,24 +2457,16 @@ async def proxy_image(
     # Suporte a imagens salvas localmente via Upload Manual
     if url.startswith("local://albums/"):
         _assert_local_album_url_safe(url)
-        rel_fpath = url.replace("local://albums/", "").replace("\\", "/")
-        local_full = os.path.join(ALBUMS_DIR, rel_fpath.replace("/", os.sep))
-        local_full = str(resolve_existing_os_path(local_full))
-        if not os.path.exists(local_full):
-            local_full = str(resolve_existing_os_path(os.path.join(DATA_DIR, "albums", rel_fpath.replace("/", os.sep))))
-        if os.path.exists(local_full):
-            import mimetypes
-            mt, _ = mimetypes.guess_type(local_full)
-            mtime = os.path.getmtime(local_full)
-            etag = f'W/"{int(mtime)}-{os.path.getsize(local_full)}"'
-            if request.headers.get("if-none-match") == etag:
+        local_result = await asyncio.to_thread(_read_local_album_image_sync, url, request.headers.get("if-none-match"))
+        if local_result is not None:
+            not_modified, content, media_type, etag = local_result
+            if not_modified:
                 return Response(status_code=304, headers={"Cache-Control": "private, no-cache"})
-            resp_headers = {
-                "Cache-Control": "private, no-cache",
-                "ETag": etag,
-            }
-            with open(local_full, "rb") as f:
-                return Response(content=f.read(), media_type=mt or "image/jpeg", headers=resp_headers)
+            return Response(
+                content=content,
+                media_type=media_type,
+                headers={"Cache-Control": "private, no-cache", "ETag": etag},
+            )
         raise HTTPException(status_code=404, detail="Local image not found")
 
     if not url or not (url.startswith("http://") or url.startswith("https://")):
@@ -2321,36 +2492,12 @@ async def proxy_image(
     cache_meta = os.path.join(_IMAGE_CACHE_DIR, f"{url_hash}.meta.json")
     if_none_match = request.headers.get("if-none-match")
 
-    # 1.1 Se solicitou miniatura redimensionada, verifica cache de thumbnail pronto
-    if target_w and os.path.exists(cache_thumb_bin):
-        try:
-            with open(cache_thumb_bin, "rb") as tbf:
-                return _build_thumb_response(tbf.read(), url_hash, target_w, if_none_match, "HIT-THUMB")
-        except Exception:
-            pass
-
-    # 1.2 Se a imagem original existe em cache no disco, serve instantaneamente (0ms de rede)
-    if os.path.exists(cache_bin) and os.path.exists(cache_meta):
-        try:
-            with open(cache_meta, "r", encoding="utf-8") as mf:
-                meta = json.load(mf)
-            with open(cache_bin, "rb") as bf:
-                raw_bytes = bf.read()
-
-            # Se solicitou miniatura e ainda não estava em cache_thumb_bin, gera a partir do original em cache
-            if target_w:
-                thumb_bytes = await asyncio.to_thread(_generate_thumbnail_webp_sync, raw_bytes, target_w)
-                if thumb_bytes:
-                    try:
-                        with open(cache_thumb_bin, "wb") as tbf:
-                            tbf.write(thumb_bytes)
-                    except Exception:
-                        pass
-                    return _build_thumb_response(thumb_bytes, url_hash, target_w, if_none_match, "HIT-GENERATED-THUMB")
-
-            return _build_orig_response(raw_bytes, url_hash, meta.get("media_type", "image/jpeg"), if_none_match, "HIT", meta.get("etag"))
-        except Exception as e:
-            logger.warning(f"[ProxyImage Cache] Falha ao ler cache {url_hash}: {e}")
+    cache_hit = await asyncio.to_thread(_read_proxy_cache_hit_sync, cache_thumb_bin, cache_bin, cache_meta, target_w, coalesced=False)
+    if cache_hit is not None:
+        hit_kind, hit_bytes, hit_mime, hit_extra = cache_hit
+        if hit_kind == "thumb":
+            return _build_thumb_response(hit_bytes, url_hash, target_w, if_none_match, hit_extra or "HIT-THUMB")
+        return _build_orig_response(hit_bytes, url_hash, hit_mime, if_none_match, "HIT", hit_extra)
 
     # 2. In-Flight Request Coalescing (Single-Flight Pattern)
     # Se outra requisição concorrente já está baixando esse exato URL remoto, aguarda a conclusão dela
@@ -2362,31 +2509,12 @@ async def proxy_image(
             break
 
         # Ao acordar, a imagem já foi salva no cache de disco pelo download concluído!
-        if target_w and os.path.exists(cache_thumb_bin):
-            try:
-                with open(cache_thumb_bin, "rb") as tbf:
-                    return _build_thumb_response(tbf.read(), url_hash, target_w, if_none_match, "HIT-COALESCED-THUMB")
-            except Exception:
-                pass
-
-        if os.path.exists(cache_bin) and os.path.exists(cache_meta):
-            try:
-                with open(cache_meta, "r", encoding="utf-8") as mf:
-                    meta = json.load(mf)
-                with open(cache_bin, "rb") as bf:
-                    raw_bytes = bf.read()
-                if target_w:
-                    thumb_bytes = await asyncio.to_thread(_generate_thumbnail_webp_sync, raw_bytes, target_w)
-                    if thumb_bytes:
-                        try:
-                            with open(cache_thumb_bin, "wb") as tbf:
-                                tbf.write(thumb_bytes)
-                        except Exception:
-                            pass
-                        return _build_thumb_response(thumb_bytes, url_hash, target_w, if_none_match, "HIT-COALESCED-GENERATED-THUMB")
-                return _build_orig_response(raw_bytes, url_hash, meta.get("media_type", "image/jpeg"), if_none_match, "HIT-COALESCED", meta.get("etag"))
-            except Exception:
-                pass
+        coalesced_hit = await asyncio.to_thread(_read_proxy_cache_hit_sync, cache_thumb_bin, cache_bin, cache_meta, target_w, coalesced=True)
+        if coalesced_hit is not None:
+            hit_kind, hit_bytes, hit_mime, hit_extra = coalesced_hit
+            if hit_kind == "thumb":
+                return _build_thumb_response(hit_bytes, url_hash, target_w, if_none_match, hit_extra or "HIT-COALESCED-THUMB")
+            return _build_orig_response(hit_bytes, url_hash, hit_mime, if_none_match, "HIT-COALESCED", hit_extra)
         continue
 
     # 3. Este corrotina é o único baixador designado deste URL
@@ -2405,6 +2533,55 @@ async def proxy_image(
                 res.status_code,
             )
             return Response(status_code=410, headers={"Cache-Control": "private, max-age=300"})
+        if res.status_code == 404:
+            yt_fallbacks = _build_youtube_thumbnail_fallback_urls(url)
+            if yt_fallbacks:
+                for fb_url in yt_fallbacks:
+                    try:
+                        fb_res = await client.get(fb_url, headers=headers)
+                    except Exception as fb_exc:
+                        logger.debug("[ProxyImage] YouTube thumbnail fallback failed (%s): %s", fb_url, fb_exc)
+                        continue
+                    if fb_res.status_code != 200:
+                        continue
+                    fb_bytes = fb_res.content
+                    fb_ct = fb_res.headers.get("content-type", "")
+                    fb_valid, fb_mime = is_valid_image_response(200, fb_ct, fb_bytes)
+                    if not fb_valid:
+                        continue
+                    media_type = (fb_mime or fb_ct).lower()
+                    if fb_bytes.startswith((b'GIF87a', b'GIF89a')) or fb_url.lower().endswith(".gif"):
+                        media_type = "image/gif"
+                    elif b'WEBP' in fb_bytes[:32] or fb_url.lower().endswith(".webp"):
+                        media_type = "image/webp"
+                    elif not media_type or "octet-stream" in media_type:
+                        media_type = "image/jpeg"
+                    etag = fb_res.headers.get("etag") or f'"{url_hash}"'
+                    thumb_bytes = None
+                    if target_w and len(fb_bytes) > 100:
+                        thumb_bytes = await asyncio.to_thread(_generate_thumbnail_webp_sync, fb_bytes, target_w)
+                    meta_payload = {
+                        "media_type": media_type,
+                        "etag": etag,
+                        "created_at": time.time(),
+                        "fallback_url": fb_url,
+                    }
+                    try:
+                        await asyncio.to_thread(
+                            _write_proxy_cache_sync,
+                            cache_bin,
+                            cache_meta,
+                            fb_bytes,
+                            meta_payload,
+                            cache_thumb_bin,
+                            thumb_bytes,
+                        )
+                    except Exception as ce:
+                        logger.warning(f"[ProxyImage Cache] Erro ao gravar fallback cache para {url_hash}: {ce}")
+                    if thumb_bytes:
+                        return _build_thumb_response(thumb_bytes, url_hash, target_w, if_none_match, "MISS-YT-FALLBACK-THUMB")
+                    return _build_orig_response(fb_bytes, url_hash, media_type, if_none_match, "MISS-YT-FALLBACK", etag)
+                return Response(status_code=404, headers={"Cache-Control": "private, max-age=300"})
         if res.status_code in (200, 401, 403):
             raw_bytes = res.content if res.status_code == 200 else b""
             header_ct = res.headers.get("content-type", "")
@@ -2420,13 +2597,11 @@ async def proxy_image(
                 len(raw_bytes) < 25000 and any(sig in raw_bytes[:8192].lower() for sig in generic_err_sigs)
             )
             if not is_hotlink_err and len(raw_bytes) < 25000:
-                try:
-                    from PIL import Image as PILImage
-                    with PILImage.open(io.BytesIO(raw_bytes)) as pim:
-                        if pim.size in [(400, 300), (300, 250), (450, 300)]:
-                            is_hotlink_err = True
-                except Exception:
-                    pass
+                is_hotlink_err = await asyncio.to_thread(
+                    _is_placeholder_image_size_sync,
+                    raw_bytes,
+                    ((400, 300), (300, 250), (450, 300)),
+                )
 
             if is_hotlink_err:
                 logger.warning(f"[ProxyImage] Bloqueio/resposta inválida detectada ({res.status_code}) para {url}. Tentando fallbacks universais...")
@@ -2456,13 +2631,11 @@ async def proxy_image(
                                 len(raw_retry) < 25000 and any(sig in retry_lead for sig in generic_err_sigs)
                             )
                             if not retry_is_err and len(raw_retry) < 25000:
-                                try:
-                                    from PIL import Image as PILImage
-                                    with PILImage.open(io.BytesIO(raw_retry)) as pim:
-                                        if pim.size in [(400, 300), (300, 250)]:
-                                            retry_is_err = True
-                                except Exception:
-                                    pass
+                                retry_is_err = await asyncio.to_thread(
+                                    _is_placeholder_image_size_sync,
+                                    raw_retry,
+                                    ((400, 300), (300, 250)),
+                                )
                             if not retry_is_err and retry_valid:
                                 raw_bytes = raw_retry
                                 res = res_retry
@@ -2487,33 +2660,26 @@ async def proxy_image(
 
             # Grava a imagem ORIGINAL integra no cache_bin (sem truncamento/sem redimensionar o original)
             etag = res.headers.get("etag") or f'"{url_hash}"'
+            thumb_bytes = None
+            if target_w and len(raw_bytes) > 100:
+                thumb_bytes = await asyncio.to_thread(_generate_thumbnail_webp_sync, raw_bytes, target_w)
             if not is_hotlink_err:
+                meta_payload = {"media_type": media_type, "etag": etag, "created_at": time.time()}
                 try:
-                    os.makedirs(_IMAGE_CACHE_DIR, exist_ok=True)
-                    temp_bin = os.path.join(_IMAGE_CACHE_DIR, f"{url_hash}.tmp")
-                    with open(temp_bin, "wb") as bf:
-                        bf.write(raw_bytes)
-                    os.replace(temp_bin, cache_bin)
-
-                    temp_meta = os.path.join(_IMAGE_CACHE_DIR, f"{url_hash}.meta.tmp")
-                    with open(temp_meta, "w", encoding="utf-8") as mf:
-                        json.dump({"media_type": media_type, "etag": etag, "created_at": time.time()}, mf)
-                    os.replace(temp_meta, cache_meta)
+                    await asyncio.to_thread(
+                        _write_proxy_cache_sync,
+                        cache_bin,
+                        cache_meta,
+                        raw_bytes,
+                        meta_payload,
+                        cache_thumb_bin,
+                        thumb_bytes,
+                    )
                 except Exception as ce:
                     logger.warning(f"[ProxyImage Cache] Erro ao gravar cache para {url_hash}: {ce}")
 
-            # Se solicitou miniatura, redimensiona via worker assincrono sem bloquear o event loop
-            if target_w and len(raw_bytes) > 100:
-                thumb_bytes = await asyncio.to_thread(_generate_thumbnail_webp_sync, raw_bytes, target_w)
-                if thumb_bytes:
-                    try:
-                        temp_thumb = f"{cache_thumb_bin}.tmp"
-                        with open(temp_thumb, "wb") as tbf:
-                            tbf.write(thumb_bytes)
-                        os.replace(temp_thumb, cache_thumb_bin)
-                    except Exception:
-                        pass
-                    return _build_thumb_response(thumb_bytes, url_hash, target_w, if_none_match, "MISS-THUMB")
+            if thumb_bytes:
+                return _build_thumb_response(thumb_bytes, url_hash, target_w, if_none_match, "MISS-THUMB")
 
             return _build_orig_response(raw_bytes, url_hash, media_type, if_none_match, "MISS", etag)
         raise HTTPException(status_code=res.status_code, detail="Remote server error")
@@ -7262,7 +7428,7 @@ async def repair_all_album_covers():
     safe_locked = safety.is_enabled()
     repaired_count = 0
     total_visible = 0
-    for sid, alb in _completed_albums.items():
+    for sid, alb in tuple(_completed_albums.items()):
         if safe_locked and safety.classify_album(_album_to_safety_dict(alb, sid)).is_nsfw:
             continue
         total_visible += 1
@@ -7353,7 +7519,7 @@ def _get_all_album_folders_with_counts() -> tuple[List[Dict[str, Any]], int]:
 
     raw_by_folder: Dict[str, List[Dict[str, Any]]] = {}
     all_album_dicts: List[Dict[str, Any]] = []
-    for aid, alb in _completed_albums.items():
+    for aid, alb in tuple(_completed_albums.items()):
         alb_dict = _album_to_safety_dict(alb, aid)
         alb_folder = str(alb_dict.get("folder") or "Geral").strip() or "Geral"
         raw_by_folder.setdefault(alb_folder, []).append(alb_dict)
@@ -7418,7 +7584,12 @@ class MoveAlbumsRequest(BaseModel):
 @app.get("/api/albums/folders")
 async def get_album_folders():
     """Lists all album folders with current album counts and overall album total."""
-    folders, total = _get_all_album_folders_with_counts()
+    def _run():
+        from . import connector_registry
+        with connector_registry.use_connector_bundle():
+            return _get_all_album_folders_with_counts()
+
+    folders, total = await asyncio.to_thread(_run)
     return {"folders": folders, "total_albums": total}
 
 
@@ -7428,11 +7599,17 @@ async def create_album_folder(req: CreateAlbumFolderRequest):
     clean = req.name.strip()
     if not clean:
         raise HTTPException(status_code=400, detail="Folder name cannot be empty.")
-    safety = get_content_safety_service()
-    if safety.is_enabled() and safety.classify_album_folder(clean, []).is_nsfw:
-        raise_safe_mode_blocked("album_folder_nsfw")
-    _ensure_album_folder_exists(clean)
-    folders, total = _get_all_album_folders_with_counts()
+
+    def _run():
+        from . import connector_registry
+        with connector_registry.use_connector_bundle():
+            safety = get_content_safety_service()
+            if safety.is_enabled() and safety.classify_album_folder(clean, []).is_nsfw:
+                raise_safe_mode_blocked("album_folder_nsfw")
+            _ensure_album_folder_exists(clean)
+            return _get_all_album_folders_with_counts()
+
+    folders, total = await asyncio.to_thread(_run)
     return {"success": True, "folders": folders, "total_albums": total}
 
 
@@ -7442,7 +7619,7 @@ def _partition_album_folder_safety(folder_name: str):
     matching_dicts: List[Dict[str, Any]] = []
     sfw_ids: List[str] = []
     nsfw_ids: List[str] = []
-    for aid, alb in _completed_albums.items():
+    for aid, alb in tuple(_completed_albums.items()):
         curr_folder = str(
             getattr(alb, "folder", None)
             or (alb.metadata.get("folder") if isinstance(alb.metadata, dict) else None)
@@ -7469,42 +7646,47 @@ async def rename_album_folder(req: RenameAlbumFolderRequest):
     if old_name.lower() == "geral":
         raise HTTPException(status_code=400, detail="The 'General' folder cannot be renamed.")
 
-    safety, folder_verdict, sfw_ids, nsfw_ids = _partition_album_folder_safety(old_name)
-    preserve_hidden_mixed = False
-    if safety.is_enabled() and (folder_verdict.is_nsfw or nsfw_ids):
-        if not sfw_ids or folder_verdict.is_nsfw:
-            raise_safe_mode_locked("album_folder_locked")
-        if safety.get_policies().mixed_container_delete_policy == "block_while_locked":
-            raise_safe_mode_locked("mixed_container_locked")
-        preserve_hidden_mixed = True
+    def _run():
+        from . import connector_registry
+        with connector_registry.use_connector_bundle():
+            safety, folder_verdict, sfw_ids, nsfw_ids = _partition_album_folder_safety(old_name)
+            preserve_hidden_mixed = False
+            if safety.is_enabled() and (folder_verdict.is_nsfw or nsfw_ids):
+                if not sfw_ids or folder_verdict.is_nsfw:
+                    raise_safe_mode_locked("album_folder_locked")
+                if safety.get_policies().mixed_container_delete_policy == "block_while_locked":
+                    raise_safe_mode_locked("mixed_container_locked")
+                preserve_hidden_mixed = True
 
-    custom = _load_custom_album_folders()
-    if preserve_hidden_mixed:
-        if new_name not in custom:
-            custom.append(new_name)
-    else:
-        custom = [new_name if f == old_name else f for f in custom]
-        if new_name not in custom:
-            custom.append(new_name)
-    _save_custom_album_folders(custom)
+            custom = _load_custom_album_folders()
+            if preserve_hidden_mixed:
+                if new_name not in custom:
+                    custom.append(new_name)
+            else:
+                custom = [new_name if f == old_name else f for f in custom]
+                if new_name not in custom:
+                    custom.append(new_name)
+            _save_custom_album_folders(custom)
 
-    now_ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
-    target_ids = sfw_ids if preserve_hidden_mixed else (sfw_ids + nsfw_ids)
-    for aid in target_ids:
-        alb = _completed_albums.get(aid)
-        if not alb:
-            continue
-        alb.folder = new_name
-        alb.updated_at = now_ts
-        if isinstance(alb.metadata, dict):
-            alb.metadata["folder"] = new_name
-            alb.metadata["updated_at"] = now_ts
-        _save_album_to_disk(aid, alb)
+            now_ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+            target_ids = sfw_ids if preserve_hidden_mixed else (sfw_ids + nsfw_ids)
+            for aid in target_ids:
+                alb = _completed_albums.get(aid)
+                if not alb:
+                    continue
+                alb.folder = new_name
+                alb.updated_at = now_ts
+                if isinstance(alb.metadata, dict):
+                    alb.metadata["folder"] = new_name
+                    alb.metadata["updated_at"] = now_ts
+                _save_album_to_disk(aid, alb)
 
-    if not preserve_hidden_mixed:
-        safety.migrate_folder_override("albumFolders", old_name, new_name)
+            if not preserve_hidden_mixed:
+                safety.migrate_folder_override("albumFolders", old_name, new_name)
 
-    folders, total = _get_all_album_folders_with_counts()
+            return _get_all_album_folders_with_counts()
+
+    folders, total = await asyncio.to_thread(_run)
     return {"success": True, "folders": folders, "total_albums": total}
 
 
@@ -7517,33 +7699,38 @@ async def delete_album_folder(req: DeleteAlbumFolderRequest):
     if folder_name.lower() == "geral":
         raise HTTPException(status_code=400, detail="The 'General' folder cannot be deleted.")
 
-    safety, folder_verdict, sfw_ids, nsfw_ids = _partition_album_folder_safety(folder_name)
-    preserve_hidden_mixed = False
-    if safety.is_enabled() and (folder_verdict.is_nsfw or nsfw_ids):
-        if not sfw_ids or folder_verdict.is_nsfw:
-            raise_safe_mode_locked("album_folder_locked")
-        if safety.get_policies().mixed_container_delete_policy == "block_while_locked":
-            raise_safe_mode_locked("mixed_container_locked")
-        preserve_hidden_mixed = True
+    def _run():
+        from . import connector_registry
+        with connector_registry.use_connector_bundle():
+            safety, folder_verdict, sfw_ids, nsfw_ids = _partition_album_folder_safety(folder_name)
+            preserve_hidden_mixed = False
+            if safety.is_enabled() and (folder_verdict.is_nsfw or nsfw_ids):
+                if not sfw_ids or folder_verdict.is_nsfw:
+                    raise_safe_mode_locked("album_folder_locked")
+                if safety.get_policies().mixed_container_delete_policy == "block_while_locked":
+                    raise_safe_mode_locked("mixed_container_locked")
+                preserve_hidden_mixed = True
 
-    custom = _load_custom_album_folders()
-    custom = [f for f in custom if f != folder_name]
-    _save_custom_album_folders(custom)
+            custom = _load_custom_album_folders()
+            custom = [f for f in custom if f != folder_name]
+            _save_custom_album_folders(custom)
 
-    now_ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
-    target_ids = sfw_ids if preserve_hidden_mixed else (sfw_ids + nsfw_ids)
-    for aid in target_ids:
-        alb = _completed_albums.get(aid)
-        if not alb:
-            continue
-        alb.folder = "Geral"
-        alb.updated_at = now_ts
-        if isinstance(alb.metadata, dict):
-            alb.metadata["folder"] = "Geral"
-            alb.metadata["updated_at"] = now_ts
-        _save_album_to_disk(aid, alb)
+            now_ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+            target_ids = sfw_ids if preserve_hidden_mixed else (sfw_ids + nsfw_ids)
+            for aid in target_ids:
+                alb = _completed_albums.get(aid)
+                if not alb:
+                    continue
+                alb.folder = "Geral"
+                alb.updated_at = now_ts
+                if isinstance(alb.metadata, dict):
+                    alb.metadata["folder"] = "Geral"
+                    alb.metadata["updated_at"] = now_ts
+                _save_album_to_disk(aid, alb)
 
-    folders, total = _get_all_album_folders_with_counts()
+            return _get_all_album_folders_with_counts()
+
+    folders, total = await asyncio.to_thread(_run)
     return {"success": True, "folders": folders, "total_albums": total}
 
 
@@ -7554,31 +7741,37 @@ async def move_albums(req: MoveAlbumsRequest):
     if not req.album_ids:
         raise HTTPException(status_code=400, detail="No albums selected.")
 
-    _load_albums_from_disk()
-    safety = get_content_safety_service()
-    if safety.is_enabled():
-        if safety.classify_album_folder(target, []).is_nsfw:
-            raise_safe_mode_blocked("album_folder_nsfw")
-        for aid in req.album_ids:
-            alb = _completed_albums.get(aid)
-            if alb and safety.classify_album(_album_to_safety_dict(alb, aid)).is_nsfw:
-                raise_safe_mode_blocked("album_nsfw")
+    def _run():
+        from . import connector_registry
+        with connector_registry.use_connector_bundle():
+            _load_albums_from_disk()
+            safety = get_content_safety_service()
+            if safety.is_enabled():
+                if safety.classify_album_folder(target, []).is_nsfw:
+                    raise_safe_mode_blocked("album_folder_nsfw")
+                for aid in req.album_ids:
+                    alb = _completed_albums.get(aid)
+                    if alb and safety.classify_album(_album_to_safety_dict(alb, aid)).is_nsfw:
+                        raise_safe_mode_blocked("album_nsfw")
 
-    _ensure_album_folder_exists(target)
-    moved_count = 0
-    now_ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
-    for aid in req.album_ids:
-        alb = _completed_albums.get(aid)
-        if alb:
-            alb.folder = target
-            alb.updated_at = now_ts
-            if isinstance(alb.metadata, dict):
-                alb.metadata["folder"] = target
-                alb.metadata["updated_at"] = now_ts
-            _save_album_to_disk(aid, alb)
-            moved_count += 1
+            _ensure_album_folder_exists(target)
+            moved_count = 0
+            now_ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+            for aid in req.album_ids:
+                alb = _completed_albums.get(aid)
+                if alb:
+                    alb.folder = target
+                    alb.updated_at = now_ts
+                    if isinstance(alb.metadata, dict):
+                        alb.metadata["folder"] = target
+                        alb.metadata["updated_at"] = now_ts
+                    _save_album_to_disk(aid, alb)
+                    moved_count += 1
 
-    folders, total = _get_all_album_folders_with_counts()
+            folders, _total = _get_all_album_folders_with_counts()
+            return moved_count, folders
+
+    moved_count, folders = await asyncio.to_thread(_run)
     return {"success": True, "moved": moved_count, "target_folder": target, "folders": folders}
 
 
@@ -10988,7 +11181,7 @@ def _offline_photo_manifest(session_id: str):
             if not album_is_nsfw and folder and not is_generic_folder(folder) and hasattr(safety, "classify_album_folder"):
                 same_folder = [
                     _album_to_safety_dict(a, k)
-                    for k, a in _completed_albums.items()
+                    for k, a in tuple(_completed_albums.items())
                     if str(getattr(a, "folder", None) or (a.metadata.get("folder") if isinstance(a.metadata, dict) else None) or "Geral").strip().casefold() == folder.casefold()
                 ]
                 album_is_nsfw = bool(
@@ -11156,18 +11349,21 @@ async def get_offline_photo_album_image(session_id: str, photo_id: str, revision
     async def _fetch_following_safe_redirects(client: httpx.AsyncClient, start_url: str, req_headers: dict):
         current_url = start_url
         current_headers = dict(req_headers)
+        redirect_hops: list[str] = []
         for _ in range(6):
             res = await client.get(current_url, headers=current_headers, follow_redirects=False)
             if res.status_code not in (301, 302, 303, 307, 308):
-                return res
+                return res, current_url, redirect_hops
             location = (res.headers.get("Location") or res.headers.get("location") or "").strip()
             if not location:
-                return res
+                return res, current_url, redirect_hops
             next_url = urllib.parse.urljoin(current_url, location)
             if not next_url.startswith(("http://", "https://")):
                 raise HTTPException(502, "offline_photo_original_unavailable")
             if safe_enabled and callable(classify_url) and classify_url(next_url, allow_safe_asset_rescue=True).is_nsfw:
                 raise_safe_mode_blocked("album_nsfw")
+            if next_url not in redirect_hops:
+                redirect_hops.append(next_url)
             if urllib.parse.urlsplit(next_url).netloc.lower() != urllib.parse.urlsplit(current_url).netloc.lower():
                 current_headers.pop("Origin", None)
             current_url = next_url
@@ -11188,6 +11384,20 @@ async def get_offline_photo_album_image(session_id: str, photo_id: str, revision
                         try:
                             with open(cache_meta, "r", encoding="utf-8") as mf:
                                 meta = json.load(mf)
+                            if safe_enabled and callable(classify_url):
+                                cached_targets: list[str] = []
+                                for k in ("final_url", "fallback_url"):
+                                    v = meta.get(k)
+                                    if isinstance(v, str) and v.startswith(("http://", "https://")):
+                                        cached_targets.append(v)
+                                raw_hops = meta.get("redirect_urls")
+                                if isinstance(raw_hops, list):
+                                    for hop in raw_hops:
+                                        if isinstance(hop, str) and hop.startswith(("http://", "https://")):
+                                            cached_targets.append(hop)
+                                for cand_url in cached_targets:
+                                    if classify_url(cand_url, allow_safe_asset_rescue=True).is_nsfw:
+                                        raise_safe_mode_blocked("album_nsfw")
                             with open(cache_bin, "rb") as bf:
                                 cached_bytes = bf.read()
                             cached_valid, cached_mime = _is_usable_image(
@@ -11197,11 +11407,21 @@ async def get_offline_photo_album_image(session_id: str, photo_id: str, revision
                             )
                             if cached_valid:
                                 return Response(cached_bytes, media_type=cached_mime or "application/octet-stream")
+                        except (SafeModeBlockedError, SafeModeLockedError):
+                            raise
                         except Exception:
                             return None
                     return None
 
-                def _write_cached_original(target_url: str, raw_bytes: bytes, media_type: str, etag: str) -> None:
+                def _write_cached_original(
+                    target_url: str,
+                    raw_bytes: bytes,
+                    media_type: str,
+                    etag: str,
+                    *,
+                    final_url: Optional[str] = None,
+                    redirect_urls: Optional[list[str]] = None,
+                ) -> None:
                     h = hashlib.sha256(target_url.encode("utf-8")).hexdigest()
                     cache_bin = os.path.join(_IMAGE_CACHE_DIR, f"{h}.bin")
                     cache_meta = os.path.join(_IMAGE_CACHE_DIR, f"{h}.meta.json")
@@ -11209,13 +11429,22 @@ async def get_offline_photo_album_image(session_id: str, photo_id: str, revision
                     nonce = uuid.uuid4().hex
                     temp_bin = os.path.join(_IMAGE_CACHE_DIR, f"{h}.{pid}.{nonce}.bin.tmp")
                     temp_meta = os.path.join(_IMAGE_CACHE_DIR, f"{h}.{pid}.{nonce}.meta.tmp")
+                    meta_payload: dict[str, Any] = {
+                        "media_type": media_type,
+                        "etag": etag,
+                        "created_at": time.time(),
+                    }
+                    if final_url and final_url != target_url:
+                        meta_payload["final_url"] = final_url
+                    if redirect_urls:
+                        meta_payload["redirect_urls"] = list(redirect_urls)
                     try:
                         os.makedirs(_IMAGE_CACHE_DIR, exist_ok=True)
                         with open(temp_bin, "wb") as bf:
                             bf.write(raw_bytes)
                         _atomic_replace_with_retry(temp_bin, cache_bin)
                         with open(temp_meta, "w", encoding="utf-8") as mf:
-                            json.dump({"media_type": media_type, "etag": etag, "created_at": time.time()}, mf)
+                            json.dump(meta_payload, mf)
                         _atomic_replace_with_retry(temp_meta, cache_meta)
                     except Exception as exc:
                         logger.warning("offline_photo_cache_write_skipped hash=%s err=%s", h[:12], exc)
@@ -11268,6 +11497,8 @@ async def get_offline_photo_album_image(session_id: str, photo_id: str, revision
                             header_attempts.append(retry_hdrs)
 
                         result = None
+                        result_final_url: Optional[str] = None
+                        result_redirect_hops: list[str] = []
                         valid = False
                         media_type = ""
                         last_exc = None
@@ -11277,7 +11508,7 @@ async def get_offline_photo_album_image(session_id: str, photo_id: str, revision
                             # before rotating anti-hotlink headers.
                             while True:
                                 try:
-                                    candidate = await _fetch_following_safe_redirects(client, url, attempt_hdrs)
+                                    candidate, cand_final_url, cand_hops = await _fetch_following_safe_redirects(client, url, attempt_hdrs)
                                 except httpx.TimeoutException as exc:
                                     last_exc = exc
                                     if transient_retries_used < 1:
@@ -11285,6 +11516,8 @@ async def get_offline_photo_album_image(session_id: str, photo_id: str, revision
                                         await asyncio.sleep(0.35)
                                         continue
                                     candidate = None
+                                    cand_final_url = None
+                                    cand_hops = []
                                     break
                                 except httpx.RequestError as exc:
                                     last_exc = exc
@@ -11293,6 +11526,8 @@ async def get_offline_photo_album_image(session_id: str, photo_id: str, revision
                                         await asyncio.sleep(0.35)
                                         continue
                                     candidate = None
+                                    cand_final_url = None
+                                    cand_hops = []
                                     break
                                 if candidate.status_code in (500, 502, 503, 504) and transient_retries_used < 1:
                                     transient_retries_used += 1
@@ -11309,6 +11544,8 @@ async def get_offline_photo_album_image(session_id: str, photo_id: str, revision
                                 candidate.content if candidate.status_code == 200 else b"",
                             )
                             result = candidate
+                            result_final_url = cand_final_url
+                            result_redirect_hops = cand_hops
                             valid = cand_valid
                             media_type = cand_mime
                             if candidate.status_code == 200 and cand_valid:
@@ -11405,7 +11642,15 @@ async def get_offline_photo_album_image(session_id: str, photo_id: str, revision
                         if fresh["revision"] != revision:
                             raise HTTPException(409, "offline_photo_manifest_changed")
                         # Write-through cache so "Try again" never redownloads already-fetched originals.
-                        await asyncio.to_thread(_write_cached_original, url, result.content, resolved_mime, etag)
+                        await asyncio.to_thread(
+                            _write_cached_original,
+                            url,
+                            result.content,
+                            resolved_mime,
+                            etag,
+                            final_url=result_final_url,
+                            redirect_urls=result_redirect_hops,
+                        )
                         response = Response(result.content, media_type=resolved_mime)
                         response.headers["Cache-Control"] = "private, no-store"
                         return response
@@ -14464,16 +14709,21 @@ async def trash_duplicate_video(scan_id: str, video_id: str):
 @app.post("/api/videos/sync")
 async def sync_videos_endpoint():
     """Triggers disk scan, HF metadata sync, and asynchronous thumbnail healing for all videos missing thumbnails."""
-    try:
-        video_service.restore_metadata_from_hf()
-    except Exception as e:
-        logger.warning(f"Error syncing HF metadata in videos endpoint: {e}")
-    video_service.auto_heal_all_thumbnails(background=True)
-    return {
-        "success": True,
-        "videos": video_service.list_all_videos(),
-        "folders": video_service.list_folders()
-    }
+    def _run():
+        from . import connector_registry
+        try:
+            video_service.restore_metadata_from_hf()
+        except Exception as e:
+            logger.warning(f"Error syncing HF metadata in videos endpoint: {e}")
+        video_service.auto_heal_all_thumbnails(background=True)
+        with connector_registry.use_connector_bundle():
+            return {
+                "success": True,
+                "videos": video_service.list_all_videos(),
+                "folders": video_service.list_folders()
+            }
+
+    return await asyncio.to_thread(_run)
 
 
 @app.post("/api/videos/upload")
@@ -14666,108 +14916,113 @@ async def get_storage_analytics():
     - Streaming Remoto (URLs externas sem download)
     - Álbuns e Fotos
     """
-    import shutil
-    from src.server.video_service import cloud_storage
+    def _compute():
+        import shutil
+        from . import connector_registry
+        from src.server.video_service import cloud_storage
 
-    # 1. Hugging Face Cloud Stats
-    try:
-        cloud_stats = dict(cloud_storage.get_storage_stats())
-        cloud_stats.pop("files", None)
-    except Exception as e:
-        cloud_stats = {
-            "is_connected": False,
-            "provider": "Hugging Face Hub (Dataset LFS)",
-            "repo_id": cloud_storage.repo_id or "album-data",
-            "total_bytes_used": 0,
-            "max_bytes_limit": cloud_storage.max_cloud_bytes,
-            "used_percentage": 0.0,
-            "files_count": 0,
-            "files": [],
-            "error": str(e)
+        # 1. Hugging Face Cloud Stats
+        try:
+            cloud_stats = dict(cloud_storage.get_storage_stats())
+            cloud_stats.pop("files", None)
+        except Exception as e:
+            cloud_stats = {
+                "is_connected": False,
+                "provider": "Hugging Face Hub (Dataset LFS)",
+                "repo_id": cloud_storage.repo_id or "album-data",
+                "total_bytes_used": 0,
+                "max_bytes_limit": cloud_storage.max_cloud_bytes,
+                "used_percentage": 0.0,
+                "files_count": 0,
+                "files": [],
+                "error": str(e)
+            }
+
+        with connector_registry.use_connector_bundle():
+            # 2. Local PC Hard Drive & App Local Data Stats
+            try:
+                all_videos = video_service.list_all_videos()
+            except Exception:
+                all_videos = []
+
+            local_videos_bytes = 0
+            local_videos_count = 0
+            stream_only_count = 0
+            huggingface_count = 0
+
+            for v in all_videos:
+                loc = v.get("storage_location", "local")
+                sz = v.get("file_size_bytes") or 0
+                if loc in ("render_local", "local"):
+                    local_videos_bytes += sz
+                    local_videos_count += 1
+                elif loc == "stream_url":
+                    stream_only_count += 1
+                elif loc == "huggingface":
+                    huggingface_count += 1
+
+            # Local disk usage (drive C: / host drive)
+            try:
+                total_drive, used_drive, free_drive = shutil.disk_usage(DATA_DIR)
+                drive_letter = os.path.splitdrive(os.path.abspath(DATA_DIR))[0] or "C:"
+            except Exception:
+                total_drive, used_drive, free_drive = 0, 0, 0
+                drive_letter = "C:"
+
+            cache_bytes, cache_files = _get_image_cache_stats()
+            total_app_local_bytes = local_videos_bytes + cache_bytes
+
+            # 3. Photo Albums Stats
+            try:
+                _load_albums_from_disk()
+                safety = get_content_safety_service()
+                safe_locked = safety.is_enabled()
+                visible_albums = [
+                    a for sid, a in tuple(_completed_albums.items())
+                    if not (safe_locked and safety.classify_album(_album_to_safety_dict(a, sid)).is_nsfw)
+                ]
+                total_albums = len(visible_albums)
+                total_photos = sum(len(a.images) for a in visible_albums)
+                total_photos_bytes = sum(sum((img.file_size or 0) for img in a.images) for a in visible_albums)
+            except Exception:
+                total_albums = 0
+                total_photos = 0
+                total_photos_bytes = 0
+
+        return {
+            "cloud_huggingface": {
+                **cloud_stats,
+                "app_recorded_videos": huggingface_count
+            },
+            "local_storage": {
+                "total_app_bytes": total_app_local_bytes,
+                "videos_bytes": local_videos_bytes,
+                "videos_count": local_videos_count,
+                "cache_bytes": cache_bytes,
+                "cache_files_count": cache_files,
+                "drive_letter": drive_letter,
+                "drive_total_bytes": total_drive,
+                "drive_used_bytes": used_drive,
+                "drive_free_bytes": free_drive,
+                "drive_used_percentage": round((used_drive / total_drive * 100), 1) if total_drive > 0 else 0.0,
+                "is_low_space": (free_drive / (1024**3)) < 30.0 if total_drive > 0 else False
+            },
+            "render_local": {
+                "total_bytes_used": local_videos_bytes,
+                "videos_count": local_videos_count,
+                "is_overflow_risk": False
+            },
+            "stream_only": {
+                "videos_count": stream_only_count
+            },
+            "albums": {
+                "total_albums": total_albums,
+                "total_photos": total_photos,
+                "total_size_bytes": total_photos_bytes
+            }
         }
 
-    # 2. Local PC Hard Drive & App Local Data Stats
-    try:
-        all_videos = video_service.list_all_videos()
-    except Exception:
-        all_videos = []
-
-    local_videos_bytes = 0
-    local_videos_count = 0
-    stream_only_count = 0
-    huggingface_count = 0
-
-    for v in all_videos:
-        loc = v.get("storage_location", "local")
-        sz = v.get("file_size_bytes") or 0
-        if loc in ("render_local", "local"):
-            local_videos_bytes += sz
-            local_videos_count += 1
-        elif loc == "stream_url":
-            stream_only_count += 1
-        elif loc == "huggingface":
-            huggingface_count += 1
-
-    # Local disk usage (drive C: / host drive)
-    try:
-        total_drive, used_drive, free_drive = shutil.disk_usage(DATA_DIR)
-        drive_letter = os.path.splitdrive(os.path.abspath(DATA_DIR))[0] or "C:"
-    except Exception:
-        total_drive, used_drive, free_drive = 0, 0, 0
-        drive_letter = "C:"
-
-    cache_bytes, cache_files = _get_image_cache_stats()
-    total_app_local_bytes = local_videos_bytes + cache_bytes
-
-    # 3. Photo Albums Stats
-    try:
-        _load_albums_from_disk()
-        safety = get_content_safety_service()
-        safe_locked = safety.is_enabled()
-        visible_albums = [
-            a for sid, a in _completed_albums.items()
-            if not (safe_locked and safety.classify_album(_album_to_safety_dict(a, sid)).is_nsfw)
-        ]
-        total_albums = len(visible_albums)
-        total_photos = sum(len(a.images) for a in visible_albums)
-        total_photos_bytes = sum(sum((img.file_size or 0) for img in a.images) for a in visible_albums)
-    except Exception:
-        total_albums = 0
-        total_photos = 0
-        total_photos_bytes = 0
-
-    return {
-        "cloud_huggingface": {
-            **cloud_stats,
-            "app_recorded_videos": huggingface_count
-        },
-        "local_storage": {
-            "total_app_bytes": total_app_local_bytes,
-            "videos_bytes": local_videos_bytes,
-            "videos_count": local_videos_count,
-            "cache_bytes": cache_bytes,
-            "cache_files_count": cache_files,
-            "drive_letter": drive_letter,
-            "drive_total_bytes": total_drive,
-            "drive_used_bytes": used_drive,
-            "drive_free_bytes": free_drive,
-            "drive_used_percentage": round((used_drive / total_drive * 100), 1) if total_drive > 0 else 0.0,
-            "is_low_space": (free_drive / (1024**3)) < 30.0 if total_drive > 0 else False
-        },
-        "render_local": {
-            "total_bytes_used": local_videos_bytes,
-            "videos_count": local_videos_count,
-            "is_overflow_risk": False
-        },
-        "stream_only": {
-            "videos_count": stream_only_count
-        },
-        "albums": {
-            "total_albums": total_albums,
-            "total_photos": total_photos,
-            "total_size_bytes": total_photos_bytes
-        }
-    }
+    return await asyncio.to_thread(_compute)
 
 
 @app.post("/api/albums/upload")
@@ -15813,7 +16068,7 @@ async def _resolve_album_video_smart_highlight(video_id: str, force: bool = Fals
         _load_albums_from_disk()
 
     matched_album = None
-    for s_id, alb in _completed_albums.items():
+    for s_id, alb in tuple(_completed_albums.items()):
         if s_id == video_id or getattr(alb, "album_id", None) == video_id or video_id.startswith(f"img-{s_id}"):
             matched_album = (s_id, alb)
             break
@@ -15986,16 +16241,37 @@ class TrashBatchRequest(BaseModel):
 @app.get("/api/trash")
 async def get_trash_items():
     """Lists all items in the Trash Bin and summary stats."""
-    return {
-        "items": trash_service.list_all_items(),
-        "stats": trash_service.get_stats()
-    }
+    def _run():
+        from . import connector_registry
+        with connector_registry.use_connector_bundle():
+            items = trash_service.list_all_items()
+        photos_count = sum(1 for i in items if i.get("type") == "photo")
+        videos_count = sum(1 for i in items if i.get("type") == "video")
+        albums_count = sum(1 for i in items if i.get("type") == "album")
+        total_size = sum(i.get("file_size_bytes", 0) for i in items)
+        return {
+            "items": items,
+            "stats": {
+                "total_items": len(items),
+                "photos_count": photos_count,
+                "videos_count": videos_count,
+                "albums_count": albums_count,
+                "total_size_bytes": total_size,
+            },
+        }
+
+    return await asyncio.to_thread(_run)
 
 
 @app.get("/api/trash/stats")
 async def get_trash_stats():
     """Returns Trash Bin statistics."""
-    return trash_service.get_stats()
+    def _run():
+        from . import connector_registry
+        with connector_registry.use_connector_bundle():
+            return trash_service.get_stats()
+
+    return await asyncio.to_thread(_run)
 
 
 @app.get("/api/trash/videos/{trash_id}/stream")
@@ -16150,7 +16426,12 @@ from .content_safety_service import (
     get_content_safety_service,
     register_global_state_change_hook,
 )
-from .os_file_hider import clear_os_hidden_before_write, reconcile_os_hidden_files, resolve_existing_os_path
+from .os_file_hider import (
+    clear_os_hidden_before_write,
+    reconcile_os_hidden_files,
+    reconcile_os_hidden_targets,
+    resolve_existing_os_path,
+)
 
 app.include_router(content_safety_router)
 
@@ -16185,7 +16466,7 @@ def _load_creator_folder_map() -> dict[str, str]:
     return mapping
 
 
-def _flush_all_safety_caches() -> None:
+def _flush_all_safety_caches(*, preserve_connectors: bool = False) -> None:
     global _summaries_dirty, _cached_album_summaries
     with _album_response_lock:
         _cached_album_summaries = []
@@ -16196,6 +16477,12 @@ def _flush_all_safety_caches() -> None:
             _album_response_cache._size = 0
     _qualities_cache.clear()
     _multi_album_preview_cache.clear()
+    try:
+        svc = get_content_safety_service()
+        if hasattr(svc, "clear_safe_asset_allowlist"):
+            svc.clear_safe_asset_allowlist()
+    except Exception:
+        pass
     try:
         from .video_session_cache import clear_video_session_cache
         clear_video_session_cache()
@@ -16247,11 +16534,12 @@ def _flush_all_safety_caches() -> None:
                     obj.clear()
         except Exception:
             pass
-    try:
-        from . import connector_registry
-        connector_registry.clear_connector_cache()
-    except Exception:
-        pass
+    if not preserve_connectors:
+        try:
+            from . import connector_registry
+            connector_registry.clear_connector_cache()
+        except Exception:
+            pass
 
 
 def _raw_albums_dicts() -> list[dict[str, Any]]:
@@ -16270,39 +16558,124 @@ def _rebuild_safe_asset_allowlist() -> tuple[Optional[list[dict[str, Any]]], Opt
     try:
         svc = get_content_safety_service()
         from . import profile_hub_library, profile_favorites_service
-        from .connector_registry import connector_config_paths_for_scan
+        from .connector_registry import use_connector_bundle
         is_test = bool(os.environ.get("IMAGEX_TEST_MODE"))
         albums = _raw_albums_dicts()
-        videos = video_service.list_all_videos(include_hidden=True) if not is_test else list(video_service._load_metadata().values())
+        videos = (
+            video_service.list_all_videos(include_hidden=True, annotate_safety=False)
+            if not is_test
+            else list(video_service._load_metadata().values())
+        )
         state = profile_hub_library.get_library_state(include_hidden=True) if not is_test else {"playlists": []}
         favs = profile_favorites_service.load_favorite_profiles(include_hidden=True) if not is_test else []
-        with connector_config_paths_for_scan():
+        with use_connector_bundle():
             svc.rebuild_safe_asset_allowlist(albums, videos, state.get("playlists") or [], favs)
         return albums, (None if is_test else videos)
     except Exception:
         return None, None
 
 
+_SAFETY_TARGETED_MAX_IDS = 50
+
+
+def _targets_eligible_for_surgical_os_reconcile(
+    svc,
+    entity_type: str,
+    entity_ids: list[str],
+    items: list[dict[str, Any]],
+) -> bool:
+    from .content_safety_service import is_generic_folder
+    if entity_type not in ("videos", "albums") or not entity_ids or len(entity_ids) > _SAFETY_TARGETED_MAX_IDS:
+        return False
+    prev_hidden = svc.get_os_hidden_paths()
+    id_set = set(entity_ids)
+    matched = 0
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        item_id = str(item.get("id") or item.get("session_id") or item.get("album_id") or "").strip()
+        if item_id not in id_set:
+            continue
+        matched += 1
+        folder = str(item.get("folder") or "Geral").strip() or "Geral"
+        if not is_generic_folder(folder):
+            return False
+        local_path = str(item.get("local_path") or "").strip()
+        if local_path:
+            try:
+                parent = Path(local_path).parent
+                if str(parent) in prev_hidden or parent.name.startswith("."):
+                    return False
+            except Exception:
+                return False
+    return matched > 0
+
+
 def _reconcile_safety_os_files(
     *,
     albums: Optional[list[dict[str, Any]]] = None,
     videos: Optional[list[dict[str, Any]]] = None,
+    entity_type: Optional[str] = None,
+    entity_ids: Optional[list[str]] = None,
 ) -> None:
     if os.environ.get("IMAGEX_TEST_MODE") and os.environ.get("IMAGEX_TEST_OS_RECONCILE") != "1":
         return
     try:
         svc = get_content_safety_service()
+        enabled = svc.is_enabled()
+        mode = str(getattr(svc.get_policies(), "os_file_hiding_mode", "off") or "off")
+        if (not enabled or mode == "off") and not svc.get_os_hidden_paths():
+            return
         from . import profile_favorites_service
         from ..core import runtime_paths
+        data_dir_path = Path(DATA_DIR)
+        config_dir_path = runtime_paths.get_app_base_dir() / "config"
+        videos_dir_path = Path(video_service.base_dir)
+
+        clean_ids = [str(eid).strip() for eid in (entity_ids or []) if str(eid).strip()]
+        if (
+            enabled
+            and mode != "off"
+            and entity_type in ("videos", "albums")
+            and 0 < len(clean_ids) <= _SAFETY_TARGETED_MAX_IDS
+        ):
+            albums_data = albums if (albums is not None or entity_type != "albums") else _raw_albums_dicts()
+            videos_data = (
+                videos
+                if (videos is not None or entity_type != "videos")
+                else video_service.list_all_videos(include_hidden=True, annotate_safety=False)
+            )
+            target_items = videos_data if entity_type == "videos" else albums_data
+            if target_items is not None and _targets_eligible_for_surgical_os_reconcile(
+                svc, entity_type, clean_ids, target_items
+            ):
+                res = reconcile_os_hidden_targets(
+                    svc,
+                    data_dir=data_dir_path,
+                    config_dir=config_dir_path,
+                    videos_dir=videos_dir_path,
+                    entity_type=entity_type,
+                    entity_ids=clean_ids,
+                    albums=albums_data,
+                    videos=videos_data,
+                )
+                if not (isinstance(res, dict) and res.get("escalated")):
+                    return
+
         albums_data = albums if albums is not None else _raw_albums_dicts()
-        videos_data = videos if videos is not None else video_service.list_all_videos(include_hidden=True)
+        videos_data = (
+            videos
+            if videos is not None
+            else video_service.list_all_videos(include_hidden=True, annotate_safety=False)
+        )
         trash_items = trash_service.list_all_items(include_hidden=True)
         favs = profile_favorites_service.load_favorite_profiles(include_hidden=True)
         creator_map = _load_creator_folder_map()
         reconcile_os_hidden_files(
             svc,
-            data_dir=Path(DATA_DIR),
-            config_dir=runtime_paths.get_app_base_dir() / "config",
+            data_dir=data_dir_path,
+            config_dir=config_dir_path,
+            videos_dir=videos_dir_path,
             albums=albums_data,
             videos=videos_data,
             trash_items=trash_items,
@@ -16313,13 +16686,263 @@ def _reconcile_safety_os_files(
         pass
 
 
+class _SafetyMaintenanceCoalescer:
+    """Single daemon-thread coalescer for allowlist rebuilds and OS file reconciliation."""
+
+    def __init__(self) -> None:
+        self._cond = threading.Condition()
+        self._thread: Optional[threading.Thread] = None
+        self._stopping = False
+        self._needs_allowlist = False
+        self._os_mode: Optional[str] = None
+        self._target_videos: set[str] = set()
+        self._target_albums: set[str] = set()
+        self._albums_snap: Optional[list[dict[str, Any]]] = None
+        self._videos_snap: Optional[list[dict[str, Any]]] = None
+        self._run_at: float = 0.0
+
+    def _ensure_thread_locked(self) -> None:
+        if self._thread is None or not self._thread.is_alive():
+            self._stopping = False
+            self._thread = threading.Thread(
+                target=self._run_loop,
+                name="imagex-safety-coalescer",
+                daemon=True,
+            )
+            self._thread.start()
+
+    @staticmethod
+    def _call_reconcile_global(
+        *,
+        albums: Optional[list[dict[str, Any]]] = None,
+        videos: Optional[list[dict[str, Any]]] = None,
+        entity_type: Optional[str] = None,
+        entity_ids: Optional[list[str]] = None,
+    ) -> None:
+        fn = globals().get("_reconcile_safety_os_files")
+        if not callable(fn):
+            return
+        try:
+            sig = inspect.signature(fn)
+            params = sig.parameters
+            has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+        except (ValueError, TypeError):
+            fn()
+            return
+        if not params and not has_var_kw:
+            fn()
+            return
+        kwargs: dict[str, Any] = {}
+        if has_var_kw or "albums" in params:
+            kwargs["albums"] = albums
+        if has_var_kw or "videos" in params:
+            kwargs["videos"] = videos
+        if entity_type is not None and (has_var_kw or "entity_type" in params):
+            kwargs["entity_type"] = entity_type
+        if entity_ids is not None and (has_var_kw or "entity_ids" in params):
+            kwargs["entity_ids"] = entity_ids
+        fn(**kwargs)
+
+    def _execute_batch(
+        self,
+        *,
+        needs_allowlist: bool,
+        os_mode: Optional[str],
+        target_videos: set[str],
+        target_albums: set[str],
+        albums_snap: Optional[list[dict[str, Any]]],
+        videos_snap: Optional[list[dict[str, Any]]],
+    ) -> None:
+        if needs_allowlist:
+            rebuild_fn = globals().get("_rebuild_safe_asset_allowlist")
+            if callable(rebuild_fn):
+                try:
+                    res = rebuild_fn()
+                    if isinstance(res, tuple) and len(res) == 2:
+                        albums_snap, videos_snap = res
+                except Exception:
+                    logger.exception("[SafetyCoalescer] allowlist rebuild failed")
+
+        if os_mode == "full":
+            try:
+                self._call_reconcile_global(albums=albums_snap, videos=videos_snap)
+            except Exception:
+                logger.exception("[SafetyCoalescer] full OS reconcile failed")
+        elif os_mode == "targeted":
+            if target_videos or target_albums:
+                try:
+                    if target_videos:
+                        self._call_reconcile_global(
+                            albums=albums_snap,
+                            videos=videos_snap,
+                            entity_type="videos",
+                            entity_ids=sorted(target_videos),
+                        )
+                    if target_albums:
+                        self._call_reconcile_global(
+                            albums=albums_snap,
+                            videos=videos_snap,
+                            entity_type="albums",
+                            entity_ids=sorted(target_albums),
+                        )
+                except Exception:
+                    logger.exception("[SafetyCoalescer] targeted OS reconcile failed")
+            else:
+                try:
+                    self._call_reconcile_global(albums=albums_snap, videos=videos_snap)
+                except Exception:
+                    logger.exception("[SafetyCoalescer] fallback full OS reconcile failed")
+
+    def schedule(
+        self,
+        *,
+        needs_allowlist: bool = False,
+        os_mode: Optional[str] = None,
+        entity_type: Optional[str] = None,
+        entity_ids: Optional[list[str]] = None,
+        debounce: float = 0.25,
+        albums: Optional[list[dict[str, Any]]] = None,
+        videos: Optional[list[dict[str, Any]]] = None,
+    ) -> None:
+        if not needs_allowlist and os_mode is None:
+            return
+
+        clean_ids = [str(eid).strip() for eid in (entity_ids or []) if str(eid).strip()]
+        if os.environ.get("IMAGEX_TEST_MODE") or os.environ.get("IMAGEX_TEST_OS_RECONCILE") == "1":
+            tv: set[str] = set()
+            ta: set[str] = set()
+            eff_mode = os_mode
+            if eff_mode == "targeted":
+                if entity_type == "videos" and 0 < len(clean_ids) <= _SAFETY_TARGETED_MAX_IDS:
+                    tv.update(clean_ids)
+                elif entity_type == "albums" and 0 < len(clean_ids) <= _SAFETY_TARGETED_MAX_IDS:
+                    ta.update(clean_ids)
+                else:
+                    eff_mode = "full"
+            self._execute_batch(
+                needs_allowlist=needs_allowlist,
+                os_mode=eff_mode,
+                target_videos=tv,
+                target_albums=ta,
+                albums_snap=albums,
+                videos_snap=videos,
+            )
+            return
+
+        with self._cond:
+            if needs_allowlist:
+                self._needs_allowlist = True
+            if albums is not None:
+                self._albums_snap = albums
+            if videos is not None:
+                self._videos_snap = videos
+
+            if os_mode == "full":
+                self._os_mode = "full"
+                self._target_videos.clear()
+                self._target_albums.clear()
+            elif os_mode == "targeted" and self._os_mode != "full":
+                if entity_type == "videos" and clean_ids:
+                    self._target_videos.update(clean_ids)
+                elif entity_type == "albums" and clean_ids:
+                    self._target_albums.update(clean_ids)
+                else:
+                    self._os_mode = "full"
+                    self._target_videos.clear()
+                    self._target_albums.clear()
+
+                if self._os_mode != "full":
+                    if (len(self._target_videos) + len(self._target_albums)) > _SAFETY_TARGETED_MAX_IDS:
+                        self._os_mode = "full"
+                        self._target_videos.clear()
+                        self._target_albums.clear()
+                    elif self._target_videos or self._target_albums:
+                        self._os_mode = "targeted"
+                    else:
+                        self._os_mode = "full"
+
+            now = time.monotonic()
+            desired = now + max(0.0, float(debounce))
+            if self._run_at <= 0.0:
+                self._run_at = desired
+            elif debounce <= 0.0:
+                self._run_at = min(self._run_at, desired)
+            elif self._run_at > now:
+                self._run_at = desired
+
+            self._ensure_thread_locked()
+            self._cond.notify_all()
+
+    def _run_loop(self) -> None:
+        while True:
+            with self._cond:
+                while not self._stopping and not (self._needs_allowlist or self._os_mode is not None):
+                    self._cond.wait()
+                if self._stopping:
+                    self._needs_allowlist = False
+                    self._os_mode = None
+                    self._target_videos.clear()
+                    self._target_albums.clear()
+                    self._albums_snap = None
+                    self._videos_snap = None
+                    self._run_at = 0.0
+                    return
+                remaining = self._run_at - time.monotonic()
+                if remaining > 0.0:
+                    self._cond.wait(timeout=remaining)
+                    continue
+                needs_allowlist = self._needs_allowlist
+                os_mode = self._os_mode
+                target_videos = set(self._target_videos)
+                target_albums = set(self._target_albums)
+                albums_snap = self._albums_snap
+                videos_snap = self._videos_snap
+                self._needs_allowlist = False
+                self._os_mode = None
+                self._target_videos.clear()
+                self._target_albums.clear()
+                self._albums_snap = None
+                self._videos_snap = None
+                self._run_at = 0.0
+
+            self._execute_batch(
+                needs_allowlist=needs_allowlist,
+                os_mode=os_mode,
+                target_videos=target_videos,
+                target_albums=target_albums,
+                albums_snap=albums_snap,
+                videos_snap=videos_snap,
+            )
+
+    def shutdown(self, timeout: float = 2.0) -> None:
+        with self._cond:
+            self._stopping = True
+            self._needs_allowlist = False
+            self._os_mode = None
+            self._target_videos.clear()
+            self._target_albums.clear()
+            self._albums_snap = None
+            self._videos_snap = None
+            self._run_at = 0.0
+            thread = self._thread
+            self._cond.notify_all()
+        if thread is not None and thread.is_alive() and thread is not threading.current_thread():
+            thread.join(timeout=timeout)
+        with self._cond:
+            if self._thread is thread and (thread is None or not thread.is_alive()):
+                self._thread = None
+
+
+_safety_maintenance_coalescer = _SafetyMaintenanceCoalescer()
+
+
 def _pause_active_nsfw_jobs_and_scans() -> None:
-    from .connector_registry import connector_config_paths_for_scan
+    from .connector_registry import use_connector_bundle
     svc = get_content_safety_service()
     if not svc.is_enabled():
         return
     changed_jobs = False
-    with connector_config_paths_for_scan():
+    with use_connector_bundle():
         for jid, job in list(_active_jobs.items()):
             if not isinstance(job, dict):
                 continue
@@ -16369,12 +16992,106 @@ def _pause_active_nsfw_jobs_and_scans() -> None:
 
 def _on_content_safety_change(event: dict[str, Any]) -> None:
     global _last_albums_dir_mtime
-    _flush_all_safety_caches()
-    if event.get("enabled"):
+    evt_type = str(event.get("type") or "")
+    enabled = bool(event.get("enabled"))
+    is_override = evt_type == "override_updated"
+
+    # Always synchronous (<1ms): fail-closed cache flush (clears _safe_asset_urls).
+    _flush_all_safety_caches(preserve_connectors=is_override)
+    if not is_override:
+        with _albums_disk_lock:
+            _last_albums_dir_mtime = 0.0
+    if enabled:
         _pause_active_nsfw_jobs_and_scans()
-    _rebuild_safe_asset_allowlist()
-    _reconcile_safety_os_files()
-    _last_albums_dir_mtime = 0.0
+
+    svc = get_content_safety_service()
+    has_os_hidden = bool(svc.get_os_hidden_paths())
+    policies = svc.get_policies()
+    allow_remote_rescue = bool(getattr(policies, "allow_remote_assets_for_safe_overrides", False))
+    has_sfw_overrides = bool(svc.has_any_sfw_overrides()) if hasattr(svc, "has_any_sfw_overrides") else True
+
+    albums_snap: Optional[list[dict[str, Any]]] = None
+    videos_snap: Optional[list[dict[str, Any]]] = None
+
+    if evt_type in ("toggled", "config_updated"):
+        if enabled:
+            if allow_remote_rescue and has_sfw_overrides:
+                albums_snap, videos_snap = _rebuild_safe_asset_allowlist()
+            _safety_maintenance_coalescer.schedule(
+                needs_allowlist=False,
+                os_mode="full",
+                debounce=0.0,
+                albums=albums_snap,
+                videos=videos_snap,
+            )
+        else:
+            if has_os_hidden:
+                _safety_maintenance_coalescer.schedule(
+                    needs_allowlist=False,
+                    os_mode="full",
+                    debounce=0.0,
+                )
+        return
+
+    if is_override:
+        if not enabled:
+            # 0ms total cost when Safe Mode is disabled and no files are currently hidden.
+            if has_os_hidden:
+                _safety_maintenance_coalescer.schedule(
+                    needs_allowlist=False,
+                    os_mode="full",
+                    debounce=0.25,
+                )
+            return
+
+        # enabled=True: keep allowlist fail-closed synchronously.
+        if allow_remote_rescue and has_sfw_overrides:
+            albums_snap, videos_snap = _rebuild_safe_asset_allowlist()
+
+        ent_type = event.get("_entityType")
+        raw_ids = event.get("_entityIds")
+        ent_ids = (
+            [str(x).strip() for x in raw_ids if str(x).strip()]
+            if isinstance(raw_ids, (list, tuple, set))
+            else []
+        )
+        if ent_type in ("videos", "albums") and 0 < len(ent_ids) <= _SAFETY_TARGETED_MAX_IDS:
+            _safety_maintenance_coalescer.schedule(
+                needs_allowlist=False,
+                os_mode="targeted",
+                entity_type=ent_type,
+                entity_ids=ent_ids,
+                debounce=0.25,
+                albums=albums_snap,
+                videos=videos_snap,
+            )
+        else:
+            _safety_maintenance_coalescer.schedule(
+                needs_allowlist=False,
+                os_mode="full",
+                debounce=0.25,
+                albums=albums_snap,
+                videos=videos_snap,
+            )
+        return
+
+    # Other events (e.g., library_changed, learned_domain_deleted, etc.)
+    if enabled:
+        if allow_remote_rescue and has_sfw_overrides:
+            albums_snap, videos_snap = _rebuild_safe_asset_allowlist()
+        _safety_maintenance_coalescer.schedule(
+            needs_allowlist=False,
+            os_mode="full",
+            debounce=0.25,
+            albums=albums_snap,
+            videos=videos_snap,
+        )
+    elif has_os_hidden:
+        _safety_maintenance_coalescer.schedule(
+            needs_allowlist=False,
+            os_mode="full",
+            debounce=0.25,
+        )
 
 
 _CONTENT_SAFETY_HOOK_REGISTERED = False
@@ -16508,7 +17225,7 @@ async def _resolve_or_extract_album_for_multi(
 
     # 1. Check in-memory completed albums (skip subset-filtered albums when full album is needed)
     if not found_alb:
-        for aid, alb in _completed_albums.items():
+        for aid, alb in tuple(_completed_albums.items()):
             sp = (getattr(alb, "source_page", None) or "").rstrip("/")
             so = (getattr(alb, "source_origin", None) or "").rstrip("/")
             if sp == norm_key or so == norm_key:
@@ -16759,20 +17476,21 @@ async def set_profile_hub_favorite(payload: dict):
 @app.get("/api/profile-hub/local-profiles")
 async def get_profile_hub_local_profiles():
     from .profile_local_service import load_profiles
-    return {"profiles": load_profiles()}
+    profiles = await asyncio.to_thread(load_profiles)
+    return {"profiles": profiles}
 
 @app.put("/api/profile-hub/local-profiles")
 async def create_profile_hub_local_example(payload: dict):
     from .profile_local_service import create_example
     try:
-        return create_example(payload.get("id"), payload.get("snapshot"))
+        return await asyncio.to_thread(create_example, payload.get("id"), payload.get("snapshot"))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 @app.get("/api/profile-hub/saved-directories")
 async def get_profile_hub_saved_directories():
     from .profile_saved_directories_service import get_saved_directories_state
-    return get_saved_directories_state()
+    return await asyncio.to_thread(get_saved_directories_state)
 
 @app.put("/api/profile-hub/saved-directories")
 async def set_profile_hub_saved_directory(payload: dict):
@@ -16780,7 +17498,7 @@ async def set_profile_hub_saved_directory(payload: dict):
     if not isinstance(payload.get("removed"), bool):
         raise HTTPException(status_code=400, detail="Removal state is required")
     try:
-        return set_saved_directory(payload.get("item"), payload["removed"])
+        return await asyncio.to_thread(set_saved_directory, payload.get("item"), payload["removed"])
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -16800,17 +17518,23 @@ async def delete_profile_hub_favorite(url: str):
 async def get_profile_hub_video_favorites(performer: Optional[str] = None):
     """Retrieve saved favorite profile videos, optionally filtered by performer."""
     from .profile_video_favorites_service import get_favorites_for_performer, get_favorite_video_ids
-    return {
-        "favorites": get_favorites_for_performer(performer or ""),
-        "favorite_ids": get_favorite_video_ids()
-    }
+
+    def _run():
+        from . import connector_registry
+        with connector_registry.use_connector_bundle():
+            return {
+                "favorites": get_favorites_for_performer(performer or ""),
+                "favorite_ids": get_favorite_video_ids(),
+            }
+
+    return await asyncio.to_thread(_run)
 
 @app.post("/api/profile-hub/video-favorites")
 async def toggle_profile_hub_video_favorite(req: Dict[str, Any]):
     """Toggle favorite status for an online profile video."""
     from .profile_video_favorites_service import toggle_favorite_video
     try:
-        return toggle_favorite_video(req)
+        return await asyncio.to_thread(toggle_favorite_video, req)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

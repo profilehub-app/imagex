@@ -36,7 +36,16 @@ function createLoader(mocks = {}) {
         const target = resolveLocal(fullPath, specifier);
         if (target) return load(target);
       }
-      return require(specifier);
+      try {
+        return require(specifier);
+      } catch (err) {
+        if (err && err.code === 'MODULE_NOT_FOUND') {
+          const frontendModules = path.resolve(root, 'frontend-mobile-preview/node_modules');
+          const resolved = require.resolve(specifier, { paths: [path.dirname(fullPath), frontendModules] });
+          return require(resolved);
+        }
+        throw err;
+      }
     };
     const fn = new Function('require', 'module', 'exports', '__filename', '__dirname', transpiled);
     fn(localRequire, mod, mod.exports, fullPath, path.dirname(fullPath));

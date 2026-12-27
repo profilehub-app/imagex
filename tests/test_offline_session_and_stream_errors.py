@@ -144,8 +144,13 @@ def test_music_router_maps_stream_network_offline_to_503_with_negative_cache():
         )
         app.include_router(router)
         client = TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 51000))
-        r1 = client.get("/api/music/stream/dQw4w9WgXcQ/telemetry")
-        r2 = client.get("/api/music/stream/dQw4w9WgXcQ/telemetry")
+        # /telemetry is cache-only (INV-026): returns 204 on miss without invoking resolver
+        t_miss = client.get("/api/music/stream/dQw4w9WgXcQ/telemetry")
+        assert t_miss.status_code == 204
+        assert calls == 0
+
+        r1 = client.get("/api/music/stream/dQw4w9WgXcQ")
+        r2 = client.get("/api/music/stream/dQw4w9WgXcQ")
         assert r1.status_code == 503
         assert r1.json()["detail"] == "stream_network_offline"
         assert r1.headers.get("X-ImageX-Stream-Error") == "stream_network_offline"

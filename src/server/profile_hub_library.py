@@ -6,6 +6,7 @@ compatibility for legacy ``data/favorite_profile_videos.json``.
 """
 from __future__ import annotations
 
+import asyncio
 from functools import wraps
 import hashlib
 import json
@@ -758,11 +759,16 @@ def batch_move_playlist_items(
     }
 
 
-def _run_route(operation):
+async def _run_route(operation):
+    from . import connector_registry
     from .content_safety_service import SafeModeBlockedError, SafeModeLockedError
 
+    def _invoke():
+        with connector_registry.use_connector_bundle():
+            return operation()
+
     try:
-        return operation()
+        return await asyncio.to_thread(_invoke)
     except (SafeModeBlockedError, SafeModeLockedError):
         raise
     except ValueError as exc:
@@ -775,26 +781,26 @@ def _run_route(operation):
 
 @router.get("/state")
 async def api_get_library_state():
-    return _run_route(get_library_state)
+    return await _run_route(get_library_state)
 
 
 @router.post("/history")
 async def api_record_watch_history(payload: Dict[str, Any]):
     item = payload.get("item") if isinstance(payload.get("item"), dict) else payload
     enrich_only = bool(payload.get("enrichOnly"))
-    history = _run_route(lambda: record_watch_history(item, enrich_only=enrich_only))
+    history = await _run_route(lambda: record_watch_history(item, enrich_only=enrich_only))
     return {"history": history}
 
 
 @router.delete("/history/{item_key}")
 async def api_remove_history_item(item_key: str):
-    history = _run_route(lambda: remove_watch_history_item(item_key))
+    history = await _run_route(lambda: remove_watch_history_item(item_key))
     return {"history": history}
 
 
 @router.delete("/history")
 async def api_clear_history():
-    history = _run_route(clear_watch_history)
+    history = await _run_route(clear_watch_history)
     return {"history": history}
 
 
@@ -802,14 +808,14 @@ async def api_clear_history():
 async def api_set_liked_media(payload: Dict[str, Any]):
     item = payload.get("item")
     liked = payload.get("liked")
-    return _run_route(lambda: set_liked_media(item, liked))
+    return await _run_route(lambda: set_liked_media(item, liked))
 
 
 @router.put("/favorites")
 async def api_set_favorite_media(payload: Dict[str, Any]):
     item = payload.get("item")
     favorited = payload.get("favorited")
-    return _run_route(lambda: set_favorite_media(item, favorited))
+    return await _run_route(lambda: set_favorite_media(item, favorited))
 
 
 @router.post("/playlists")
@@ -817,32 +823,32 @@ async def api_create_playlist(payload: Dict[str, Any]):
     name = payload.get("name", "")
     description = payload.get("description", "")
     playlist_id = payload.get("id")
-    return _run_route(lambda: create_playlist(name, description, playlist_id=playlist_id))
+    return await _run_route(lambda: create_playlist(name, description, playlist_id=playlist_id))
 
 
 @router.patch("/playlists/{playlist_id}")
 async def api_update_playlist(playlist_id: str, payload: Dict[str, Any]):
     name = payload.get("name")
     description = payload.get("description")
-    return _run_route(lambda: update_playlist(playlist_id, name=name, description=description))
+    return await _run_route(lambda: update_playlist(playlist_id, name=name, description=description))
 
 
 @router.delete("/playlists/{playlist_id}")
 async def api_delete_playlist(playlist_id: str):
-    return _run_route(lambda: delete_playlist(playlist_id))
+    return await _run_route(lambda: delete_playlist(playlist_id))
 
 
 @router.put("/playlists/{playlist_id}/items")
 async def api_set_playlist_item(playlist_id: str, payload: Dict[str, Any]):
     item = payload.get("item")
     present = payload.get("present")
-    return _run_route(lambda: set_playlist_item(playlist_id, item, present))
+    return await _run_route(lambda: set_playlist_item(playlist_id, item, present))
 
 
 @router.post("/playlists/{playlist_id}/items/batch-remove")
 async def api_batch_remove_playlist_items(playlist_id: str, payload: Dict[str, Any]):
     item_keys = payload.get("itemKeys") if isinstance(payload, dict) else None
-    return _run_route(lambda: batch_remove_playlist_items(playlist_id, item_keys))
+    return await _run_route(lambda: batch_remove_playlist_items(playlist_id, item_keys))
 
 
 @router.post("/playlists/{playlist_id}/items/batch-move")
@@ -851,4 +857,4 @@ async def api_batch_move_playlist_items(playlist_id: str, payload: Dict[str, Any
     item_keys = payload.get("itemKeys") if isinstance(payload, dict) else None
     if not isinstance(target_id, str) or not target_id.strip():
         raise HTTPException(status_code=400, detail="targetPlaylistId is required")
-    return _run_route(lambda: batch_move_playlist_items(playlist_id, target_id.strip(), item_keys))
+    return await _run_route(lambda: batch_move_playlist_items(playlist_id, target_id.strip(), item_keys))

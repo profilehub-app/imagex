@@ -638,7 +638,7 @@ export const NotificationsSettingsSection: React.FC = () => {
   const activeCadenceSeconds =
     config?.watchCadenceSeconds ??
     health?.watchCadenceSeconds ??
-    120;
+    (config ? 1800 : null);
 
   const visibleTargets = targets.filter((item) => {
     if (safeModeEnabled && item.isNsfw) return false;

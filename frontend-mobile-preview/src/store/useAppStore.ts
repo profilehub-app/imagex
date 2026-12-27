@@ -35,6 +35,7 @@ import {
   AlbumFolder,
   AppSettings,
   ChatMessage,
+  ContentSafetyMeta,
   DomainPattern,
   ExtractionJob,
   GalleryViewMode,
@@ -273,7 +274,8 @@ interface AppState {
   // Actions
   syncBackendData: () => Promise<void>;
   syncJobs: () => Promise<void>;
-  applySafeModePrivacyFilter: (options?: { blockedAlbumIds?: string[]; preserveSafeView?: boolean }) => void;
+  applySafeModePrivacyFilter: (options?: { blockedAlbumIds?: string[]; blockedVideoIds?: string[]; preserveSafeView?: boolean }) => void;
+  patchEntityContentSafety: (entityType: 'videos' | 'albums', ids: string[], state: 'nsfw' | 'sfw') => void;
   setAiChatOpen: (open: boolean) => void;
   setAiChatProvider: (provider: 'gemini' | 'ollama') => void;
   checkOllamaHealth: (urlOverride?: string) => Promise<OllamaHealthStatus>;
@@ -1869,7 +1871,7 @@ export const useAppStore = create<AppState>((set, get) => {
       for (const a of state.albums) {
         if (a.contentSafety?.isNsfw) hiddenAlbumIds.add(a.id);
       }
-      const hiddenVideoIds = new Set<string>();
+      const hiddenVideoIds = new Set<string>(options?.blockedVideoIds || []);
       for (const v of state.videos) {
         if (v.contentSafety?.isNsfw) hiddenVideoIds.add(v.id);
       }
@@ -2045,6 +2047,72 @@ export const useAppStore = create<AppState>((set, get) => {
 
       get().clearMultiAlbumState();
       get().clearWebScraperState();
+    },
+
+    patchEntityContentSafety: (entityType, ids, nextState) => {
+      if (!Array.isArray(ids) || ids.length === 0) return;
+      const idSet = new Set<string>();
+      for (const raw of ids) {
+        const trimmed = String(raw || '').trim();
+        if (trimmed) idSet.add(trimmed);
+      }
+      if (idSet.size === 0) return;
+      const isNsfw = nextState === 'nsfw';
+      const applyMeta = <T extends { id: string; contentSafety?: ContentSafetyMeta }>(
+        item: T,
+      ): { item: T; changed: boolean } => {
+        if (!idSet.has(item.id)) return { item, changed: false };
+        const prevMeta = item.contentSafety;
+        if (prevMeta && prevMeta.isNsfw === isNsfw && prevMeta.override === nextState) {
+          return { item, changed: false };
+        }
+        return {
+          item: {
+            ...item,
+            contentSafety: {
+              isNsfw,
+              override: nextState,
+              reason: prevMeta?.reason || 'manual_override',
+              ...(prevMeta?.source !== undefined ? { source: prevMeta.source } : {}),
+            },
+          },
+          changed: true,
+        };
+      };
+
+      set((prev) => {
+        if (entityType === 'videos') {
+          let listChanged = false;
+          const nextVideos = prev.videos.map((v) => {
+            const res = applyMeta(v);
+            if (res.changed) listChanged = true;
+            return res.item;
+          });
+          const activeRes = prev.activePlayingVideo
+            ? applyMeta(prev.activePlayingVideo)
+            : { item: null, changed: false };
+          if (!listChanged && !activeRes.changed) return prev;
+          return {
+            ...(listChanged ? { videos: nextVideos } : {}),
+            ...(activeRes.changed ? { activePlayingVideo: activeRes.item } : {}),
+          };
+        }
+
+        let listChanged = false;
+        const nextAlbums = prev.albums.map((a) => {
+          const res = applyMeta(a);
+          if (res.changed) listChanged = true;
+          return res.item;
+        });
+        const lightboxRes = prev.lightboxAlbum
+          ? applyMeta(prev.lightboxAlbum)
+          : { item: null, changed: false };
+        if (!listChanged && !lightboxRes.changed) return prev;
+        return {
+          ...(listChanged ? { albums: nextAlbums } : {}),
+          ...(lightboxRes.changed ? { lightboxAlbum: lightboxRes.item } : {}),
+        };
+      });
     },
 
     restoreSafeAiChatMedia: () => {

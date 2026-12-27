@@ -98,14 +98,14 @@ def create_music_devices_router(
     router = APIRouter(include_in_schema=False)
 
     @router.post("/devices/register")
-    def register_device(payload: DeviceRegisterInput, request: Request):
+    async def register_device(payload: DeviceRegisterInput, request: Request):
         deps.guard(request)
         rec = registry.register(payload.device_id, payload.label, payload.kind)
         deps.guard(request)
         return JSONResponse({"device": rec, "devices": registry.list_devices()}, headers=_HEADERS)
 
     @router.post("/devices/heartbeat")
-    def heartbeat_device(payload: DeviceHeartbeatInput, request: Request):
+    async def heartbeat_device(payload: DeviceHeartbeatInput, request: Request):
         deps.guard(request)
         updates = {
             field_name: getattr(payload, field_name)
@@ -119,7 +119,7 @@ def create_music_devices_router(
         return JSONResponse({"device": rec}, headers=_HEADERS)
 
     @router.get("/devices")
-    def list_devices(request: Request):
+    async def list_devices(request: Request):
         deps.guard(request)
         return JSONResponse({"devices": registry.list_devices()}, headers=_HEADERS)
 
@@ -173,7 +173,7 @@ def create_music_devices_router(
         )
 
     @router.post("/devices/{target_device_id}/handoff")
-    def handoff_to_device(target_device_id: str, payload: DeviceHandoffInput, request: Request):
+    async def handoff_to_device(target_device_id: str, payload: DeviceHandoffInput, request: Request):
         deps.guard(request)
         if not _DEVICE_ID_RE.fullmatch(target_device_id):
             raise HTTPException(422, "invalid_device_id", headers=_HEADERS)
@@ -194,7 +194,7 @@ def create_music_devices_router(
         )
 
     @router.post("/devices/{target_device_id}/command")
-    def command_device(target_device_id: str, payload: DeviceCommandInput, request: Request):
+    async def command_device(target_device_id: str, payload: DeviceCommandInput, request: Request):
         deps.guard(request)
         if not _DEVICE_ID_RE.fullmatch(target_device_id):
             raise HTTPException(422, "invalid_device_id", headers=_HEADERS)

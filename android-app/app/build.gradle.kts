@@ -46,8 +46,8 @@ android {
     applicationId = "com.imagex.app"
     minSdk = 26
     targetSdk = 36
-    versionCode = 4
-    versionName = "6.6.0"
+    versionCode = 5
+    versionName = "6.6.1"
     buildConfigField("String", "WEB_BUNDLE_VERSION", "\"$webBundleVersion\"")
   }
 

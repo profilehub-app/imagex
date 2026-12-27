@@ -2620,6 +2620,15 @@ class TimelineVideoSaver:
                 value = metadata.get(field)
                 if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
                     entry[field] = value
+            try:
+                safety_svc = get_content_safety_service()
+                if (
+                    safety_svc.classify_url(item.video_url, source_id=source_key[1]).is_nsfw
+                    or safety_svc.classify_url(stream, source_id=source_key[1]).is_nsfw
+                ):
+                    entry['safety_origin_hint'] = 'nsfw'
+            except Exception as exc:
+                logging.getLogger(__name__).debug("safety_origin_hint_skip video=%s err=%s", video_id, exc)
             current[video_id] = entry
             if not service._save_metadata(current):
                 raise ExecutionError('video_persist_failed')

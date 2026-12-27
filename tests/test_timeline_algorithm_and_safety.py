@@ -140,6 +140,7 @@ def test_algo_endpoints_and_safe_mode_isolation_without_restart(tmp_path, monkey
     isolated_safety._state["enabled"] = True
     isolated_safety._state["revision"] = 10
     isolated_safety._state["overrides"] = {"sources": {"nsfw_portal": "nsfw", "clean_src": "safe"}}
+    isolated_safety._refresh_snapshots_locked()
     monkeypatch.setattr(algo_mod, "get_content_safety_service", lambda: isolated_safety)
     monkeypatch.setattr(omni_mod, "get_content_safety_service", lambda: isolated_safety)
 
@@ -243,6 +244,7 @@ def test_algo_endpoints_and_safe_mode_isolation_without_restart(tmp_path, monkey
     # Disable Safe Mode (revision increments): full catalog & profile restore immediately without restarting!
     isolated_safety._state["enabled"] = False
     isolated_safety._state["revision"] = 11
+    isolated_safety._refresh_snapshots_locked()
 
     prof_open = client.get("/api/profile-hub/timeline/algo/profile").json()
     assert prof_open["summary"]["eventCount"] == 2

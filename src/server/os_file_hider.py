@@ -37,6 +37,10 @@ POSIX_BIT_DOT_PREFIX = 0x40000
 # mutations. MUST NEVER be held while calling into ContentSafetyService or
 # acquiring any other lock.
 _ATTR_LOCK = threading.RLock()
+# Normalized canonical path keys cleared by clear_os_hidden_before_write() so
+# the next Windows reconcile re-applies hiding even if the path is already in
+# prev_hidden. Protected strictly by _ATTR_LOCK.
+_CLEARED_PATHS: set[str] = set()
 # Outer lock serializing full reconcile_os_hidden_files runs without blocking
 # concurrent ContentSafetyService._save() -> clear_os_hidden_before_write().
 _RECONCILE_LOCK = threading.RLock()
@@ -103,6 +107,52 @@ def _win_target_bits_for_mode(mode: str) -> int:
     if mode == "hidden_only":
         return FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED
     return 0
+
+
+def _win_bits_satisfy_mode(stored_bits: int, mode: str) -> bool:
+    target_bits = _win_target_bits_for_mode(mode)
+    if not target_bits:
+        return False
+    return (int(stored_bits) & target_bits) == target_bits
+
+
+def _build_root_normalizers(
+    data_dir: Path,
+    config_dir: Path,
+    videos_dir: Path | None = None,
+) -> tuple[tuple[str, str], ...]:
+    """Resolve root dirs once and return `(prefix, resolved_prefix)` pairs for fast child key building."""
+    raw_roots = [Path(data_dir), Path(config_dir)]
+    raw_videos = Path(videos_dir) if videos_dir is not None else (Path(data_dir) / "videos")
+    raw_roots.append(raw_videos)
+    pairs: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for root in raw_roots:
+        resolved = str(root.resolve())
+        norm_raw = os.path.normpath(str(root))
+        for src in (norm_raw, resolved):
+            key = (src, resolved)
+            if key not in seen:
+                seen.add(key)
+                pairs.append(key)
+    # Longest prefix first so videos_dir matches before data_dir when nested
+    pairs.sort(key=lambda kv: len(kv[0]), reverse=True)
+    return tuple(pairs)
+
+
+def _fast_resolved_key(p: Path, root_pairs: tuple[tuple[str, str], ...]) -> str:
+    norm = os.path.normpath(str(p))
+    norm_cmp = norm.casefold() if os.name == "nt" else norm
+    sep = os.sep
+    for src, resolved in root_pairs:
+        src_cmp = src.casefold() if os.name == "nt" else src
+        if norm_cmp == src_cmp:
+            return resolved
+        prefix_cmp = src_cmp if src_cmp.endswith(sep) else (src_cmp + sep)
+        if norm_cmp.startswith(prefix_cmp):
+            rel = norm[len(src):].lstrip(sep)
+            return os.path.join(resolved, rel) if rel else resolved
+    return str(p.resolve())
 
 
 def resolve_existing_os_path(path: str | Path) -> Path:
@@ -303,6 +353,10 @@ def clear_os_hidden_before_write(path: str | Path) -> int:
             if not strip:
                 return 0
             _set_win_attributes(path, cur & ~strip)
+            try:
+                _CLEARED_PATHS.add(str(Path(path).resolve()))
+            except OSError:
+                _CLEARED_PATHS.add(os.path.normpath(str(path)))
             return strip
 
     if platform_kind in ("linux", "android"):
@@ -319,6 +373,11 @@ def clear_os_hidden_before_write(path: str | Path) -> int:
                         pass
             if _remove_from_hidden_manifest(p.parent, p.name):
                 cleared |= POSIX_BIT_HIDDEN_LIST
+            if cleared:
+                try:
+                    _CLEARED_PATHS.add(str(p.resolve()))
+                except OSError:
+                    _CLEARED_PATHS.add(os.path.normpath(str(p)))
         return cleared
 
     return 0
@@ -329,6 +388,7 @@ def _collect_nsfw_disk_targets(
     *,
     data_dir: Path,
     config_dir: Path,
+    videos_dir: Path | None = None,
     albums: list[dict[str, Any]],
     videos: list[dict[str, Any]],
     trash_items: list[dict[str, Any]],
@@ -363,7 +423,7 @@ def _collect_nsfw_disk_targets(
             except OSError:
                 pass
 
-    videos_dir = data_dir / "videos"
+    videos_dir = Path(videos_dir) if videos_dir is not None else (data_dir / "videos")
     thumbs_dir = videos_dir / ".thumbnails"
     nsfw_creators = service.build_nsfw_creator_folder_set(favorite_profiles)
     nsfw_video_folders = service.find_nsfw_dedicated_folders(
@@ -378,7 +438,13 @@ def _collect_nsfw_disk_targets(
         nsfw_creator_folders=nsfw_creators,
     )
 
-    # 1. Video folders (scan both canonical and reversibly dot-prefixed NSFW subfolders)
+    # 1. Video folders (group videos by folder once in O(V), then scan canonical & dot-prefixed subfolders)
+    videos_by_folder: dict[str, list[dict[str, Any]]] = {}
+    for vid in videos or []:
+        if isinstance(vid, dict):
+            fk = str(vid.get("folder") or "Extraídos").strip().casefold()
+            videos_by_folder.setdefault(fk, []).append(vid)
+
     if videos_dir.is_dir():
         try:
             for sub in videos_dir.iterdir():
@@ -387,7 +453,7 @@ def _collect_nsfw_disk_targets(
                 canon_name = sub.name[1:] if sub.name.startswith(".") else sub.name
                 v_folder = service.classify_video_folder(
                     canon_name,
-                    videos,
+                    videos_by_folder.get(canon_name.strip().casefold(), []),
                     creator_folder_map=creator_folder_map,
                     favorite_profiles=favorite_profiles,
                     nsfw_creator_folders=nsfw_creators,
@@ -543,6 +609,7 @@ def reconcile_os_hidden_files(
     *,
     data_dir: Path,
     config_dir: Path,
+    videos_dir: Path | None = None,
     albums: list[dict[str, Any]],
     videos: list[dict[str, Any]],
     trash_items: list[dict[str, Any]],
@@ -554,10 +621,18 @@ def reconcile_os_hidden_files(
         return {"hidden": 0, "unhidden": 0, "supported": 0}
 
     platform_kind = get_os_platform_kind()
+    data_dir_path = Path(data_dir)
+    config_dir_path = Path(config_dir)
+    videos_dir_path = Path(videos_dir) if videos_dir is not None else (data_dir_path / "videos")
+    root_pairs = _build_root_normalizers(data_dir_path, config_dir_path, videos_dir_path)
+
     with _RECONCILE_LOCK:
         prev_hidden = service.get_os_hidden_paths()
         mode = service.get_policies().os_file_hiding_mode
         enabled = service.is_enabled()
+        with _ATTR_LOCK:
+            cleared_paths = set(_CLEARED_PATHS)
+            _CLEARED_PATHS.clear()
 
         desired_paths: set[Path] = set()
         keep_canonical_paths: set[Path] = set()
@@ -566,8 +641,9 @@ def reconcile_os_hidden_files(
             with use_connector_bundle():
                 desired_paths, keep_canonical_paths, nomedia_dirs = _collect_nsfw_disk_targets(
                     service,
-                    data_dir=Path(data_dir),
-                    config_dir=Path(config_dir),
+                    data_dir=data_dir_path,
+                    config_dir=config_dir_path,
+                    videos_dir=videos_dir_path,
                     albums=albums,
                     videos=videos,
                     trash_items=trash_items,
@@ -579,9 +655,9 @@ def reconcile_os_hidden_files(
         if platform_kind in ("linux", "android"):
             desired_paths = desired_paths | nomedia_dirs
 
-        desired_keys = {str(p.resolve()): p for p in desired_paths}
-        keep_canonical_keys = {str(p.resolve()) for p in keep_canonical_paths}
-        nomedia_keys = {str(p.resolve()) for p in nomedia_dirs}
+        desired_keys = {_fast_resolved_key(p, root_pairs): p for p in desired_paths}
+        keep_canonical_keys = {_fast_resolved_key(p, root_pairs) for p in keep_canonical_paths}
+        nomedia_keys = {_fast_resolved_key(p, root_pairs) for p in nomedia_dirs}
 
         if platform_kind == "windows":
             new_hidden: dict[str, int] = {}
@@ -601,8 +677,19 @@ def reconcile_os_hidden_files(
 
             if enabled and mode != "off":
                 for path_str, p_obj in desired_keys.items():
+                    prev_bits = prev_hidden.get(path_str, 0)
+                    if (
+                        path_str in prev_hidden
+                        and path_str not in cleared_paths
+                        and _win_bits_satisfy_mode(prev_bits, mode)
+                    ):
+                        kept = new_hidden.get(path_str, prev_bits & target_bits)
+                        if kept > 0:
+                            new_hidden[path_str] = kept
+                            hidden_count += 1
+                        continue
                     newly_added = apply_os_hide(p_obj, mode)
-                    prior = new_hidden.get(path_str, prev_hidden.get(path_str, 0) & target_bits)
+                    prior = new_hidden.get(path_str, prev_bits & target_bits)
                     combined = prior | newly_added
                     if combined > 0:
                         new_hidden[path_str] = combined
@@ -691,3 +778,283 @@ def reconcile_os_hidden_files(
 
         service.set_os_hidden_paths(new_hidden)
         return {"hidden": hidden_count, "unhidden": unhidden_count, "supported": 1}
+
+
+def reconcile_os_hidden_targets(
+    service: ContentSafetyService,
+    *,
+    data_dir: Path,
+    config_dir: Path,
+    videos_dir: Path | None = None,
+    entity_type: str,
+    entity_ids: list[str],
+    albums: list[dict[str, Any]] | None = None,
+    videos: list[dict[str, Any]] | None = None,
+    trash_items: list[dict[str, Any]] | None = None,
+    favorite_profiles: list[dict[str, Any]] | None = None,
+    creator_folder_map: dict[str, str] | None = None,
+) -> dict[str, int]:
+    """Surgically reconcile OS hiding for up to 50 video/album targets in generic unhidden folders.
+
+    Aborts and escalates to full `reconcile_os_hidden_files(...)` if any target belongs to a
+    dedicated folder (`not is_generic_folder(folder)`) or its parent directory is already hidden
+    or dot-prefixed, or if the target batch exceeds the surgical safety limits.
+    """
+    if not is_os_hiding_supported():
+        return {"hidden": 0, "unhidden": 0, "supported": 0, "escalated": 0}
+
+    from .content_safety_service import is_generic_folder
+
+    data_dir_path = Path(data_dir)
+    config_dir_path = Path(config_dir)
+    videos_dir_path = Path(videos_dir) if videos_dir is not None else (data_dir_path / "videos")
+    clean_ids = [str(eid).strip() for eid in (entity_ids or []) if str(eid).strip()]
+
+    def _escalate() -> dict[str, int]:
+        res = reconcile_os_hidden_files(
+            service,
+            data_dir=data_dir_path,
+            config_dir=config_dir_path,
+            videos_dir=videos_dir_path,
+            albums=list(albums or []),
+            videos=list(videos or []),
+            trash_items=list(trash_items or []),
+            favorite_profiles=list(favorite_profiles or []),
+            creator_folder_map=dict(creator_folder_map or {}),
+        )
+        return {**res, "escalated": 1}
+
+    platform_kind = get_os_platform_kind()
+    root_pairs = _build_root_normalizers(data_dir_path, config_dir_path, videos_dir_path)
+
+    with _RECONCILE_LOCK:
+        enabled = service.is_enabled()
+        mode = service.get_policies().os_file_hiding_mode
+        if not enabled or mode == "off":
+            return {"hidden": 0, "unhidden": 0, "supported": 1, "escalated": 0}
+
+        if entity_type not in ("videos", "albums") or not clean_ids or len(clean_ids) > 50:
+            return _escalate()
+
+        source_list = videos if entity_type == "videos" else albums
+        if source_list is None:
+            return _escalate()
+
+        prev_hidden = service.get_os_hidden_paths()
+        id_set = set(clean_ids)
+        thumbs_dir = videos_dir_path / ".thumbnails"
+        albums_dir = data_dir_path / "albums"
+        videos_root_key = _fast_resolved_key(videos_dir_path, root_pairs)
+
+        hide_targets: dict[str, Path] = {}
+        unhide_keys: set[str] = set()
+        nomedia_dirs: set[str] = set()
+
+        with use_connector_bundle():
+            if entity_type == "videos":
+                by_id = {
+                    str(v.get("id") or "").strip(): v
+                    for v in source_list
+                    if isinstance(v, dict) and str(v.get("id") or "").strip() in id_set
+                }
+                for vid_id in clean_ids:
+                    vid = by_id.get(vid_id)
+                    if vid is None:
+                        continue
+                    folder = str(vid.get("folder") or "").strip()
+                    if folder and not is_generic_folder(folder):
+                        return _escalate()
+
+                    storage_loc = str(vid.get("storage_location") or "").strip().lower()
+                    rel_p = str(vid.get("rel_path") or "").replace("\\", "/")
+                    full_p = vid.get("full_path")
+                    is_nsfw = service.classify_video(vid).is_nsfw
+
+                    is_remote_stream = (storage_loc == "stream_url") or (
+                        bool(rel_p) and Path(rel_p).name.startswith("remote_")
+                    )
+                    if not is_remote_stream:
+                        canon_vid: Path | None = None
+                        if rel_p:
+                            parts = [
+                                part[1:] if part.startswith(".") and part != ".thumbnails" else part
+                                for part in rel_p.split("/")
+                            ]
+                            canon_vid = videos_dir_path.joinpath(*parts)
+                        elif full_p:
+                            canon_vid = Path(full_p)
+                        if canon_vid is not None:
+                            parent_dir = canon_vid.parent
+                            parent_key = _fast_resolved_key(parent_dir, root_pairs)
+                            parent_name = parent_dir.name
+                            if parent_key in prev_hidden:
+                                return _escalate()
+                            if parent_name.startswith(".") and parent_name != ".thumbnails":
+                                return _escalate()
+                            if parent_key != videos_root_key and not is_generic_folder(parent_name):
+                                return _escalate()
+                            if resolve_existing_os_path(parent_dir).name.startswith(".") and parent_name != ".thumbnails":
+                                return _escalate()
+                            if resolve_existing_os_path(canon_vid).exists():
+                                vkey = _fast_resolved_key(canon_vid, root_pairs)
+                                if is_nsfw:
+                                    hide_targets[vkey] = canon_vid
+                                else:
+                                    unhide_keys.add(vkey)
+
+                    if thumbs_dir.is_dir():
+                        for ext in (".jpg", ".jpeg", ".png", ".webp"):
+                            tp = thumbs_dir / f"{vid_id}{ext}"
+                            if resolve_existing_os_path(tp).exists():
+                                tkey = _fast_resolved_key(tp, root_pairs)
+                                if is_nsfw:
+                                    hide_targets[tkey] = tp
+                                else:
+                                    unhide_keys.add(tkey)
+            else:
+                albums_root_key = _fast_resolved_key(albums_dir, root_pairs)
+                if albums_root_key in prev_hidden or (albums_dir.name.startswith(".")):
+                    return _escalate()
+                by_id = {}
+                for alb in source_list:
+                    if not isinstance(alb, dict):
+                        continue
+                    sid = str(alb.get("session_id") or alb.get("album_id") or alb.get("id") or "").strip()
+                    if sid in id_set:
+                        by_id[sid] = alb
+                for sid in clean_ids:
+                    alb = by_id.get(sid)
+                    if alb is None:
+                        continue
+                    folder = str(alb.get("folder") or "").strip()
+                    if folder and not is_generic_folder(folder):
+                        return _escalate()
+                    is_nsfw = service.classify_album(alb).is_nsfw
+
+                    alb_json = albums_dir / f"{sid}.json"
+                    if resolve_existing_os_path(alb_json).exists():
+                        jkey = _fast_resolved_key(alb_json, root_pairs)
+                        if is_nsfw:
+                            hide_targets[jkey] = alb_json
+                        else:
+                            unhide_keys.add(jkey)
+
+                    alb_media_dir = albums_dir / sid
+                    actual_dir = resolve_existing_os_path(alb_media_dir)
+                    if actual_dir.exists():
+                        dkey = _fast_resolved_key(alb_media_dir, root_pairs)
+                        if is_nsfw:
+                            hide_targets[dkey] = alb_media_dir
+                            if actual_dir.is_dir():
+                                nomedia_dirs.add(dkey)
+                                try:
+                                    for child in actual_dir.rglob("*"):
+                                        if child.name in (".nomedia", ".hidden"):
+                                            continue
+                                        rel = child.relative_to(actual_dir)
+                                        canon_child = alb_media_dir / rel
+                                        ckey = _fast_resolved_key(canon_child, root_pairs)
+                                        hide_targets[ckey] = canon_child
+                                        if child.is_dir():
+                                            nomedia_dirs.add(ckey)
+                                except OSError:
+                                    pass
+                        else:
+                            unhide_keys.add(dkey)
+                            if actual_dir.is_dir():
+                                try:
+                                    for child in actual_dir.rglob("*"):
+                                        if child.name in (".nomedia", ".hidden"):
+                                            continue
+                                        rel = child.relative_to(actual_dir)
+                                        unhide_keys.add(_fast_resolved_key(alb_media_dir / rel, root_pairs))
+                                except OSError:
+                                    pass
+
+        new_hidden = dict(prev_hidden)
+        hidden_count = 0
+        unhidden_count = 0
+
+        if platform_kind == "windows":
+            target_bits = _win_target_bits_for_mode(mode)
+            for path_str in unhide_keys:
+                old_bits = new_hidden.get(path_str)
+                if old_bits and apply_os_unhide(path_str, old_bits):
+                    new_hidden.pop(path_str, None)
+                    unhidden_count += 1
+            for path_str, p_obj in hide_targets.items():
+                old_bits = new_hidden.get(path_str, 0)
+                if old_bits and (old_bits & ~target_bits):
+                    apply_os_unhide(path_str, old_bits & ~target_bits)
+                    old_bits &= target_bits
+                newly_added = apply_os_hide(p_obj, mode)
+                combined = old_bits | newly_added
+                if combined > 0:
+                    new_hidden[path_str] = combined
+                    hidden_count += 1
+            if hide_targets:
+                with _ATTR_LOCK:
+                    _CLEARED_PATHS.difference_update(hide_targets.keys())
+            service.set_os_hidden_paths(new_hidden)
+            return {"hidden": hidden_count, "unhidden": unhidden_count, "supported": 1, "escalated": 0}
+
+        # POSIX surgical update: unhide shallowest first, hide Phase A (.nomedia/.hidden) then Phase B (dot-prefix)
+        for path_str in sorted(unhide_keys, key=lambda k: len(Path(k).parts)):
+            old_bits = new_hidden.get(path_str)
+            if old_bits and apply_os_unhide(path_str, old_bits):
+                new_hidden.pop(path_str, None)
+                unhidden_count += 1
+
+        sorted_hide = sorted(hide_targets.items(), key=lambda kv: len(kv[1].parts))
+        dotprefixed_dirs: set[Path] = set()
+        desired_bits_map: dict[str, int] = {}
+        for path_str, p_obj in sorted_hide:
+            actual = resolve_existing_os_path(p_obj)
+            is_dir = actual.is_dir()
+            has_dot_anc = any(anc in dotprefixed_dirs for anc in p_obj.parents)
+            bits = _posix_desired_bits_for_path(
+                p_obj,
+                platform_kind=platform_kind,
+                mode=mode,
+                is_dir=is_dir,
+                keep_canonical=p_obj.name.startswith("."),
+                has_dotprefix_ancestor=has_dot_anc,
+                wants_nomedia=path_str in nomedia_dirs,
+            )
+            desired_bits_map[path_str] = bits
+            if is_dir and (bits & POSIX_BIT_DOT_PREFIX):
+                dotprefixed_dirs.add(p_obj)
+
+        for path_str, p_obj in sorted_hide:
+            want = desired_bits_map.get(path_str, 0)
+            if not want:
+                continue
+            prior = new_hidden.get(path_str, 0)
+            actual = resolve_existing_os_path(p_obj)
+            with _ATTR_LOCK:
+                if (want & POSIX_BIT_NOMEDIA) and actual.is_dir() and not (prior & POSIX_BIT_NOMEDIA):
+                    nbit, created_new = _ensure_nomedia_marker(actual)
+                    if created_new:
+                        prior |= nbit
+                if (want & POSIX_BIT_HIDDEN_LIST) and p_obj.parent.exists():
+                    prior |= _add_to_hidden_manifest(p_obj.parent, p_obj.name)
+            if prior:
+                new_hidden[path_str] = prior
+
+        for path_str, p_obj in sorted(hide_targets.items(), key=lambda kv: len(kv[1].parts), reverse=True):
+            want = desired_bits_map.get(path_str, 0)
+            if not (want & POSIX_BIT_DOT_PREFIX):
+                continue
+            prior = new_hidden.get(path_str, 0)
+            with _ATTR_LOCK:
+                dot_bit = _apply_dot_prefix(p_obj)
+            if dot_bit:
+                prior |= dot_bit
+                new_hidden[path_str] = prior
+
+        if hide_targets:
+            with _ATTR_LOCK:
+                _CLEARED_PATHS.difference_update(hide_targets.keys())
+        hidden_count = sum(1 for k in hide_targets if new_hidden.get(k, 0) > 0)
+        service.set_os_hidden_paths(new_hidden)
+        return {"hidden": hidden_count, "unhidden": unhidden_count, "supported": 1, "escalated": 0}

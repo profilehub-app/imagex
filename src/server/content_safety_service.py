@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 import hashlib
 import hmac
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -20,7 +21,7 @@ import threading
 import time
 from typing import Any, Callable
 import unicodedata
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 from ..core import runtime_paths
 from . import connector_registry
@@ -133,6 +134,70 @@ def _clean_host(raw: str) -> str:
     elif h.startswith("m."):
         h = h[2:]
     return h
+
+
+_INTERNAL_PROXY_PREFIXES = (
+    "/api/proxy-video-stream",
+    "/api/profile-hub/timeline/offline-mp4",
+    "/api/proxy-image",
+)
+
+
+def unwrap_internal_proxy_urls(raw_url: str, max_depth: int = 4) -> list[str]:
+    """Unwrap internal proxy URLs to recover external http(s) target and referer URLs.
+
+    Returns a deduplicated, order-preserving list of external URLs. Purely local
+    or unattributed internal paths (`local://`, `/api/...`, `demo:`) yield `[]`.
+    """
+    initial = str(raw_url or "").strip()
+    if not initial:
+        return []
+
+    def _is_internal_proxy(url: str) -> bool:
+        try:
+            path = (urlsplit(url).path or "").rstrip("/")
+        except ValueError:
+            return False
+        return any(path == prefix or path.startswith(f"{prefix}/") for prefix in _INTERNAL_PROXY_PREFIXES)
+
+    if not _is_internal_proxy(initial):
+        if initial.startswith(("local://", "/api/", "demo:")):
+            return []
+        if not initial.lower().startswith(("http://", "https://")):
+            return []
+        return [initial]
+
+    results: list[str] = []
+    seen: set[str] = set()
+    queue: list[tuple[str, int]] = [(initial, 0)]
+    visited: set[str] = set()
+
+    while queue:
+        current, depth = queue.pop(0)
+        if current in visited or depth > max_depth:
+            continue
+        visited.add(current)
+        if not _is_internal_proxy(current):
+            if current.lower().startswith(("http://", "https://")) and current not in seen:
+                seen.add(current)
+                results.append(current)
+            continue
+        try:
+            query = parse_qs(urlsplit(current).query, keep_blank_values=False)
+        except ValueError:
+            continue
+        for key in ("url", "referer"):
+            for value in query.get(key) or ():
+                candidate = str(value or "").strip()
+                if not candidate:
+                    continue
+                if _is_internal_proxy(candidate):
+                    if depth < max_depth:
+                        queue.append((candidate, depth + 1))
+                elif candidate.lower().startswith(("http://", "https://")) and candidate not in seen:
+                    seen.add(candidate)
+                    results.append(candidate)
+    return results
 
 
 def _normalize_url(raw: str) -> str:
@@ -458,16 +523,79 @@ class ContentSafetyService:
                 state_path = runtime_paths.get_app_base_dir() / "data" / "content_safety.json"
         self.state_path = Path(state_path)
         self._lock = threading.RLock()
+        self._save_lock = threading.Lock()
+        self._pin_verify_lock = threading.Lock()
+        self._save_seq: int = 0
+        self._flushed_seq: int = 0
         self._state: dict[str, Any] = _default_state()
         self._failed_pin_attempts = 0
         self._throttle_until = 0.0
-        self._safe_asset_urls: set[str] = set()
-        self._learned_domain_canon_map: dict[str, dict[str, Any]] = {}
+        self._safe_asset_urls: frozenset[str] = frozenset()
+        self._learned_domain_canon_map: dict[str, str] = {}
         self._learned_domains_cached_len: int = -1
+        self._enabled_snapshot: bool = False
+        self._revision_snapshot: int = 1
+        self._policies_snapshot: SafetyPolicies = SafetyPolicies()
+        self._has_sfw_overrides_snapshot: bool = False
+        self._resolved_thumb_dirs: tuple[Path, ...] | None = None
         self._trash_album_cache: dict[str, tuple[int, dict[str, Any]]] = {}
         self._event_subscribers: set[tuple[asyncio.AbstractEventLoop, asyncio.Queue[dict[str, Any]]]] = set()
         self._change_hooks: list[Callable[[dict[str, Any]], None]] = []
         self._load()
+
+    def _get_resolved_thumb_dirs(self) -> tuple[Path, ...]:
+        cached = self._resolved_thumb_dirs
+        if cached is not None:
+            return cached
+        resolved = self._resolve_video_thumb_dirs()
+        self._resolved_thumb_dirs = resolved
+        return resolved
+
+    def _resolve_video_thumb_dirs(self) -> tuple[Path, ...]:
+        """Resolve thumbnail directories lazily (never import video_service inside __init__/_SINGLETON_LOCK)."""
+        thumb_dirs: list[Path] = [self.state_path.parent / "videos" / ".thumbnails"]
+        try:
+            default_state = (runtime_paths.get_app_base_dir() / "data" / "content_safety.json").resolve()
+            if self.state_path.resolve() == default_state:
+                from .video_service import VIDEOS_DIR
+                prod_thumbs = Path(VIDEOS_DIR) / ".thumbnails"
+                if prod_thumbs.resolve() != thumb_dirs[0].resolve():
+                    thumb_dirs.append(prod_thumbs)
+        except Exception as exc:
+            logging.getLogger(__name__).debug("visual_thumb_fallback_skip err=%s", exc)
+        return tuple(thumb_dirs)
+
+    def _build_policies_locked(self) -> SafetyPolicies:
+        p = self._state.get("policies") or {}
+        try:
+            threshold = max(0.50, min(0.99, float(p.get("visualClassifierThreshold", 0.80))))
+        except (TypeError, ValueError):
+            threshold = 0.80
+        return SafetyPolicies(
+            allow_remote_assets_for_safe_overrides=bool(p.get("allowRemoteAssetsForSafeOverrides", True)),
+            mixed_container_delete_policy=str(p.get("mixedContainerDeletePolicy") or "preserve_hidden"),
+            strict_unrated_connectors=bool(p.get("strictUnratedConnectors", False)),
+            quick_lock_shortcut_enabled=bool(p.get("quickLockShortcutEnabled", True)),
+            os_file_hiding_mode=str(p.get("osFileHidingMode") or "hidden_and_system"),
+            hide_unattributed_local_media=bool(p.get("hideUnattributedLocalMedia", False)),
+            visual_classifier_enabled=bool(p.get("visualClassifierEnabled", False)),
+            visual_classifier_threshold=threshold,
+            allow_music_hub_in_safe_mode=bool(p.get("allowMusicHubInSafeMode", True)),
+        )
+
+    def _refresh_snapshots_locked(self) -> None:
+        self._enabled_snapshot = bool(self._state.get("enabled", False))
+        self._revision_snapshot = int(self._state.get("revision") or 1)
+        self._policies_snapshot = self._build_policies_locked()
+
+    def _refresh_has_sfw_overrides_locked(self) -> None:
+        overrides = self._state.get("overrides") or {}
+        self._has_sfw_overrides_snapshot = any(
+            val == "sfw"
+            for bucket in overrides.values()
+            if isinstance(bucket, dict)
+            for val in bucket.values()
+        )
 
     def _load(self) -> None:
         with self._lock:
@@ -534,11 +662,13 @@ class ContentSafetyService:
             if base["startLockedOnBoot"]:
                 base["enabled"] = True
             self._state = base
+            self._refresh_snapshots_locked()
+            self._refresh_has_sfw_overrides_locked()
             self._rebuild_learned_domain_index_locked()
 
     def _rebuild_learned_domain_index_locked(self) -> None:
         ld = self._state.get("learnedDomains") or {}
-        index: dict[str, dict[str, Any]] = {}
+        index: dict[str, str] = {}
         for ld_key, entry in ld.items():
             if not isinstance(entry, dict) or entry.get("verdict") != "nsfw":
                 continue
@@ -547,34 +677,61 @@ class ContentSafetyService:
             ld_canon = _canonical_learned_domain(ld_key)
             if not ld_canon or _is_bare_shared_multi_tenant_suffix(ld_canon):
                 continue
-            index.setdefault(ld_canon, entry)
+            index.setdefault(ld_canon, str(entry.get("reason") or "learned_domain"))
         self._learned_domain_canon_map = index
         self._learned_domains_cached_len = len(ld)
 
-    def _save(self) -> None:
-        with self._lock:
+    def _persist_latest(self) -> None:
+        with self._save_lock:
+            with self._lock:
+                seq = self._save_seq
+                if seq <= self._flushed_seq:
+                    return
+                payload = json.dumps(self._state, ensure_ascii=False, indent=2)
             self.state_path.parent.mkdir(parents=True, exist_ok=True)
             try:
                 from .os_file_hider import clear_os_hidden_before_write
                 clear_os_hidden_before_write(self.state_path)
             except Exception:
                 pass
-            tmp = self.state_path.with_name(f"{self.state_path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-            payload = json.dumps(self._state, ensure_ascii=False, indent=2)
-            tmp.write_text(payload, encoding="utf-8")
-            os.replace(tmp, self.state_path)
+            tmp = self.state_path.with_name(
+                f"{self.state_path.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+            )
+            try:
+                tmp.write_text(payload, encoding="utf-8")
+                os.replace(tmp, self.state_path)
+            except Exception:
+                try:
+                    if tmp.exists():
+                        tmp.unlink()
+                except OSError:
+                    pass
+                raise
+            with self._lock:
+                if seq > self._flushed_seq:
+                    self._flushed_seq = seq
+
+    def _save(self) -> None:
+        with self._lock:
+            self._save_seq += 1
+        self._persist_latest()
+
+    def _bump_revision_locked(self, *, event_type: str = "state_changed") -> dict[str, Any]:
+        self._state["revision"] = int(self._state.get("revision") or 1) + 1
+        self._save_seq += 1
+        self._refresh_snapshots_locked()
+        return {
+            "type": event_type,
+            "enabled": self._enabled_snapshot,
+            "revision": self._revision_snapshot,
+            "allowMusicHubInSafeMode": self._policies_snapshot.allow_music_hub_in_safe_mode,
+            "musicHubBlocked": bool(self._enabled_snapshot and not self._policies_snapshot.allow_music_hub_in_safe_mode),
+        }
 
     def _bump_revision_and_save(self, *, event_type: str = "state_changed", emit: bool = True) -> dict[str, Any]:
         with self._lock:
-            self._state["revision"] = int(self._state.get("revision") or 1) + 1
-            self._save()
-            evt = {
-                "type": event_type,
-                "enabled": bool(self._state["enabled"]),
-                "revision": int(self._state["revision"]),
-                "allowMusicHubInSafeMode": self.get_policies().allow_music_hub_in_safe_mode,
-                "musicHubBlocked": self.is_music_hub_blocked(),
-            }
+            evt = self._bump_revision_locked(event_type=event_type)
+        self._persist_latest()
         if emit:
             self._emit_change(evt)
         return evt
@@ -588,14 +745,21 @@ class ContentSafetyService:
                 hook(dict(evt))
             except Exception:
                 pass
+        sse_evt = {k: v for k, v in evt.items() if not k.startswith("_")}
         with self._lock:
             subs = list(self._event_subscribers)
         for loop, queue in subs:
             try:
                 if not loop.is_closed():
-                    loop.call_soon_threadsafe(queue.put_nowait, dict(evt))
+                    loop.call_soon_threadsafe(queue.put_nowait, dict(sse_evt))
             except Exception:
                 pass
+
+    def has_any_sfw_overrides(self) -> bool:
+        return self._has_sfw_overrides_snapshot
+
+    def clear_safe_asset_allowlist(self) -> None:
+        self._safe_asset_urls = frozenset()
 
     def register_state_change_hook(self, cb: Callable[[dict[str, Any]], None]) -> None:
         with self._lock:
@@ -614,42 +778,27 @@ class ContentSafetyService:
             self._event_subscribers = {(lp, sq) for (lp, sq) in self._event_subscribers if sq is not q}
 
     def is_enabled(self) -> bool:
-        with self._lock:
-            return bool(self._state.get("enabled", False))
+        return self._enabled_snapshot
 
     def is_music_hub_blocked(self) -> bool:
-        with self._lock:
-            return bool(self.is_enabled() and not self.get_policies().allow_music_hub_in_safe_mode)
+        policies = self._policies_snapshot
+        return bool(self._enabled_snapshot and not policies.allow_music_hub_in_safe_mode)
 
     def get_revision(self) -> int:
-        with self._lock:
-            return int(self._state.get("revision") or 1)
+        return self._revision_snapshot
 
     def get_policies(self) -> SafetyPolicies:
-        with self._lock:
-            p = self._state.get("policies") or {}
-            try:
-                threshold = max(0.50, min(0.99, float(p.get("visualClassifierThreshold", 0.80))))
-            except (TypeError, ValueError):
-                threshold = 0.80
-            return SafetyPolicies(
-                allow_remote_assets_for_safe_overrides=bool(p.get("allowRemoteAssetsForSafeOverrides", True)),
-                mixed_container_delete_policy=str(p.get("mixedContainerDeletePolicy") or "preserve_hidden"),
-                strict_unrated_connectors=bool(p.get("strictUnratedConnectors", False)),
-                quick_lock_shortcut_enabled=bool(p.get("quickLockShortcutEnabled", True)),
-                os_file_hiding_mode=str(p.get("osFileHidingMode") or "hidden_and_system"),
-                hide_unattributed_local_media=bool(p.get("hideUnattributedLocalMedia", False)),
-                visual_classifier_enabled=bool(p.get("visualClassifierEnabled", False)),
-                visual_classifier_threshold=threshold,
-                allow_music_hub_in_safe_mode=bool(p.get("allowMusicHubInSafeMode", True)),
-            )
+        return self._policies_snapshot
 
     def _is_pin_enabled(self) -> bool:
         pin_cfg = self._state.get("pin") or {}
         return bool(pin_cfg.get("enabled") and pin_cfg.get("salt") and pin_cfg.get("hash"))
 
-    def _verify_pin_or_raise(self, pin: str | None) -> None:
+    def _verify_pin_held_locked_order(self, pin: str | None, *, only_when_enabled: bool = False) -> None:
+        """Verify PIN with scrypt outside self._lock. Caller MUST hold self._pin_verify_lock."""
         with self._lock:
+            if only_when_enabled and not self._state.get("enabled"):
+                return
             if not self._is_pin_enabled():
                 return
             now = time.monotonic()
@@ -658,8 +807,23 @@ class ContentSafetyService:
             if not pin:
                 raise PinRequiredError("PIN required.")
             pin_cfg = self._state["pin"]
-            candidate_hash = _hash_pin(str(pin), str(pin_cfg["salt"]))
-            if not hmac.compare_digest(candidate_hash, str(pin_cfg["hash"])):
+            salt = str(pin_cfg["salt"])
+            expected_hash = str(pin_cfg["hash"])
+        candidate_hash = _hash_pin(str(pin), salt)
+        with self._lock:
+            cur_cfg = self._state.get("pin") or {}
+            if not (
+                cur_cfg.get("enabled")
+                and str(cur_cfg.get("salt") or "") == salt
+                and str(cur_cfg.get("hash") or "") == expected_hash
+            ):
+                if self._is_pin_enabled():
+                    raise InvalidPinError("Incorrect PIN.")
+                return
+            now2 = time.monotonic()
+            if now2 < self._throttle_until:
+                raise PinThrottledError(max(1, int(self._throttle_until - now2 + 0.999)))
+            if not hmac.compare_digest(candidate_hash, expected_hash):
                 self._failed_pin_attempts += 1
                 if self._failed_pin_attempts >= 5:
                     exponent = min(4, self._failed_pin_attempts - 5)
@@ -668,6 +832,10 @@ class ContentSafetyService:
                 raise InvalidPinError("Incorrect PIN.")
             self._failed_pin_attempts = 0
             self._throttle_until = 0.0
+
+    def _verify_pin_or_raise(self, pin: str | None) -> None:
+        with self._pin_verify_lock:
+            self._verify_pin_held_locked_order(pin)
 
     def get_status_payload(self) -> dict[str, Any]:
         from .os_file_hider import is_os_hiding_supported
@@ -701,17 +869,19 @@ class ContentSafetyService:
             }
 
     def toggle(self, enabled: bool, *, pin: str | None = None) -> dict[str, Any]:
-        with self._lock:
-            target = bool(enabled)
-            if not target and self._state.get("enabled"):
-                self._verify_pin_or_raise(pin)
-            if self._state.get("enabled") != target:
-                self._state["enabled"] = target
-                evt = self._bump_revision_and_save(event_type="toggled", emit=False)
-            else:
-                evt = None
-            status = self.get_status_payload()
+        target = bool(enabled)
+        with self._pin_verify_lock:
+            if not target:
+                self._verify_pin_held_locked_order(pin, only_when_enabled=True)
+            with self._lock:
+                if self._state.get("enabled") != target:
+                    self._state["enabled"] = target
+                    evt = self._bump_revision_locked(event_type="toggled")
+                else:
+                    evt = None
+                status = self.get_status_payload()
         if evt is not None:
+            self._persist_latest()
             self._emit_change(evt)
         return status
 
@@ -724,90 +894,96 @@ class ContentSafetyService:
         new_pin: str | None = None,
         remove_pin: bool = False,
     ) -> dict[str, Any]:
-        with self._lock:
-            if self._is_pin_enabled():
-                self._verify_pin_or_raise(pin)
+        with self._pin_verify_lock:
+            self._verify_pin_held_locked_order(pin)
 
-            changed = False
-            if start_locked_on_boot is not None:
-                val = bool(start_locked_on_boot)
-                if self._state.get("startLockedOnBoot") != val:
-                    self._state["startLockedOnBoot"] = val
-                    changed = True
-
-            if isinstance(policies, dict):
-                cur = self._state["policies"]
-                if "allowRemoteAssetsForSafeOverrides" in policies:
-                    v = bool(policies["allowRemoteAssetsForSafeOverrides"])
-                    if cur.get("allowRemoteAssetsForSafeOverrides") != v:
-                        cur["allowRemoteAssetsForSafeOverrides"] = v
-                        changed = True
-                if policies.get("mixedContainerDeletePolicy") in VALID_DELETE_POLICIES:
-                    v = policies["mixedContainerDeletePolicy"]
-                    if cur.get("mixedContainerDeletePolicy") != v:
-                        cur["mixedContainerDeletePolicy"] = v
-                        changed = True
-                if "strictUnratedConnectors" in policies:
-                    v = bool(policies["strictUnratedConnectors"])
-                    if cur.get("strictUnratedConnectors") != v:
-                        cur["strictUnratedConnectors"] = v
-                        changed = True
-                if "quickLockShortcutEnabled" in policies:
-                    v = bool(policies["quickLockShortcutEnabled"])
-                    if cur.get("quickLockShortcutEnabled") != v:
-                        cur["quickLockShortcutEnabled"] = v
-                        changed = True
-                if policies.get("osFileHidingMode") in VALID_OS_HIDING_MODES:
-                    v = policies["osFileHidingMode"]
-                    if cur.get("osFileHidingMode") != v:
-                        cur["osFileHidingMode"] = v
-                        changed = True
-                if "hideUnattributedLocalMedia" in policies:
-                    v = bool(policies["hideUnattributedLocalMedia"])
-                    if cur.get("hideUnattributedLocalMedia") != v:
-                        cur["hideUnattributedLocalMedia"] = v
-                        changed = True
-                if "visualClassifierEnabled" in policies:
-                    v = bool(policies["visualClassifierEnabled"])
-                    if cur.get("visualClassifierEnabled") != v:
-                        cur["visualClassifierEnabled"] = v
-                        changed = True
-                if "visualClassifierThreshold" in policies:
-                    try:
-                        v = round(max(0.50, min(0.99, float(policies["visualClassifierThreshold"]))), 2)
-                        if cur.get("visualClassifierThreshold") != v:
-                            cur["visualClassifierThreshold"] = v
-                            changed = True
-                    except (TypeError, ValueError):
-                        raise ValueError("Invalid visualClassifierThreshold.")
-                if "allowMusicHubInSafeMode" in policies:
-                    v = bool(policies["allowMusicHubInSafeMode"])
-                    if cur.get("allowMusicHubInSafeMode", True) != v:
-                        cur["allowMusicHubInSafeMode"] = v
-                        changed = True
-
-            if remove_pin:
-                self._state["pin"] = {"enabled": False, "salt": "", "hash": "", "algorithm": "scrypt"}
-                changed = True
-            elif new_pin is not None:
+            new_pin_entry: dict[str, Any] | None = None
+            if not remove_pin and new_pin is not None:
                 clean_pin = str(new_pin).strip()
                 if not (4 <= len(clean_pin) <= 32):
                     raise ValueError("PIN must be between 4 and 32 characters.")
                 salt = secrets.token_hex(16)
-                self._state["pin"] = {
+                # Hash new_pin outside self._lock
+                new_pin_entry = {
                     "enabled": True,
                     "salt": salt,
                     "hash": _hash_pin(clean_pin, salt),
                     "algorithm": "scrypt",
                 }
-                changed = True
 
-            if changed:
-                evt = self._bump_revision_and_save(event_type="config_updated", emit=False)
-            else:
-                evt = None
-            status = self.get_status_payload()
+            with self._lock:
+                changed = False
+                if start_locked_on_boot is not None:
+                    val = bool(start_locked_on_boot)
+                    if self._state.get("startLockedOnBoot") != val:
+                        self._state["startLockedOnBoot"] = val
+                        changed = True
+
+                if isinstance(policies, dict):
+                    cur = self._state["policies"]
+                    if "allowRemoteAssetsForSafeOverrides" in policies:
+                        v = bool(policies["allowRemoteAssetsForSafeOverrides"])
+                        if cur.get("allowRemoteAssetsForSafeOverrides") != v:
+                            cur["allowRemoteAssetsForSafeOverrides"] = v
+                            changed = True
+                    if policies.get("mixedContainerDeletePolicy") in VALID_DELETE_POLICIES:
+                        v = policies["mixedContainerDeletePolicy"]
+                        if cur.get("mixedContainerDeletePolicy") != v:
+                            cur["mixedContainerDeletePolicy"] = v
+                            changed = True
+                    if "strictUnratedConnectors" in policies:
+                        v = bool(policies["strictUnratedConnectors"])
+                        if cur.get("strictUnratedConnectors") != v:
+                            cur["strictUnratedConnectors"] = v
+                            changed = True
+                    if "quickLockShortcutEnabled" in policies:
+                        v = bool(policies["quickLockShortcutEnabled"])
+                        if cur.get("quickLockShortcutEnabled") != v:
+                            cur["quickLockShortcutEnabled"] = v
+                            changed = True
+                    if policies.get("osFileHidingMode") in VALID_OS_HIDING_MODES:
+                        v = policies["osFileHidingMode"]
+                        if cur.get("osFileHidingMode") != v:
+                            cur["osFileHidingMode"] = v
+                            changed = True
+                    if "hideUnattributedLocalMedia" in policies:
+                        v = bool(policies["hideUnattributedLocalMedia"])
+                        if cur.get("hideUnattributedLocalMedia") != v:
+                            cur["hideUnattributedLocalMedia"] = v
+                            changed = True
+                    if "visualClassifierEnabled" in policies:
+                        v = bool(policies["visualClassifierEnabled"])
+                        if cur.get("visualClassifierEnabled") != v:
+                            cur["visualClassifierEnabled"] = v
+                            changed = True
+                    if "visualClassifierThreshold" in policies:
+                        try:
+                            v = round(max(0.50, min(0.99, float(policies["visualClassifierThreshold"]))), 2)
+                            if cur.get("visualClassifierThreshold") != v:
+                                cur["visualClassifierThreshold"] = v
+                                changed = True
+                        except (TypeError, ValueError):
+                            raise ValueError("Invalid visualClassifierThreshold.")
+                    if "allowMusicHubInSafeMode" in policies:
+                        v = bool(policies["allowMusicHubInSafeMode"])
+                        if cur.get("allowMusicHubInSafeMode", True) != v:
+                            cur["allowMusicHubInSafeMode"] = v
+                            changed = True
+
+                if remove_pin:
+                    self._state["pin"] = {"enabled": False, "salt": "", "hash": "", "algorithm": "scrypt"}
+                    changed = True
+                elif new_pin_entry is not None:
+                    self._state["pin"] = new_pin_entry
+                    changed = True
+
+                if changed:
+                    evt = self._bump_revision_locked(event_type="config_updated")
+                else:
+                    evt = None
+                status = self.get_status_payload()
         if evt is not None:
+            self._persist_latest()
             self._emit_change(evt)
         return status
 
@@ -827,8 +1003,53 @@ class ContentSafetyService:
                 bucket.pop(key, None)
             else:
                 bucket[key] = state
-            evt = self._bump_revision_and_save(event_type="override_updated", emit=False)
-            resp = {"ok": True, "entityType": entity_type, "entityId": key, "state": state, "revision": self.get_revision()}
+            self._refresh_has_sfw_overrides_locked()
+            evt = self._bump_revision_locked(event_type="override_updated")
+            evt["_entityType"] = entity_type
+            evt["_entityIds"] = [key]
+            evt["_state"] = state
+            resp = {"ok": True, "entityType": entity_type, "entityId": key, "state": state, "revision": self._revision_snapshot}
+        self._persist_latest()
+        self._emit_change(evt)
+        return resp
+
+    def set_overrides_batch(self, entity_type: str, entity_ids: list[str], state: str) -> dict[str, Any]:
+        if entity_type not in OVERRIDE_ENTITY_TYPES:
+            raise ValueError(f"Unsupported entityType: {entity_type}")
+        if state not in VALID_OVERRIDE_STATES:
+            raise ValueError(f"Unsupported override state: {state}")
+        seen: set[str] = set()
+        keys: list[str] = []
+        for raw_id in entity_ids or []:
+            key = _normalize_entity_key(entity_type, raw_id)
+            if key and key not in seen:
+                seen.add(key)
+                keys.append(key)
+        if not keys:
+            raise ValueError("entityIds cannot be empty")
+        with self._lock:
+            if self._state.get("enabled") and state != "nsfw":
+                raise SafeModeLockedError()
+            bucket = self._state["overrides"].setdefault(entity_type, {})
+            for key in keys:
+                if state == "auto":
+                    bucket.pop(key, None)
+                else:
+                    bucket[key] = state
+            self._refresh_has_sfw_overrides_locked()
+            evt = self._bump_revision_locked(event_type="override_updated")
+            evt["_entityType"] = entity_type
+            evt["_entityIds"] = list(keys)
+            evt["_state"] = state
+            resp = {
+                "ok": True,
+                "entityType": entity_type,
+                "entityIds": keys,
+                "count": len(keys),
+                "state": state,
+                "revision": self._revision_snapshot,
+            }
+        self._persist_latest()
         self._emit_change(evt)
         return resp
 
@@ -843,10 +1064,12 @@ class ContentSafetyService:
             bucket = self._state["overrides"].setdefault(entity_type, {})
             if old_key in bucket and new_key not in bucket:
                 bucket[new_key] = bucket.pop(old_key)
-                evt = self._bump_revision_and_save(event_type="override_migrated", emit=False)
+                self._refresh_has_sfw_overrides_locked()
+                evt = self._bump_revision_locked(event_type="override_migrated")
             else:
                 evt = None
         if evt is not None:
+            self._persist_latest()
             self._emit_change(evt)
 
     def delete_learned_domain(self, domain: str) -> bool:
@@ -879,10 +1102,11 @@ class ContentSafetyService:
                 existed = True
             if existed:
                 self._rebuild_learned_domain_index_locked()
-                evt = self._bump_revision_and_save(event_type="learned_domain_deleted", emit=False)
+                evt = self._bump_revision_locked(event_type="learned_domain_deleted")
             else:
                 evt = None
         if evt is not None:
+            self._persist_latest()
             self._emit_change(evt)
         return existed
 
@@ -950,7 +1174,8 @@ class ContentSafetyService:
                 "updatedAt": _now_iso(),
             }
             self._rebuild_learned_domain_index_locked()
-            self._save()
+            self._save_seq += 1
+        self._persist_latest()
 
     def record_learned_url(self, url: str, *, verdict: str = "nsfw", reason: str = "html_signal") -> None:
         norm = _normalize_url(url)
@@ -965,18 +1190,20 @@ class ContentSafetyService:
                 oldest = next(iter(learned))
                 learned.pop(oldest, None)
             learned[norm] = {"verdict": verdict, "reason": reason, "updatedAt": _now_iso()}
-            self._save()
+            self._save_seq += 1
+        self._persist_latest()
 
     def notify_library_changed(self, source: str = "library") -> None:
-        with self._lock:
-            evt = {
-                "type": "library_changed",
-                "source": source,
-                "enabled": bool(self._state.get("enabled", False)),
-                "revision": int(self._state.get("revision", 1)),
-                "allowMusicHubInSafeMode": self.get_policies().allow_music_hub_in_safe_mode,
-                "musicHubBlocked": self.is_music_hub_blocked(),
-            }
+        enabled = self._enabled_snapshot
+        policies = self._policies_snapshot
+        evt = {
+            "type": "library_changed",
+            "source": source,
+            "enabled": enabled,
+            "revision": self._revision_snapshot,
+            "allowMusicHubInSafeMode": policies.allow_music_hub_in_safe_mode,
+            "musicHubBlocked": bool(enabled and not policies.allow_music_hub_in_safe_mode),
+        }
         self._emit_change(evt)
 
     def get_os_hidden_paths(self) -> dict[str, int]:
@@ -984,11 +1211,15 @@ class ContentSafetyService:
             return dict(self._state.get("osHiddenPaths") or {})
 
     def set_os_hidden_paths(self, paths: dict[str, int]) -> None:
+        dirty = False
         with self._lock:
             clean = {str(k): int(v) for k, v in (paths or {}).items() if int(v) > 0}
             if clean != (self._state.get("osHiddenPaths") or {}):
                 self._state["osHiddenPaths"] = clean
-                self._save()
+                self._save_seq += 1
+                dirty = True
+        if dirty:
+            self._persist_latest()
 
     def _get_override(self, entity_type: str, entity_id: str) -> str | None:
         key = _normalize_entity_key(entity_type, entity_id)
@@ -1076,7 +1307,7 @@ class ContentSafetyService:
                 if connector_registry.has_connector_for_host(cand):
                     return SafetyVerdict(True, "connector_rating", "strict_unrated_connector", "auto")
 
-        # Learned domains cache (snapshot + canonical index under lock for thread safety & O(1) lookups)
+        # Learned domains cache (atomic immutable snapshot + O(1) lookups without dict copy)
         norm_url = _normalize_url(url)
         with self._lock:
             learned_domains = self._state.get("learnedDomains") or {}
@@ -1088,7 +1319,7 @@ class ContentSafetyService:
                 entry = learned_domains.get(cand)
                 if isinstance(entry, dict) and entry.get("verdict") == "nsfw":
                     return SafetyVerdict(True, "learned_domain", str(entry.get("reason") or "learned_domain"), "auto")
-            canon_map = dict(self._learned_domain_canon_map)
+            canon_map = self._learned_domain_canon_map
             url_entry = (self._state.get("learnedUrls") or {}).get(norm_url) if norm_url else None
 
         if canon_map:
@@ -1098,9 +1329,9 @@ class ContentSafetyService:
                 ld_canon = _canonical_learned_domain(cand)
                 if not ld_canon or _is_bare_shared_multi_tenant_suffix(ld_canon):
                     continue
-                entry = canon_map.get(ld_canon)
-                if isinstance(entry, dict) and entry.get("verdict") == "nsfw":
-                    return SafetyVerdict(True, "learned_domain", str(entry.get("reason") or "learned_domain"), "auto")
+                reason = canon_map.get(ld_canon)
+                if reason:
+                    return SafetyVerdict(True, "learned_domain", reason, "auto")
 
         if isinstance(url_entry, dict) and url_entry.get("verdict") == "nsfw":
             return SafetyVerdict(True, "html_signal", str(url_entry.get("reason") or "learned_url"), "auto")
@@ -1108,13 +1339,12 @@ class ContentSafetyService:
         return None
 
     def is_url_rescued_by_safe_override(self, url: str) -> bool:
-        if not self.get_policies().allow_remote_assets_for_safe_overrides:
+        if not self._policies_snapshot.allow_remote_assets_for_safe_overrides:
             return False
         norm = _normalize_url(url)
         if not norm:
             return False
-        with self._lock:
-            return norm in self._safe_asset_urls
+        return norm in self._safe_asset_urls
 
     def rebuild_safe_asset_allowlist(
         self,
@@ -1167,18 +1397,20 @@ class ContentSafetyService:
                 for item in pl.get("items") or []:
                     if not isinstance(item, dict):
                         continue
-                    if pl_ov == "sfw" or self.classify_library_item(item).source in ("user_override", "parent_override"):
-                        if not self.classify_library_item(item).is_nsfw:
-                            _add(item.get("sourceUrl"))
-                            _add(item.get("thumbnailUrl"))
-                            _add(item.get("videoUrl"))
-                            _add(item.get("masterHlsUrl"))
-                            _add(item.get("creatorAvatar"))
-                            for ph in item.get("photos") or []:
-                                if isinstance(ph, dict):
-                                    _add(ph.get("url") or ph.get("thumbnailUrl"))
-                                elif isinstance(ph, str):
-                                    _add(ph)
+                    item_verdict = self.classify_library_item(item)
+                    if not item_verdict.is_nsfw and (
+                        pl_ov == "sfw" or item_verdict.source in ("user_override", "parent_override")
+                    ):
+                        _add(item.get("sourceUrl"))
+                        _add(item.get("thumbnailUrl"))
+                        _add(item.get("videoUrl"))
+                        _add(item.get("masterHlsUrl"))
+                        _add(item.get("creatorAvatar"))
+                        for ph in item.get("photos") or []:
+                            if isinstance(ph, dict):
+                                _add(ph.get("url") or ph.get("thumbnailUrl"))
+                            elif isinstance(ph, str):
+                                _add(ph)
 
             for prof in favorites or []:
                 if not isinstance(prof, dict):
@@ -1190,8 +1422,7 @@ class ContentSafetyService:
                     _add(prof.get("cover_url") or prof.get("coverUrl"))
                     _add(prof.get("banner_url") or prof.get("bannerUrl"))
 
-        with self._lock:
-            self._safe_asset_urls = urls
+        self._safe_asset_urls = frozenset(urls)
 
     def classify_source(self, source_id: str, *, domains: tuple[str, ...] = ()) -> SafetyVerdict:
         sid = (source_id or "").strip().lower()
@@ -1455,7 +1686,9 @@ class ContentSafetyService:
                     dirty = True
                 if dirty:
                     self._rebuild_learned_domain_index_locked()
-                    self._save()
+                    self._save_seq += 1
+            if dirty:
+                self._persist_latest()
         return learned_hosts
 
     def classify_album(
@@ -1485,7 +1718,10 @@ class ContentSafetyService:
             or album.get("sourceUrl")
             or ""
         ).strip()
-        has_external_url = bool(src_url and not src_url.startswith(("local://", "/api/")))
+        cover_url = str(album.get("cover_image_url") or album.get("coverImageUrl") or "").strip()
+        unwrapped_src_urls = unwrap_internal_proxy_urls(src_url)
+        unwrapped_cover_urls = unwrap_internal_proxy_urls(cover_url)
+        has_external_url = bool(unwrapped_src_urls)
         inherited = self._check_dedicated_folder_inheritance(
             folder,
             has_external_url=has_external_url,
@@ -1496,7 +1732,6 @@ class ContentSafetyService:
             return inherited
         if str(album.get("safety_origin_hint") or "").strip().lower() == "nsfw":
             return SafetyVerdict(True, "parent_override", "preserved_nsfw_provenance", "auto")
-        cover_url = str(album.get("cover_image_url") or album.get("coverImageUrl") or "").strip()
         meta = album.get("metadata") if isinstance(album.get("metadata"), dict) else {}
         source_id = str(
             album.get("source_id")
@@ -1508,7 +1743,7 @@ class ContentSafetyService:
         creator = str(album.get("artist") or album.get("creator") or "").strip()
 
         checked_source_tier = False
-        for candidate_url in (src_url, cover_url):
+        for candidate_url in (*unwrapped_src_urls, *unwrapped_cover_urls):
             if candidate_url and not candidate_url.startswith(("local://", "/api/")):
                 checked_source_tier = True
                 tier = self._check_domain_and_source_tiers(
@@ -1542,8 +1777,9 @@ class ContentSafetyService:
         orig_title = str(album.get("original_title") or "").strip()
         title = f"{raw_title} {orig_title}".strip() if orig_title and orig_title != raw_title else (raw_title or orig_title)
         tags = album.get("tags") if isinstance(album.get("tags"), list) else []
+        heuristic_url = " ".join(unwrapped_src_urls) if unwrapped_src_urls else src_url
         hit, h_reason = score_metadata_heuristics(
-            url=src_url,
+            url=heuristic_url,
             title=title,
             tags=[str(t) for t in tags],
             folder=folder,
@@ -1584,9 +1820,25 @@ class ContentSafetyService:
                 return SafetyVerdict(fov == "nsfw", "parent_override", "video_folder_override", fov)
 
         src_url = str(video.get("source_url") or video.get("originalUrl") or "").strip()
-        stream_url = str(video.get("custom_stream_url") or video.get("streamUrl") or "").strip()
+        raw_stream_candidates = (
+            video.get("custom_stream_url"),
+            video.get("stream_url"),
+            video.get("streamUrl"),
+        )
         thumb_url = str(video.get("source_thumbnail_url") or video.get("thumbnailUrl") or "").strip()
-        has_external_url = any(u and not u.startswith(("local://", "/api/")) for u in (src_url, stream_url))
+
+        unwrapped_src_and_stream: list[str] = []
+        for cand in (src_url, *raw_stream_candidates):
+            for u in unwrap_internal_proxy_urls(str(cand or "")):
+                if u not in unwrapped_src_and_stream:
+                    unwrapped_src_and_stream.append(u)
+        unwrapped_thumbs = unwrap_internal_proxy_urls(thumb_url)
+        all_unwrapped_urls: list[str] = list(unwrapped_src_and_stream)
+        for u in unwrapped_thumbs:
+            if u not in all_unwrapped_urls:
+                all_unwrapped_urls.append(u)
+
+        has_external_url = bool(unwrapped_src_and_stream)
         inherited = self._check_dedicated_folder_inheritance(
             folder,
             has_external_url=has_external_url,
@@ -1613,7 +1865,7 @@ class ContentSafetyService:
 
         checked_source_tier = False
         bundle = connector_registry.load_connector_bundle()
-        for u in (src_url, stream_url, thumb_url):
+        for u in all_unwrapped_urls:
             if u and not u.startswith(("local://", "/api/")):
                 checked_source_tier = True
                 tier = self._check_domain_and_source_tiers(
@@ -1650,8 +1902,9 @@ class ContentSafetyService:
         filename = str(video.get("filename") or "").strip()
         rel_path = str(video.get("rel_path") or "").strip()
         tags = video.get("tags") if isinstance(video.get("tags"), list) else []
+        heuristic_url = " ".join(unwrapped_src_and_stream) if unwrapped_src_and_stream else src_url
         hit, h_reason = score_metadata_heuristics(
-            url=src_url or stream_url,
+            url=heuristic_url,
             title=title,
             folder=folder,
             filename=filename,
@@ -1661,9 +1914,12 @@ class ContentSafetyService:
         if hit:
             return SafetyVerdict(True, "heuristic", h_reason, "auto")
         video_thumbs: tuple[Path, ...] = ()
-        if vid:
-            t_dir = self.state_path.parent / "videos" / ".thumbnails"
-            video_thumbs = tuple(t_dir / f"{vid}{ext}" for ext in (".jpg", ".jpeg", ".png", ".webp"))
+        if vid and self._policies_snapshot.visual_classifier_enabled:
+            video_thumbs = tuple(
+                t_dir / f"{vid}{ext}"
+                for t_dir in self._get_resolved_thumb_dirs()
+                for ext in (".jpg", ".jpeg", ".png", ".webp")
+            )
         tier6 = self._check_tier6_unattributed_or_visual(
             has_external_url=has_external_url,
             thumb_candidates=video_thumbs,
@@ -1689,6 +1945,9 @@ class ContentSafetyService:
                 if ov is not None:
                     return SafetyVerdict(ov == "nsfw", "user_override", f"{ent_type}_override", ov)
 
+        if str(item.get("safety_origin_hint") or "").strip().lower() == "nsfw":
+            return SafetyVerdict(True, "parent_override", "preserved_nsfw_provenance", "auto")
+
         platform = str(item.get("platform") or item.get("source") or "").strip().lower()
         flagged, flag_reason = inspect_platform_item_flags(item)
         if flagged:
@@ -1702,6 +1961,7 @@ class ContentSafetyService:
                 if cov is not None:
                     return SafetyVerdict(cov == "nsfw", "parent_override", "creator_override", cov)
 
+        unwrapped_item_urls: list[str] = []
         for u in (
             item.get("sourceUrl"),
             item.get("originalUrl"),
@@ -1709,8 +1969,15 @@ class ContentSafetyService:
             creator_url,
             item.get("thumbnailUrl"),
             item.get("videoUrl"),
+            item.get("custom_stream_url"),
+            item.get("stream_url"),
+            item.get("streamUrl"),
         ):
-            u_str = str(u or "").strip()
+            for unwrapped in unwrap_internal_proxy_urls(str(u or "")):
+                if unwrapped not in unwrapped_item_urls:
+                    unwrapped_item_urls.append(unwrapped)
+
+        for u_str in unwrapped_item_urls:
             if u_str and not u_str.startswith(("local://", "/api/", "demo:")):
                 tier = self._check_domain_and_source_tiers(url=u_str, source_id=platform, creator_id_or_url=creator_url or creator_id)
                 if tier is not None:
@@ -1722,8 +1989,9 @@ class ContentSafetyService:
                 return tier
 
         tags = item.get("tags") if isinstance(item.get("tags"), list) else []
+        heuristic_url = " ".join(unwrapped_item_urls) if unwrapped_item_urls else str(item.get("sourceUrl") or item.get("url") or "")
         hit, h_reason = score_metadata_heuristics(
-            url=str(item.get("sourceUrl") or item.get("url") or ""),
+            url=heuristic_url,
             title=str(item.get("title") or ""),
             tags=[str(t) for t in tags],
             category=str(item.get("category") or ""),
@@ -1908,13 +2176,25 @@ class ContentSafetyService:
                 if fov is not None:
                     return SafetyVerdict(fov == "nsfw", "parent_override", "album_folder_override", fov)
 
+        if str(entry.get("safety_origin_hint") or meta.get("safety_origin_hint") or "").strip().lower() == "nsfw":
+            return SafetyVerdict(True, "parent_override", "preserved_nsfw_provenance", "auto")
+
+        unwrapped_trash_urls: list[str] = []
         for u in (
             meta.get("source_page"),
             meta.get("source_url"),
             meta.get("forum_thread_url"),
+            meta.get("custom_stream_url"),
+            meta.get("stream_url"),
+            entry.get("custom_stream_url"),
+            entry.get("stream_url"),
             entry.get("thumbnail_url"),
         ):
-            u_str = str(u or "").strip()
+            for unwrapped in unwrap_internal_proxy_urls(str(u or "")):
+                if unwrapped not in unwrapped_trash_urls:
+                    unwrapped_trash_urls.append(unwrapped)
+
+        for u_str in unwrapped_trash_urls:
             if u_str and not u_str.startswith(("local://", "/api/")):
                 tier = self._check_domain_and_source_tiers(url=u_str, source_id=str(meta.get("source_origin") or ""))
                 if tier is not None:
@@ -1942,8 +2222,9 @@ class ContentSafetyService:
                     except Exception:
                         pass
 
+        heuristic_url = " ".join(unwrapped_trash_urls) if unwrapped_trash_urls else str(meta.get("source_page") or meta.get("source_url") or "")
         hit, h_reason = score_metadata_heuristics(
-            url=str(meta.get("source_page") or meta.get("source_url") or ""),
+            url=heuristic_url,
             title=str(entry.get("title") or meta.get("album_title") or ""),
             folder=orig_folder,
         )

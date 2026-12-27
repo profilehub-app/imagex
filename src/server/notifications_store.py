@@ -1893,5 +1893,54 @@ class NotificationsStore:
                 "lastCheckedAt": total_row["last_checked_at"] if total_row else None,
             }
 
+    def apply_cadence_to_active_targets(
+        self,
+        new_cadence_seconds: int,
+        *,
+        now_iso: str | None = None,
+    ) -> int:
+        """Propagate a user watchCadenceSeconds change to active healthy targets respecting tier floors."""
+        clamped = max(60, min(1800, int(new_cadence_seconds)))
+        now_dt = _parse_iso_dt(now_iso) or datetime.now(timezone.utc)
+        updated = 0
+        with self._lock, closing(self._connect()) as conn:
+            rows = conn.execute(
+                """
+                SELECT target_key, tier, adapter, last_checked_at, next_check_at
+                FROM watch_targets
+                WHERE COALESCE(paused, 0) = 0
+                  AND COALESCE(error_streak, 0) = 0
+                  AND COALESCE(last_status, 'pending') NOT IN ('orphaned', 'channel_not_found', 'cooldown', 'error')
+                """
+            ).fetchall()
+            for row in rows:
+                tier = str(row["tier"] or "tier_b").strip().lower()
+                adapter = str(row["adapter"] or "").strip().lower()
+                if tier == "tier_a" or adapter in ("youtube_atom", "pinterest_rss"):
+                    eff_cadence = max(120, clamped)
+                elif tier == "tier_c":
+                    eff_cadence = max(600, clamped)
+                else:
+                    eff_cadence = max(180, clamped)
+                eff_cadence = max(60, min(1800, eff_cadence))
+                last_checked_dt = _parse_iso_dt(row["last_checked_at"])
+                if last_checked_dt is not None:
+                    candidate_next = last_checked_dt + timedelta(seconds=eff_cadence)
+                    next_check_at = max(now_dt, candidate_next).isoformat()
+                else:
+                    next_check_at = row["next_check_at"]
+                conn.execute(
+                    """
+                    UPDATE watch_targets
+                    SET cadence_seconds = ?, next_check_at = ?
+                    WHERE target_key = ?
+                    """,
+                    (eff_cadence, next_check_at, row["target_key"]),
+                )
+                updated += 1
+            if updated:
+                conn.commit()
+        return updated
+
 
 __all__ = ["NotificationsStore"]

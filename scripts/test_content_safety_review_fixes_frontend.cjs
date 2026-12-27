@@ -213,8 +213,8 @@ test('Finding 14: normalized override lookup and complete inline safety badges &
     path.join(front, 'src', 'components', 'profile-hub', 'library', 'ProfileHubLibraryView.tsx'),
     'utf-8',
   );
-  assert.match(gallerySrc, /setEntityOverride\(['"]albums['"]/, 'GalleryView needs batch Mark NSFW/Safe controls');
-  assert.match(videosSrc, /setEntityOverride\(['"]videos['"]/, 'VideosView needs batch Mark NSFW/Safe controls');
+  assert.match(gallerySrc, /setEntityOverride(?:sBatch)?\(['"]albums['"]/, 'GalleryView needs batch Mark NSFW/Safe controls');
+  assert.match(videosSrc, /setEntityOverride(?:sBatch)?\(['"]videos['"]/, 'VideosView needs batch Mark NSFW/Safe controls');
   assert.match(videosSrc, /ContentSafetyBadge/, 'VideosView needs ContentSafetyBadge on folder tabs/cards');
   assert.match(phLibSrc, /entityType=["']playlists["']/, 'ProfileHubLibraryView header needs inline playlist safety toggle');
 
@@ -690,7 +690,9 @@ test('Finding 22: offline-saved NSFW albums open in Safe Mode while online witho
   const gallerySrc = fs.readFileSync(path.join(front, 'src/components/views/GalleryView.tsx'), 'utf8');
   assert.match(gallerySrc, /!canSyncRemote && albums\.length === 0/);
   const videosSrc = fs.readFileSync(path.join(front, 'src/components/views/VideosView.tsx'), 'utf8');
-  assert.match(videosSrc, /!canSyncRemote && videos\.length === 0/);
+  const videosPolicySrc = fs.readFileSync(path.join(front, 'src/services/videosViewOfflinePolicy.ts'), 'utf8');
+  assert.match(videosSrc, /shouldShowOfflineVideos\(/);
+  assert.match(videosPolicySrc, /!input\.canSyncRemote && input\.videosLength === 0/);
   const detailSrc = fs.readFileSync(path.join(front, 'src/components/views/AlbumDetailView.tsx'), 'utf8');
   assert.match(detailSrc, /safeModeEnabled && offlineFallbackAlbum/);
   assert.match(detailSrc, /if \(safeModeEnabled && isCurrentAlbumSavedOffline\) return;/);

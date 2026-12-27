@@ -1304,12 +1304,23 @@ class VideoService:
                 else:
                     entry["source_origin"] = "pc"
             try:
-                eff_url_hint = str(source_url or entry.get("source_url") or "").strip()
+                from src.server.content_safety_service import get_content_safety_service, unwrap_internal_proxy_urls
                 eff_sid_hint = str(source_id or entry.get("source_id") or "").strip()
-                if eff_url_hint or eff_sid_hint:
-                    from src.server.content_safety_service import get_content_safety_service
-                    if get_content_safety_service().classify_url(eff_url_hint, source_id=eff_sid_hint).is_nsfw:
-                        entry["safety_origin_hint"] = "nsfw"
+                raw_url_candidates = (
+                    source_url or entry.get("source_url") or "",
+                    entry.get("custom_stream_url") or "",
+                    entry.get("stream_url") or "",
+                )
+                hint_urls: list[str] = []
+                for raw_cand in raw_url_candidates:
+                    for unwrapped in unwrap_internal_proxy_urls(str(raw_cand or "")):
+                        if unwrapped not in hint_urls:
+                            hint_urls.append(unwrapped)
+                safety_svc = get_content_safety_service()
+                if any(safety_svc.classify_url(u, source_id=eff_sid_hint).is_nsfw for u in hint_urls):
+                    entry["safety_origin_hint"] = "nsfw"
+                elif not hint_urls and eff_sid_hint and safety_svc.classify_url("", source_id=eff_sid_hint).is_nsfw:
+                    entry["safety_origin_hint"] = "nsfw"
             except Exception:
                 pass
 
@@ -1543,7 +1554,13 @@ class VideoService:
         folders.sort(key=lambda x: (x["name"] != "Geral", x["name"]))
         return folders
 
-    def list_all_videos(self, *, _registration_only: bool = False, include_hidden: bool = False) -> List[Dict[str, Any]]:
+    def list_all_videos(
+        self,
+        *,
+        _registration_only: bool = False,
+        include_hidden: bool = False,
+        annotate_safety: bool = True,
+    ) -> List[Dict[str, Any]]:
         """Scans all folders for video files and merges with saved metadata."""
         meta = self._load_metadata()
         videos = []
@@ -1607,6 +1624,9 @@ class VideoService:
                             "is_favorite": entry_meta.get("is_favorite", False),
                             "source_url": entry_meta.get("source_url"),
                             "source_id": entry_meta.get("source_id"),
+                            "custom_stream_url": entry_meta.get("custom_stream_url"),
+                            "safety_origin_hint": entry_meta.get("safety_origin_hint"),
+                            "timeline_profile_identity": entry_meta.get("timeline_profile_identity"),
                         })
                         continue
 
@@ -1630,7 +1650,10 @@ class VideoService:
                         "storage_location": storage_loc,
                         "source_origin": entry_meta.get("source_origin") or ("web" if (entry_meta.get("source_url") or entry_meta.get("source_id") or entry_meta.get("custom_stream_url") or "".join(c for c in unicodedata.normalize("NFKD", folder_name) if not unicodedata.combining(c)).lower().startswith("extra")) else "pc"),
                         "cloud_url": entry_meta.get("cloud_url"),
-                        "stream_url": entry_meta.get("custom_stream_url") or f"/api/videos/{vid_id}/stream",
+                        "custom_stream_url": entry_meta.get("custom_stream_url"),
+                        "safety_origin_hint": entry_meta.get("safety_origin_hint"),
+                        "timeline_profile_identity": entry_meta.get("timeline_profile_identity"),
+                        "stream_url": f"/api/videos/{vid_id}/stream",
                         "download_url": f"/api/videos/{vid_id}/download",
                         "thumbnail_url": f"/api/videos/{vid_id}/thumbnail",
                         "width": w,
@@ -1668,6 +1691,9 @@ class VideoService:
                         "is_favorite": entry_meta.get("is_favorite", False),
                         "source_url": entry_meta.get("source_url"),
                         "source_id": entry_meta.get("source_id"),
+                        "custom_stream_url": entry_meta.get("custom_stream_url"),
+                        "safety_origin_hint": entry_meta.get("safety_origin_hint"),
+                        "timeline_profile_identity": entry_meta.get("timeline_profile_identity"),
                     })
                     continue
                 cloud_url = entry_meta.get("cloud_url")
@@ -1711,6 +1737,9 @@ class VideoService:
                     "storage_location": storage_loc,
                     "source_origin": entry_meta.get("source_origin") or ("web" if (entry_meta.get("source_url") or entry_meta.get("source_id") or custom_stream or cloud_url or "".join(c for c in unicodedata.normalize("NFKD", entry_meta.get("folder", "")) if not unicodedata.combining(c)).lower().startswith("extra")) else "pc"),
                     "cloud_url": cloud_url,
+                    "custom_stream_url": custom_stream,
+                    "safety_origin_hint": entry_meta.get("safety_origin_hint"),
+                    "timeline_profile_identity": entry_meta.get("timeline_profile_identity"),
                     "stream_url": effective_stream,
                     "download_url": f"/api/videos/{vid_id}/download",
                     "thumbnail_url": f"/api/videos/{vid_id}/thumbnail",
@@ -1733,11 +1762,13 @@ class VideoService:
 
         # Sort newest first
         videos.sort(key=lambda v: v.get("created_at", ""), reverse=True)
-        from src.server.connector_registry import connector_config_paths_for_scan
+        from src.server.connector_registry import use_connector_bundle
         from src.server.content_safety_service import get_content_safety_service
         safety = get_content_safety_service()
+        if include_hidden and not annotate_safety:
+            return videos
         creator_map, fav_profiles = self._load_safety_helpers()
-        with connector_config_paths_for_scan():
+        with use_connector_bundle():
             nsfw_creators = safety.build_nsfw_creator_folder_set(fav_profiles)
             nsfw_folders = safety.find_nsfw_dedicated_folders(
                 videos,
@@ -1755,7 +1786,7 @@ class VideoService:
                         nsfw_dedicated_folders=nsfw_folders,
                     ).is_nsfw
                 ]
-            if not safety.is_enabled():
+            if not safety.is_enabled() and annotate_safety:
                 for v in videos:
                     v["contentSafety"] = self._verdict_payload(
                         safety.classify_video(
@@ -1809,6 +1840,8 @@ class VideoService:
                 "source_origin": entry.get("source_origin") or ("web" if (entry.get("source_url") or entry.get("source_id") or entry.get("custom_stream_url") or "".join(c for c in unicodedata.normalize("NFKD", entry.get("folder", "")) if not unicodedata.combining(c)).lower().startswith("extra")) else "pc"),
                 "cloud_url": entry.get("cloud_url"),
                 "custom_stream_url": entry.get("custom_stream_url"),
+                "safety_origin_hint": entry.get("safety_origin_hint"),
+                "timeline_profile_identity": entry.get("timeline_profile_identity"),
                 "stream_url": (f"/api/videos/{video_id}/stream" if exists else (entry.get("custom_stream_url") or f"/api/videos/{video_id}/stream")),
                 "download_url": f"/api/videos/{video_id}/download",
                 "thumbnail_url": f"/api/videos/{video_id}/thumbnail",

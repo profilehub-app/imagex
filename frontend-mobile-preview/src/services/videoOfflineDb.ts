@@ -4025,6 +4025,63 @@ export async function updateOfflineVideoSafety(id: string, isNsfw: boolean): Pro
   return changed;
 }
 
+export async function updateOfflineVideosSafetyBatch(
+  ids: string[],
+  isNsfw: boolean,
+): Promise<number> {
+  const seen = new Set<string>();
+  const keys: string[] = [];
+  for (const raw of ids || []) {
+    const key = String(raw || '').trim();
+    if (key && !seen.has(key)) {
+      seen.add(key);
+      keys.push(key);
+    }
+  }
+  if (keys.length === 0 || typeof indexedDB === 'undefined') return 0;
+  const nextIsNsfw = Boolean(isNsfw);
+  const db = await openDb();
+  let changedCount = 0;
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(['videos'], 'readwrite');
+      const store = tx.objectStore('videos');
+      let settled = false;
+      const fail = (err: unknown) => {
+        if (settled) return;
+        settled = true;
+        reject(err instanceof Error ? err : new Error(String(err || 'video_batch_failed')));
+      };
+      tx.oncomplete = () => {
+        if (!settled) {
+          settled = true;
+          resolve();
+        }
+      };
+      tx.onerror = () => fail(tx.error ?? new Error('video_transaction_error'));
+      tx.onabort = () => fail(tx.error ?? new Error('video_transaction_aborted'));
+      for (const key of keys) {
+        const req = store.get(key);
+        req.onerror = () => fail(req.error ?? new Error('video_read_failed'));
+        req.onsuccess = () => {
+          const existing = req.result as OfflineVideoRecord | undefined;
+          if (!existing) return;
+          if (Boolean(existing.isNsfw) === nextIsNsfw) return;
+          const putReq = store.put({ ...existing, isNsfw: nextIsNsfw });
+          putReq.onerror = () => fail(putReq.error ?? new Error('video_put_failed'));
+          changedCount++;
+        };
+      }
+    });
+  } finally {
+    db.close();
+  }
+  if (changedCount > 0) {
+    emitChanged();
+  }
+  return changedCount;
+}
+
 export async function reconcileOfflineVideoSafety(
   resolveIsNsfw: (id: string) => boolean | undefined,
 ): Promise<number> {

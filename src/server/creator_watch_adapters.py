@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import OrderedDict
+import contextvars
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
@@ -159,6 +160,7 @@ class CreatorFetchResult:
     auth_required: bool = False
     avatar_url: str = ""
     error_detail: str = ""
+    error_recorded: bool = False
 
 
 class _HostBackoffTracker:
@@ -229,6 +231,10 @@ class _HostBackoffTracker:
 
 HOST_BACKOFF = _HostBackoffTracker()
 _YOUTUBE_CHANNEL_ID_CACHE: "OrderedDict[str, str]" = OrderedDict()
+_LAST_CONDITIONAL_GET_ERROR_RECORDED: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "last_conditional_get_error_recorded",
+    default=False,
+)
 
 
 _URL_KEY_TRACKING_PARAMS = frozenset({
@@ -472,6 +478,7 @@ async def _conditional_get(
     is_imgur: bool = False,
 ) -> httpx.Response | None:
     """Issue a bounded conditional GET respecting per-host backoff, circuit breaker, and quotas."""
+    _LAST_CONDITIONAL_GET_ERROR_RECORDED.set(False)
     parts = urlsplit(url)
     host = (parts.hostname or "").lower()
     if not host or parts.scheme != "https":
@@ -519,6 +526,7 @@ async def _conditional_get(
     except Exception as exc:
         logger.debug("Creator watch HTTP GET failed for %s: %s", url, exc)
         governor.record_error(host, status_code=None)
+        _LAST_CONDITIONAL_GET_ERROR_RECORDED.set(True)
         return None
     finally:
         if owns_client:
@@ -531,11 +539,13 @@ async def _conditional_get(
         retry_after = response.headers.get("Retry-After")
         delay = HOST_BACKOFF.record_429(host, retry_after)
         governor.record_error(host, status_code=429, retry_after=retry_after)
+        _LAST_CONDITIONAL_GET_ERROR_RECORDED.set(True)
         logger.debug("Creator watch 429 on %s — backing off %.0fs", host, delay)
         return None
 
     if response.status_code in (502, 503, 504):
         governor.record_error(host, status_code=response.status_code, retry_after=response.headers.get("Retry-After"))
+        _LAST_CONDITIONAL_GET_ERROR_RECORDED.set(True)
         return response
 
     if response.status_code in (200, 304):
@@ -920,10 +930,12 @@ async def fetch_youtube_atom(
     known_channel_id: str = "",
     client: httpx.AsyncClient | None = None,
 ) -> CreatorFetchResult:
+    _LAST_CONDITIONAL_GET_ERROR_RECORDED.set(False)
     channel_id, lookup_status, lookup_detail = await _resolve_youtube_channel_id_with_status(
         url, client=client, known_channel_id=known_channel_id
     )
     if not channel_id:
+        lookup_err_recorded = _LAST_CONDITIONAL_GET_ERROR_RECORDED.get() or (lookup_status in (502, 503, 504))
         return CreatorFetchResult(
             items=[],
             etag=etag,
@@ -932,9 +944,11 @@ async def fetch_youtube_atom(
             tier="tier_a",
             http_status=lookup_status,
             error_detail=lookup_detail,
+            error_recorded=lookup_err_recorded,
         )
 
     feed_url = f"https://www.youtube.com/feeds/videos.xml?channel_id={channel_id}"
+    _LAST_CONDITIONAL_GET_ERROR_RECORDED.set(False)
     response = await _conditional_get(
         feed_url,
         client=client,
@@ -943,6 +957,7 @@ async def fetch_youtube_atom(
         extra_headers={"Accept": "application/atom+xml,application/xml,text/xml"},
     )
     if response is None:
+        feed_err_recorded = _LAST_CONDITIONAL_GET_ERROR_RECORDED.get()
         return CreatorFetchResult(
             items=[],
             etag=etag,
@@ -952,6 +967,8 @@ async def fetch_youtube_atom(
             resolved_feed_url=feed_url,
             tier="tier_a",
             http_status=0,
+            error_detail="feed_fetch_failed" if feed_err_recorded else "deferred",
+            error_recorded=feed_err_recorded,
         )
 
     new_etag = response.headers.get("ETag") or response.headers.get("etag") or etag
@@ -978,6 +995,7 @@ async def fetch_youtube_atom(
             resolved_feed_url=feed_url,
             tier="tier_a",
             http_status=response.status_code,
+            error_recorded=_LAST_CONDITIONAL_GET_ERROR_RECORDED.get() or (response.status_code in (502, 503, 504)),
         )
 
     items = parse_youtube_atom_xml(response.content)
@@ -1814,17 +1832,34 @@ async def fetch_generic_portal_head(
             manifest = await read_recent_profile(profile_url)
         except httpx.HTTPStatusError as exc:
             status = exc.response.status_code if exc.response is not None else 0
+            err_recorded = False
             if status == 429 and host:
                 HOST_BACKOFF.record_429(host, exc.response.headers.get("Retry-After"))
                 get_host_quota_governor().record_error(host, status_code=429, retry_after=exc.response.headers.get("Retry-After"))
+                err_recorded = True
             elif status in (502, 503, 504) and host:
                 get_host_quota_governor().record_error(host, status_code=status)
-            return CreatorFetchResult(items=[], adapter="generic_portal", tier="tier_b", http_status=status)
+                err_recorded = True
+            return CreatorFetchResult(
+                items=[],
+                adapter="generic_portal",
+                tier="tier_b",
+                http_status=status,
+                error_recorded=err_recorded,
+            )
         except Exception as exc:
             logger.debug("Generic portal head fetch failed for %s: %s", profile_url, exc)
+            err_recorded = False
             if host:
                 get_host_quota_governor().record_error(host, status_code=None)
-            return CreatorFetchResult(items=[], adapter="generic_portal", tier="tier_b", http_status=0)
+                err_recorded = True
+            return CreatorFetchResult(
+                items=[],
+                adapter="generic_portal",
+                tier="tier_b",
+                http_status=0,
+                error_recorded=err_recorded,
+            )
 
     if not isinstance(manifest, dict):
         return CreatorFetchResult(items=[], adapter="generic_portal", tier="tier_b")

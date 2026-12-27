@@ -32,7 +32,7 @@ _FEED_LIMIT = 100
 _VALID_INTERVALS = {15, 30, 60}
 _MIN_WATCH_CADENCE_SECONDS = 60
 _MAX_WATCH_CADENCE_SECONDS = 1800
-_DEFAULT_WATCH_CADENCE_SECONDS = 120
+_DEFAULT_WATCH_CADENCE_SECONDS = 1800
 _VALID_LANGUAGES = {"pt-BR", "en-US"}
 _VALID_TYPES = {"info", "success", "warning", "error"}
 _VALID_CATEGORIES = {"creator", "announcement", "update", "local", "music"}
@@ -661,6 +661,8 @@ class NotificationsService:
                     raise ValueError("creatorWatchIntervalMinutes must be 15, 30, or 60")
                 self._config["creatorWatchIntervalMinutes"] = val
 
+            cadence_changed = False
+            new_cadence = _DEFAULT_WATCH_CADENCE_SECONDS
             if "watchCadenceSeconds" in updates and updates["watchCadenceSeconds"] is not None:
                 try:
                     cadence = int(updates["watchCadenceSeconds"])
@@ -669,6 +671,8 @@ class NotificationsService:
                 if cadence < _MIN_WATCH_CADENCE_SECONDS or cadence > _MAX_WATCH_CADENCE_SECONDS:
                     raise ValueError("watchCadenceSeconds must be between 60 and 1800")
                 self._config["watchCadenceSeconds"] = cadence
+                cadence_changed = True
+                new_cadence = cadence
 
             if "ntfyServerUrl" in updates and updates["ntfyServerUrl"] is not None:
                 validated = _validate_https_url(str(updates["ntfyServerUrl"]))
@@ -701,6 +705,11 @@ class NotificationsService:
                 self._config["mutedCreators"] = incoming
 
             self._save_config()
+            if cadence_changed:
+                try:
+                    self.store.apply_cadence_to_active_targets(new_cadence)
+                except Exception as exc:
+                    logger.debug("Failed to propagate watchCadenceSeconds to active targets: %s", exc)
             result = self.get_config(safe_mode_enabled=locked)
         self.trigger_scheduler_wakeup("config_updated")
         return result

@@ -123,10 +123,17 @@ def test_audit_and_visual_endpoints_respect_locked_state(tmp_path, monkeypatch):
     assert body["totalVisibleVideos"] == 1
     assert body["videoFolders"][0]["unattributedCount"] == 1
 
-    # Locking blocks audit, scan, download, and model delete
+    # Locking blocks audit, scan, and model delete, while allowing model download
+    async def _fake_download_model():
+        return {"modelInstalled": True, "runtimeAvailable": True, "downloading": False}
+
+    visual_stub = content_safety_visual.get_visual_classifier(data_dir)
+    monkeypatch.setattr(visual_stub, "download_model", _fake_download_model)
     svc.toggle(True)
     assert client.get("/api/content-safety/audit-visible").status_code == 403
-    assert client.post("/api/content-safety/visual/download").status_code == 403
+    r_dl = client.post("/api/content-safety/visual/download")
+    assert r_dl.status_code == 200
+    assert r_dl.json()["modelInstalled"] is True
     assert client.post("/api/content-safety/visual/scan").status_code == 403
     assert client.delete("/api/content-safety/visual/model").status_code == 403
     assert client.post("/api/content-safety/scan-library-domains").status_code == 403

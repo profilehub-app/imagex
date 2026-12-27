@@ -113,22 +113,25 @@ def test_store_auto_migrates_legacy_baselines_once(tmp_path: Path):
     )
 
     svc = NotificationsService(data_dir=tmp_path)
-    assert svc.store.has_seen("https://portal.example/alice", "post-1") is True
-    assert svc.store.has_seen("https://portal.example/alice", "post-2") is True
-    assert svc.store.has_seen("https://portal.example/bob", "single-post-9") is True
+    # NotificationsService startup runs deduplicate_watch_targets() (INV-028),
+    # canonicalizing URL-backed creator keys with the `creator:` prefix while
+    # leaving opaque IDs (e.g. `podcast:feed-42`) untouched.
+    assert svc.store.has_seen("creator:https://portal.example/alice", "post-1") is True
+    assert svc.store.has_seen("creator:https://portal.example/alice", "post-2") is True
+    assert svc.store.has_seen("creator:https://portal.example/bob", "single-post-9") is True
     assert svc.store.has_seen("podcast:feed-42", "ep-100") is True
-    assert svc.store.count_seen("https://portal.example/alice") == 2
+    assert svc.store.count_seen("creator:https://portal.example/alice") == 2
 
     # Second init is a no-op (one-time migration)
     store2 = NotificationsStore(tmp_path / "notifications.sqlite3")
     assert store2.migrate_legacy_baselines() == 0
-    assert store2.count_seen("https://portal.example/alice") == 2
+    assert store2.count_seen("creator:https://portal.example/alice") == 2
 
 
 def test_service_cadence_wakeup_fields_and_health(tmp_path: Path):
     svc = NotificationsService(data_dir=tmp_path)
     cfg = svc.get_config(safe_mode_enabled=False)
-    assert cfg["watchCadenceSeconds"] == 120
+    assert cfg["watchCadenceSeconds"] == 1800
     assert cfg["creatorWatchIntervalMinutes"] == 30
 
     wakeups: list[str] = []

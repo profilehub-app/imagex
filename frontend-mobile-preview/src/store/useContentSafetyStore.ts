@@ -17,11 +17,11 @@ import {
 import { isAndroidEmbeddedApp, isIosStandalonePwa, isServerConfigured, isServerNotConfiguredError } from '../services/apiBase';
 import {
   reconcileOfflinePhotoAlbumSafety,
-  updateOfflinePhotoAlbumSafety,
+  updateOfflinePhotoAlbumsSafetyBatch,
 } from '../services/photoOfflineDb';
 import {
   reconcileOfflineVideoSafety,
-  updateOfflineVideoSafety,
+  updateOfflineVideosSafetyBatch,
 } from '../services/videoOfflineDb';
 import type {
   ContentSafetyEntityType,
@@ -106,6 +106,49 @@ export function resolveEffectiveIsNsfw(
 }
 
 let offlineReconcileSeq = 0;
+const baselineAutoMeta = new Map<string, ContentSafetyMeta>();
+
+function rememberBaselineAutoMeta(
+  entityType: 'videos' | 'albums',
+  snapshot: AppEntitySafetySnapshot | null,
+): void {
+  if (!snapshot) return;
+  for (const [id, meta] of snapshot.entries.entries()) {
+    const key = `${entityType}:${id}`;
+    if (meta && meta.override === 'auto' && !baselineAutoMeta.has(key)) {
+      baselineAutoMeta.set(key, meta);
+    }
+  }
+}
+
+function reconcileAutoBaselineAfterSync(
+  entityType: 'videos' | 'albums',
+  cleanIds: string[],
+): void {
+  if (cleanIds.length === 0) return;
+  const appState = useAppStore.getState?.();
+  if (!appState) return;
+  const items = entityType === 'videos' ? appState.videos || [] : appState.albums || [];
+  const itemById = new Map<string, { id: string; contentSafety?: ContentSafetyMeta }>(
+    items.map((item) => [item.id, item]),
+  );
+  const restoreEntries = new Map<string, ContentSafetyMeta | undefined>();
+  for (const id of cleanIds) {
+    const key = `${entityType}:${id}`;
+    const saved = baselineAutoMeta.get(key);
+    if (!saved) continue;
+    const current = itemById.get(id);
+    if (current?.contentSafety?.override === 'auto') {
+      baselineAutoMeta.delete(key);
+      continue;
+    }
+    baselineAutoMeta.delete(key);
+    restoreEntries.set(id, saved);
+  }
+  if (restoreEntries.size > 0) {
+    restoreAppEntitySafety(entityType, { entries: restoreEntries });
+  }
+}
 
 export async function reconcileOfflineSafetyFromCatalog(
   overrides: Partial<Record<ContentSafetyEntityType, Record<string, 'nsfw' | 'sfw'>>>,
@@ -186,13 +229,202 @@ function broadcastSafetyMessage(payload: {
   enabled: boolean;
   revision: number;
   allowMusicHubInSafeMode?: boolean;
+  entityType?: ContentSafetyEntityType;
+  entityIds?: string[];
+  state?: ContentSafetyOverrideValue;
 }): void {
   const ch = getChannel();
   if (!ch) return;
+  const safePayload = payload.enabled
+    ? {
+        type: payload.type,
+        enabled: true,
+        revision: payload.revision,
+        ...(typeof payload.allowMusicHubInSafeMode === 'boolean'
+          ? { allowMusicHubInSafeMode: payload.allowMusicHubInSafeMode }
+          : {}),
+      }
+    : payload;
   try {
-    ch.postMessage(payload);
+    ch.postMessage(safePayload);
   } catch {
     // Ignore channel errors
+  }
+}
+
+interface BucketRollbackEntry {
+  key: string;
+  prev: 'nsfw' | 'sfw' | undefined;
+}
+
+function applyBucketOverrides(
+  prevOverrides: Record<ContentSafetyEntityType, Record<string, 'nsfw' | 'sfw'>>,
+  prevCounts: Partial<Record<ContentSafetyEntityType, number>>,
+  entityType: ContentSafetyEntityType,
+  cleanIds: string[],
+  state: ContentSafetyOverrideValue,
+): {
+  overrides: Record<ContentSafetyEntityType, Record<string, 'nsfw' | 'sfw'>>;
+  overrideCounts: Partial<Record<ContentSafetyEntityType, number>>;
+  rollbackEntries: BucketRollbackEntry[];
+  prevCount: number | undefined;
+} {
+  const prevBucket = prevOverrides[entityType] || {};
+  const nextBucket = { ...prevBucket };
+  const rollbackEntries: BucketRollbackEntry[] = [];
+  const recordedKeys = new Set<string>();
+  const recordKey = (key: string) => {
+    if (!recordedKeys.has(key)) {
+      recordedKeys.add(key);
+      rollbackEntries.push({ key, prev: prevBucket[key] });
+    }
+  };
+  let countDelta = 0;
+
+  for (const id of cleanIds) {
+    const normKey = normalizeSafetyOverrideKey(entityType, id);
+    if (state === 'auto') {
+      if (Object.prototype.hasOwnProperty.call(nextBucket, normKey)) {
+        recordKey(normKey);
+        delete nextBucket[normKey];
+        countDelta--;
+      }
+      if (normKey !== id && Object.prototype.hasOwnProperty.call(nextBucket, id)) {
+        recordKey(id);
+        delete nextBucket[id];
+        countDelta--;
+      }
+    } else {
+      const existed = Object.prototype.hasOwnProperty.call(nextBucket, normKey);
+      if (!existed || nextBucket[normKey] !== state) {
+        recordKey(normKey);
+        nextBucket[normKey] = state;
+        if (!existed) countDelta++;
+      }
+    }
+  }
+
+  const prevCount = prevCounts[entityType];
+  const nextCount =
+    typeof prevCount === 'number'
+      ? Math.max(0, prevCount + countDelta)
+      : Object.keys(nextBucket).length;
+
+  return {
+    overrides: { ...prevOverrides, [entityType]: nextBucket },
+    overrideCounts: { ...prevCounts, [entityType]: nextCount },
+    rollbackEntries,
+    prevCount,
+  };
+}
+
+interface AppEntitySafetySnapshot {
+  entries: Map<string, ContentSafetyMeta | undefined>;
+  activePlayingVideoMeta?: { id: string; meta: ContentSafetyMeta | undefined };
+  lightboxAlbumMeta?: { id: string; meta: ContentSafetyMeta | undefined };
+}
+
+function snapshotAppEntitySafety(
+  entityType: 'videos' | 'albums',
+  cleanIds: string[],
+): AppEntitySafetySnapshot {
+  const entries = new Map<string, ContentSafetyMeta | undefined>();
+  const idSet = new Set(cleanIds);
+  const appState = useAppStore.getState?.();
+  if (!appState) return { entries };
+
+  if (entityType === 'videos') {
+    for (const v of appState.videos || []) {
+      if (idSet.has(v.id)) entries.set(v.id, v.contentSafety);
+    }
+    const active = appState.activePlayingVideo;
+    return {
+      entries,
+      activePlayingVideoMeta:
+        active && idSet.has(active.id) ? { id: active.id, meta: active.contentSafety } : undefined,
+    };
+  }
+
+  for (const a of appState.albums || []) {
+    if (idSet.has(a.id)) entries.set(a.id, a.contentSafety);
+  }
+  const lightbox = appState.lightboxAlbum;
+  return {
+    entries,
+    lightboxAlbumMeta:
+      lightbox && idSet.has(lightbox.id) ? { id: lightbox.id, meta: lightbox.contentSafety } : undefined,
+  };
+}
+
+function restoreAppEntitySafety(
+  entityType: 'videos' | 'albums',
+  snapshot: AppEntitySafetySnapshot,
+): void {
+  if (
+    snapshot.entries.size === 0 &&
+    !snapshot.activePlayingVideoMeta &&
+    !snapshot.lightboxAlbumMeta
+  ) {
+    return;
+  }
+  useAppStore.setState?.((prev) => {
+    if (entityType === 'videos') {
+      let listChanged = false;
+      const nextVideos = prev.videos.map((v) => {
+        if (!snapshot.entries.has(v.id)) return v;
+        const prevMeta = snapshot.entries.get(v.id);
+        if (v.contentSafety === prevMeta) return v;
+        listChanged = true;
+        return { ...v, contentSafety: prevMeta };
+      });
+      let nextActive = prev.activePlayingVideo;
+      if (
+        snapshot.activePlayingVideoMeta &&
+        prev.activePlayingVideo?.id === snapshot.activePlayingVideoMeta.id &&
+        prev.activePlayingVideo.contentSafety !== snapshot.activePlayingVideoMeta.meta
+      ) {
+        nextActive = { ...prev.activePlayingVideo, contentSafety: snapshot.activePlayingVideoMeta.meta };
+      }
+      if (!listChanged && nextActive === prev.activePlayingVideo) return prev;
+      return {
+        ...(listChanged ? { videos: nextVideos } : {}),
+        ...(nextActive !== prev.activePlayingVideo ? { activePlayingVideo: nextActive } : {}),
+      };
+    }
+
+    let listChanged = false;
+    const nextAlbums = prev.albums.map((a) => {
+      if (!snapshot.entries.has(a.id)) return a;
+      const prevMeta = snapshot.entries.get(a.id);
+      if (a.contentSafety === prevMeta) return a;
+      listChanged = true;
+      return { ...a, contentSafety: prevMeta };
+    });
+    let nextLightbox = prev.lightboxAlbum;
+    if (
+      snapshot.lightboxAlbumMeta &&
+      prev.lightboxAlbum?.id === snapshot.lightboxAlbumMeta.id &&
+      prev.lightboxAlbum.contentSafety !== snapshot.lightboxAlbumMeta.meta
+    ) {
+      nextLightbox = { ...prev.lightboxAlbum, contentSafety: snapshot.lightboxAlbumMeta.meta };
+    }
+    if (!listChanged && nextLightbox === prev.lightboxAlbum) return prev;
+    return {
+      ...(listChanged ? { albums: nextAlbums } : {}),
+      ...(nextLightbox !== prev.lightboxAlbum ? { lightboxAlbum: nextLightbox } : {}),
+    };
+  });
+}
+
+async function applyOfflineSafetyBatch(
+  entityType: 'videos' | 'albums',
+  cleanIds: string[],
+  isNsfw: boolean,
+): Promise<void> {
+  if (entityType === 'albums') {
+    await updateOfflinePhotoAlbumsSafetyBatch(cleanIds, isNsfw).catch(() => 0);
+  } else {
+    await updateOfflineVideosSafetyBatch(cleanIds, isNsfw).catch(() => 0);
   }
 }
 
@@ -235,6 +467,11 @@ export interface ContentSafetyStoreState {
     entityId: string,
     state: ContentSafetyOverrideValue
   ) => Promise<{ ok: boolean; errorCode?: string; message?: string }>;
+  setEntityOverridesBatch: (
+    entityType: ContentSafetyEntityType,
+    entityIds: string[],
+    state: ContentSafetyOverrideValue
+  ) => Promise<{ ok: boolean; count?: number; errorCode?: string; message?: string }>;
   deleteLearnedDomain: (domain: string) => Promise<boolean>;
   pendingConfigPatch: {
     startLockedOnBoot?: boolean;
@@ -309,6 +546,9 @@ export const useContentSafetyStore = create<ContentSafetyStoreState>((set, get) 
       rememberOfflineAuthorization(true);
     } else {
       rememberOfflineSafeModeLocked();
+    }
+    if (enabled) {
+      baselineAutoMeta.clear();
     }
     (globalThis as any).__imagexSafeModeLocked = enabled;
     setSafeModeCatalogLocked(enabled);
@@ -464,12 +704,18 @@ export const useContentSafetyStore = create<ContentSafetyStoreState>((set, get) 
     },
 
     connectRealtimeSync: () => {
-      const handleIncomingEvent = async (evt: {
-        type?: string;
-        enabled?: boolean;
-        revision?: number;
-        allowMusicHubInSafeMode?: boolean;
-      }) => {
+      const handleIncomingEvent = async (
+        evt: {
+          type?: string;
+          enabled?: boolean;
+          revision?: number;
+          allowMusicHubInSafeMode?: boolean;
+          entityType?: ContentSafetyEntityType;
+          entityIds?: string[];
+          state?: ContentSafetyOverrideValue;
+        },
+        source: 'broadcast' | 'sse',
+      ) => {
         if (!evt || typeof evt !== 'object') return;
         const incomingRev = typeof evt.revision === 'number' ? evt.revision : 0;
         const current = get();
@@ -479,6 +725,39 @@ export const useContentSafetyStore = create<ContentSafetyStoreState>((set, get) 
           evt.allowMusicHubInSafeMode !== (current.policies.allowMusicHubInSafeMode ?? true);
         if (incomingRev <= current.revision && !enabledChanged && !musicPolicyChanged && evt.type !== 'ready') {
           return;
+        }
+        // 2nd-tab surgical fast-path via BroadcastChannel for unlocked video/album nsfw/sfw updates
+        if (
+          source === 'broadcast' &&
+          evt.type === 'override_updated' &&
+          evt.enabled === false &&
+          !current.enabled &&
+          !enabledChanged &&
+          !musicPolicyChanged &&
+          (evt.entityType === 'videos' || evt.entityType === 'albums') &&
+          Array.isArray(evt.entityIds) &&
+          evt.entityIds.length > 0 &&
+          (evt.state === 'nsfw' || evt.state === 'sfw')
+        ) {
+          const cleanIds = evt.entityIds.map((x) => String(x || '').trim()).filter(Boolean);
+          if (cleanIds.length > 0) {
+            const patched = applyBucketOverrides(
+              current.overrides,
+              current.overrideCounts,
+              evt.entityType,
+              cleanIds,
+              evt.state,
+            );
+            set({
+              overrides: patched.overrides,
+              overrideCounts: patched.overrideCounts,
+              revision: Math.max(current.revision, incomingRev),
+            });
+            useAppStore.getState?.()?.patchEntityContentSafety?.(evt.entityType, cleanIds, evt.state);
+            offlineReconcileSeq++;
+            await applyOfflineSafetyBatch(evt.entityType, cleanIds, evt.state === 'nsfw');
+            return;
+          }
         }
         if (typeof evt.enabled === 'boolean' || typeof evt.allowMusicHubInSafeMode === 'boolean') {
           const wasMusicLocked = selectIsMusicLockedBySafeMode(get());
@@ -526,7 +805,7 @@ export const useContentSafetyStore = create<ContentSafetyStoreState>((set, get) 
 
       const ch = getChannel();
       const onBroadcast = (event: MessageEvent) => {
-        void handleIncomingEvent(event?.data);
+        void handleIncomingEvent(event?.data, 'broadcast');
       };
       if (ch && typeof ch.addEventListener === 'function') {
         ch.addEventListener('message', onBroadcast);
@@ -542,7 +821,7 @@ export const useContentSafetyStore = create<ContentSafetyStoreState>((set, get) 
               if (parsed?.type === 'blocked') {
                 return;
               }
-              void handleIncomingEvent(parsed);
+              void handleIncomingEvent(parsed, 'sse');
             } catch {
               // Ignore malformed frames
             }
@@ -701,41 +980,266 @@ export const useContentSafetyStore = create<ContentSafetyStoreState>((set, get) 
     },
 
     setEntityOverride: async (entityType, entityId, state) => {
+      const cleanId = String(entityId || '').trim();
+      const isVideoOrAlbum = entityType === 'videos' || entityType === 'albums';
+      const isExplicitState = state === 'nsfw' || state === 'sfw';
+      const isFastPath = Boolean(cleanId) && !get().enabled && isVideoOrAlbum && isExplicitState;
+
+      let rollbackEntries: BucketRollbackEntry[] = [];
+      let prevCount: number | undefined;
+      let appSnapshot: AppEntitySafetySnapshot | null = null;
+
+      if (isFastPath) {
+        const cur = get();
+        const patched = applyBucketOverrides(cur.overrides, cur.overrideCounts, entityType, [cleanId], state);
+        rollbackEntries = patched.rollbackEntries;
+        prevCount = patched.prevCount;
+        appSnapshot = snapshotAppEntitySafety(entityType, [cleanId]);
+        set({ overrides: patched.overrides, overrideCounts: patched.overrideCounts });
+        useAppStore.getState?.()?.patchEntityContentSafety?.(entityType, [cleanId], state);
+      }
+
       try {
         const res = await backendApi.setContentSafetyOverride(entityType, entityId, state);
+        const nextRev = Math.max(get().revision, Number(res.revision || 0));
         const locked = get().enabled;
-        if (entityType === 'albums' && (state === 'nsfw' || state === 'sfw')) {
-          offlineReconcileSeq++;
-          await updateOfflinePhotoAlbumSafety(entityId, state === 'nsfw').catch(() => false);
-        } else if (entityType === 'videos' && (state === 'nsfw' || state === 'sfw')) {
-          offlineReconcileSeq++;
-          await updateOfflineVideoSafety(entityId, state === 'nsfw').catch(() => false);
-        } else if (locked && state === 'auto') {
-          offlineReconcileSeq++;
-          if (entityType === 'albums') {
-            await updateOfflinePhotoAlbumSafety(entityId, true).catch(() => false);
-          } else if (entityType === 'videos') {
-            await updateOfflineVideoSafety(entityId, true).catch(() => false);
-          }
-        }
-        broadcastSafetyMessage({
-          type: 'override_updated',
-          enabled: locked,
-          revision: res.revision,
-          allowMusicHubInSafeMode: get().policies.allowMusicHubInSafeMode ?? true,
-        });
+
         if (locked) {
+          set({ revision: nextRev });
+          if (cleanId && isVideoOrAlbum) {
+            offlineReconcileSeq++;
+            const targetIsNsfw = state === 'nsfw' || state === 'auto';
+            await applyOfflineSafetyBatch(entityType, [cleanId], targetIsNsfw);
+          }
+          broadcastSafetyMessage({
+            type: 'override_updated',
+            enabled: true,
+            revision: nextRev,
+            allowMusicHubInSafeMode: get().policies.allowMusicHubInSafeMode ?? true,
+          });
           await runSafeModeTeardown({
-            blockedAlbumIds: entityType === 'albums' && (state === 'nsfw' || state === 'auto') ? [entityId] : undefined,
+            blockedAlbumIds:
+              entityType === 'albums' && (state === 'nsfw' || state === 'auto') ? [entityId] : undefined,
+            blockedVideoIds:
+              entityType === 'videos' && (state === 'nsfw' || state === 'auto') ? [entityId] : undefined,
             preserveSafeView: true,
           });
+          return { ok: true };
+        }
+
+        if (isFastPath) {
+          rememberBaselineAutoMeta(entityType, appSnapshot);
+          set({ revision: nextRev });
+          broadcastSafetyMessage({
+            type: 'override_updated',
+            enabled: false,
+            revision: nextRev,
+            allowMusicHubInSafeMode: get().policies.allowMusicHubInSafeMode ?? true,
+            entityType,
+            entityIds: [cleanId],
+            state,
+          });
+          offlineReconcileSeq++;
+          await applyOfflineSafetyBatch(entityType, [cleanId], state === 'nsfw');
+          return { ok: true };
+        }
+
+        const cur = get();
+        const patched = applyBucketOverrides(
+          cur.overrides,
+          cur.overrideCounts,
+          entityType,
+          cleanId ? [cleanId] : [],
+          state,
+        );
+        set({
+          overrides: patched.overrides,
+          overrideCounts: patched.overrideCounts,
+          revision: nextRev,
+        });
+        broadcastSafetyMessage({
+          type: 'override_updated',
+          enabled: false,
+          revision: nextRev,
+          allowMusicHubInSafeMode: get().policies.allowMusicHubInSafeMode ?? true,
+        });
+
+        if (state === 'auto' || entityType === 'videoFolders' || entityType === 'albumFolders') {
+          if (entityType === 'videos' || entityType === 'videoFolders') {
+            await useAppStore.getState?.()?.syncVideos?.();
+          } else {
+            await useAppStore.getState?.()?.syncAlbums?.();
+          }
+          if (state === 'auto' && isVideoOrAlbum && cleanId) {
+            reconcileAutoBaselineAfterSync(entityType, [cleanId]);
+          }
+          await reconcileOfflineSafetyFromCatalog(get().overrides).catch(() => {});
         } else {
-          await get().loadOverrides({ skipOfflineReconcile: true });
           await runSafeModeRehydrate();
           await reconcileOfflineSafetyFromCatalog(get().overrides).catch(() => {});
         }
         return { ok: true };
       } catch (err) {
+        if (isFastPath && !get().enabled) {
+          const cur = get();
+          if (rollbackEntries.length > 0) {
+            const restoredBucket = { ...(cur.overrides[entityType] || {}) };
+            for (const entry of rollbackEntries) {
+              if (entry.prev === undefined) {
+                delete restoredBucket[entry.key];
+              } else {
+                restoredBucket[entry.key] = entry.prev;
+              }
+            }
+            set({
+              overrides: { ...cur.overrides, [entityType]: restoredBucket },
+              overrideCounts:
+                prevCount === undefined
+                  ? cur.overrideCounts
+                  : { ...cur.overrideCounts, [entityType]: prevCount },
+            });
+          }
+          if (appSnapshot) {
+            restoreAppEntitySafety(entityType, appSnapshot);
+          }
+        }
+        if (err instanceof ContentSafetyApiError) {
+          return { ok: false, errorCode: err.code, message: err.message };
+        }
+        return { ok: false, errorCode: 'UNKNOWN_ERROR', message: String(err) };
+      }
+    },
+
+    setEntityOverridesBatch: async (entityType, entityIds, state) => {
+      const seen = new Set<string>();
+      const cleanIds: string[] = [];
+      for (const rawId of entityIds || []) {
+        const trimmed = String(rawId || '').trim();
+        if (trimmed && !seen.has(trimmed)) {
+          seen.add(trimmed);
+          cleanIds.push(trimmed);
+        }
+      }
+      if (cleanIds.length === 0) {
+        return { ok: true, count: 0 };
+      }
+
+      const isVideoOrAlbum = entityType === 'videos' || entityType === 'albums';
+      const isExplicitState = state === 'nsfw' || state === 'sfw';
+      const isFastPath = !get().enabled && isVideoOrAlbum && isExplicitState;
+
+      let rollbackEntries: BucketRollbackEntry[] = [];
+      let prevCount: number | undefined;
+      let appSnapshot: AppEntitySafetySnapshot | null = null;
+
+      if (isFastPath) {
+        const cur = get();
+        const patched = applyBucketOverrides(cur.overrides, cur.overrideCounts, entityType, cleanIds, state);
+        rollbackEntries = patched.rollbackEntries;
+        prevCount = patched.prevCount;
+        appSnapshot = snapshotAppEntitySafety(entityType, cleanIds);
+        set({ overrides: patched.overrides, overrideCounts: patched.overrideCounts });
+        useAppStore.getState?.()?.patchEntityContentSafety?.(entityType, cleanIds, state);
+      }
+
+      try {
+        const res = await backendApi.setContentSafetyOverridesBatch(entityType, cleanIds, state);
+        const nextRev = Math.max(get().revision, Number(res.revision || 0));
+        const locked = get().enabled;
+
+        if (locked) {
+          set({ revision: nextRev });
+          if (isVideoOrAlbum) {
+            offlineReconcileSeq++;
+            const targetIsNsfw = state === 'nsfw' || state === 'auto';
+            await applyOfflineSafetyBatch(entityType, cleanIds, targetIsNsfw);
+          }
+          broadcastSafetyMessage({
+            type: 'override_updated',
+            enabled: true,
+            revision: nextRev,
+            allowMusicHubInSafeMode: get().policies.allowMusicHubInSafeMode ?? true,
+          });
+          await runSafeModeTeardown({
+            blockedAlbumIds:
+              entityType === 'albums' && (state === 'nsfw' || state === 'auto') ? cleanIds : undefined,
+            blockedVideoIds:
+              entityType === 'videos' && (state === 'nsfw' || state === 'auto') ? cleanIds : undefined,
+            preserveSafeView: true,
+          });
+          return { ok: true, count: res.count ?? cleanIds.length };
+        }
+
+        if (isFastPath) {
+          rememberBaselineAutoMeta(entityType, appSnapshot);
+          set({ revision: nextRev });
+          broadcastSafetyMessage({
+            type: 'override_updated',
+            enabled: false,
+            revision: nextRev,
+            allowMusicHubInSafeMode: get().policies.allowMusicHubInSafeMode ?? true,
+            entityType,
+            entityIds: cleanIds,
+            state,
+          });
+          offlineReconcileSeq++;
+          await applyOfflineSafetyBatch(entityType, cleanIds, state === 'nsfw');
+          return { ok: true, count: res.count ?? cleanIds.length };
+        }
+
+        const cur = get();
+        const patched = applyBucketOverrides(cur.overrides, cur.overrideCounts, entityType, cleanIds, state);
+        set({
+          overrides: patched.overrides,
+          overrideCounts: patched.overrideCounts,
+          revision: nextRev,
+        });
+        broadcastSafetyMessage({
+          type: 'override_updated',
+          enabled: false,
+          revision: nextRev,
+          allowMusicHubInSafeMode: get().policies.allowMusicHubInSafeMode ?? true,
+        });
+
+        if (state === 'auto' || entityType === 'videoFolders' || entityType === 'albumFolders') {
+          if (entityType === 'videos' || entityType === 'videoFolders') {
+            await useAppStore.getState?.()?.syncVideos?.();
+          } else {
+            await useAppStore.getState?.()?.syncAlbums?.();
+          }
+          if (state === 'auto' && isVideoOrAlbum) {
+            reconcileAutoBaselineAfterSync(entityType, cleanIds);
+          }
+          await reconcileOfflineSafetyFromCatalog(get().overrides).catch(() => {});
+        } else {
+          await runSafeModeRehydrate();
+          await reconcileOfflineSafetyFromCatalog(get().overrides).catch(() => {});
+        }
+        return { ok: true, count: res.count ?? cleanIds.length };
+      } catch (err) {
+        if (isFastPath && !get().enabled) {
+          const cur = get();
+          if (rollbackEntries.length > 0) {
+            const restoredBucket = { ...(cur.overrides[entityType] || {}) };
+            for (const entry of rollbackEntries) {
+              if (entry.prev === undefined) {
+                delete restoredBucket[entry.key];
+              } else {
+                restoredBucket[entry.key] = entry.prev;
+              }
+            }
+            set({
+              overrides: { ...cur.overrides, [entityType]: restoredBucket },
+              overrideCounts:
+                prevCount === undefined
+                  ? cur.overrideCounts
+                  : { ...cur.overrideCounts, [entityType]: prevCount },
+            });
+          }
+          if (appSnapshot) {
+            restoreAppEntitySafety(entityType, appSnapshot);
+          }
+        }
         if (err instanceof ContentSafetyApiError) {
           return { ok: false, errorCode: err.code, message: err.message };
         }

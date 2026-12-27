@@ -30,6 +30,7 @@ import {
   WifiOff,
   Compass,
   Filter,
+  Loader2,
 } from 'lucide-react';
 import { useAppStore, getCanonicalMediaFingerprint } from '../../store/useAppStore';
 import { ContentSafetyBadge, ContentSafetyMenuItem } from '../common/ContentSafetyMenuItem';
@@ -164,7 +165,8 @@ export const GalleryView: React.FC = () => {
   const t: any = translations[settings.language].gallery || {};
   const tSafe = translations[settings.language]?.safeMode || translations['pt-BR'].safeMode;
   const safeModeEnabled = useContentSafetyStore(s => s.enabled);
-  const setEntityOverride = useContentSafetyStore(s => s.setEntityOverride);
+  const setEntityOverridesBatch = useContentSafetyStore(s => s.setEntityOverridesBatch);
+  const [batchSafetyAction, setBatchSafetyAction] = useState<'nsfw' | 'sfw' | null>(null);
   const addNotification = useAppStore(state => state.addNotification);
   const tGlobalSlider: any = translations[settings.language].globalSlider || {};
   const uploadPhotoAlbum = useAppStore(state => state.uploadPhotoAlbum);
@@ -841,28 +843,68 @@ export const GalleryView: React.FC = () => {
                 </button>
                 <button
                   type="button"
+                  disabled={batchSafetyAction !== null}
                   onClick={async () => {
+                    if (batchSafetyAction || selectedAlbumIds.length === 0) return;
                     const ids = [...selectedAlbumIds];
-                    for (const aid of ids) await setEntityOverride('albums', aid, 'nsfw');
-                    clearSelectedAlbums();
-                    addNotification({ type: 'success', title: tSafe.overrideMarkNsfw, message: `${tSafe.overrideSavedToast} (${ids.length})` });
+                    setBatchSafetyAction('nsfw');
+                    try {
+                      const res = await setEntityOverridesBatch('albums', ids, 'nsfw');
+                      if (!res.ok) {
+                        addNotification({
+                          type: 'error',
+                          title: tSafe.overrideMarkNsfw,
+                          message: res.message || tSafe.blockedToastDesc,
+                        });
+                        return;
+                      }
+                      clearSelectedAlbums();
+                      addNotification({
+                        type: 'success',
+                        title: tSafe.overrideMarkNsfw,
+                        message: `${tSafe.overrideSavedToast} (${res.count ?? ids.length})`,
+                      });
+                    } finally {
+                      setBatchSafetyAction(null);
+                    }
                   }}
-                  className="px-2.5 py-1.5 rounded-[12px] bg-stitch-tertiary-container border border-stitch-tertiary/40 text-stitch-on-tertiary-container font-label text-stitch-label-sm cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[12px] bg-stitch-tertiary-container border border-stitch-tertiary/40 text-stitch-on-tertiary-container font-label text-stitch-label-sm cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                 >
-                  {tSafe.overrideMarkNsfw}
+                  {batchSafetyAction === 'nsfw' && <Loader2 size={13} className="animate-spin" />}
+                  <span>{tSafe.overrideMarkNsfw}</span>
                 </button>
                 {!safeModeEnabled && (
                   <button
                     type="button"
+                    disabled={batchSafetyAction !== null}
                     onClick={async () => {
+                      if (batchSafetyAction || selectedAlbumIds.length === 0) return;
                       const ids = [...selectedAlbumIds];
-                      for (const aid of ids) await setEntityOverride('albums', aid, 'sfw');
-                      clearSelectedAlbums();
-                      addNotification({ type: 'success', title: tSafe.overrideMarkSafe, message: `${tSafe.overrideSavedToast} (${ids.length})` });
+                      setBatchSafetyAction('sfw');
+                      try {
+                        const res = await setEntityOverridesBatch('albums', ids, 'sfw');
+                        if (!res.ok) {
+                          addNotification({
+                            type: 'error',
+                            title: tSafe.overrideMarkSafe,
+                            message: res.message || tSafe.blockedToastDesc,
+                          });
+                          return;
+                        }
+                        clearSelectedAlbums();
+                        addNotification({
+                          type: 'success',
+                          title: tSafe.overrideMarkSafe,
+                          message: `${tSafe.overrideSavedToast} (${res.count ?? ids.length})`,
+                        });
+                      } finally {
+                        setBatchSafetyAction(null);
+                      }
                     }}
-                    className="px-2.5 py-1.5 rounded-[12px] bg-stitch-success-container border border-stitch-success/40 text-stitch-on-success-container font-label text-stitch-label-sm cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[12px] bg-stitch-success-container border border-stitch-success/40 text-stitch-on-success-container font-label text-stitch-label-sm cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                   >
-                    {tSafe.overrideMarkSafe}
+                    {batchSafetyAction === 'sfw' && <Loader2 size={13} className="animate-spin" />}
+                    <span>{tSafe.overrideMarkSafe}</span>
                   </button>
                 )}
               </div>

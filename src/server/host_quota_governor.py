@@ -15,12 +15,21 @@ from .notifications_store import NotificationsStore
 
 logger = logging.getLogger("imagex_notifications")
 
-# Circuit breaker exponential backoff schedule triggered after 3 consecutive errors
+# Circuit breaker exponential backoff schedule triggered after 3 consecutive real HTTP errors
 _CIRCUIT_BACKOFF_STEPS: tuple[int, ...] = (
     15 * 60,   # 15m
     30 * 60,   # 30m
     60 * 60,   # 1h
     4 * 3600,  # 4h
+)
+# Gradual backoff ladder for local timeouts / transport errors (status_code is None)
+_LOCAL_TIMEOUT_BACKOFF_STEPS: tuple[int, ...] = (
+    30,        # 30s
+    60,        # 1m
+    120,       # 2m
+    300,       # 5m
+    900,       # 15m
+    3600,      # 1h
 )
 _ERROR_THRESHOLD = 3
 _MAX_BACKOFF_SECONDS = 4 * 3600
@@ -40,8 +49,14 @@ def _normalize_host(host_or_url: str) -> str:
     if not raw:
         return ""
     if "://" in raw:
-        return (urlsplit(raw).hostname or "").strip().lower()
-    return raw.split("/", 1)[0].split(":", 1)[0].strip().lower()
+        host = (urlsplit(raw).hostname or "").strip().lower()
+    else:
+        host = raw.split("/", 1)[0].split(":", 1)[0].strip().lower()
+    if host.startswith("www."):
+        host = host[4:]
+    elif host.startswith("m.") and host.count(".") >= 2:
+        host = host[2:]
+    return host
 
 
 def _parse_iso_utc(raw: str | None) -> datetime | None:
@@ -158,6 +173,9 @@ class HostQuotaGovernor:
             step_idx = min(len(_CIRCUIT_BACKOFF_STEPS) - 1, max(0, streak - 1))
             base = _MIN_429_BACKOFF_SECONDS if streak == 1 else _CIRCUIT_BACKOFF_STEPS[step_idx]
             backoff_sec = min(_MAX_BACKOFF_SECONDS, max(base, retry_sec or 0))
+        elif status_code is None:
+            step_idx = min(len(_LOCAL_TIMEOUT_BACKOFF_STEPS) - 1, max(0, streak - 1))
+            backoff_sec = min(_MAX_BACKOFF_SECONDS, max(_LOCAL_TIMEOUT_BACKOFF_STEPS[step_idx], retry_sec or 0))
         elif streak >= _ERROR_THRESHOLD:
             step_idx = min(len(_CIRCUIT_BACKOFF_STEPS) - 1, streak - _ERROR_THRESHOLD)
             backoff_sec = min(_MAX_BACKOFF_SECONDS, max(_CIRCUIT_BACKOFF_STEPS[step_idx], retry_sec or 0))

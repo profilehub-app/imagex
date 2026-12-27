@@ -67,6 +67,7 @@ function scrubLocationHash(scrubMusicLab: boolean): void {
 
 export interface TeardownOptions {
   blockedAlbumIds?: string[];
+  blockedVideoIds?: string[];
   preserveSafeView?: boolean;
   skipBackendResync?: boolean;
 }
@@ -74,7 +75,7 @@ export interface TeardownOptions {
 let activeTeardown: Promise<void> | null = null;
 
 export async function runSafeModeTeardown(options?: TeardownOptions): Promise<void> {
-  if (activeTeardown && !options?.blockedAlbumIds?.length) {
+  if (activeTeardown && !options?.blockedAlbumIds?.length && !options?.blockedVideoIds?.length) {
     return activeTeardown;
   }
 
@@ -120,6 +121,7 @@ export async function runSafeModeTeardown(options?: TeardownOptions): Promise<vo
     try {
       useAppStore.getState().applySafeModePrivacyFilter?.({
         blockedAlbumIds: options?.blockedAlbumIds,
+        blockedVideoIds: options?.blockedVideoIds,
         preserveSafeView: options?.preserveSafeView,
       });
     } catch {}

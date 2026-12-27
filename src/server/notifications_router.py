@@ -60,7 +60,7 @@ def _serialize_target(row: dict[str, Any], svc: NotificationsService) -> dict[st
         "errorStreak": int(row.get("error_streak") or 0),
         "lastError": row.get("last_error") or "",
         "consecutive304": int(row.get("consecutive_304") or 0),
-        "cadenceSeconds": int(row.get("cadence_seconds") or 300),
+        "cadenceSeconds": int(row.get("cadence_seconds") or 1800),
         "seenCount": seen_count,
     }
 
@@ -163,13 +163,13 @@ def create_notifications_router(
 
     @router.get("/config")
     async def get_notifications_config():
-        return _svc().get_config()
+        return await asyncio.to_thread(_svc().get_config)
 
     @router.put("/config")
     async def update_notifications_config(req: NotificationsConfigUpdateRequest):
         updates = req.model_dump(exclude_unset=True)
         try:
-            return _svc().update_config(updates)
+            return await asyncio.to_thread(_svc().update_config, updates)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -189,11 +189,11 @@ def create_notifications_router(
 
     @router.get("/feed")
     async def get_notifications_feed():
-        return {"notifications": _svc().get_feed()}
+        return {"notifications": await asyncio.to_thread(_svc().get_feed)}
 
     @router.get("/health")
     async def get_notifications_health():
-        return _svc().get_health()
+        return await asyncio.to_thread(_svc().get_health)
 
     @router.get("/stream")
     async def stream_notifications(request: Request):

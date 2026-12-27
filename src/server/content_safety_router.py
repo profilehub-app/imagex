@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from pathlib import Path
 from typing import Any, NoReturn
 from urllib.parse import urlsplit
@@ -19,6 +20,7 @@ from .content_safety_service import (
     PinThrottledError,
     SafeModeLockedError,
     get_content_safety_service,
+    unwrap_internal_proxy_urls,
 )
 from .content_safety_visual import get_visual_classifier
 
@@ -71,6 +73,12 @@ class ConfigRequest(BaseModel):
 class OverrideRequest(BaseModel):
     entityType: str
     entityId: str
+    state: str
+
+
+class BatchOverrideRequest(BaseModel):
+    entityType: str
+    entityIds: list[str]
     state: str
 
 
@@ -189,7 +197,23 @@ async def get_content_safety_overrides():
 async def put_content_safety_override(req: OverrideRequest):
     svc = get_content_safety_service()
     try:
-        res = svc.set_override(req.entityType, req.entityId, req.state)
+        res = await asyncio.to_thread(svc.set_override, req.entityType, req.entityId, req.state)
+        return _no_store(res)
+    except SafeModeLockedError as exc:
+        raise_safe_mode_locked(exc.reason, exc.message)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "INVALID_OVERRIDE", "message": str(exc)},
+            headers={"Cache-Control": "no-store"},
+        ) from exc
+
+
+@router.put("/overrides/batch")
+async def put_content_safety_overrides_batch(req: BatchOverrideRequest):
+    svc = get_content_safety_service()
+    try:
+        res = await asyncio.to_thread(svc.set_overrides_batch, req.entityType, req.entityIds, req.state)
         return _no_store(res)
     except SafeModeLockedError as exc:
         raise_safe_mode_locked(exc.reason, exc.message)
@@ -205,7 +229,7 @@ async def put_content_safety_override(req: OverrideRequest):
 async def delete_learned_safety_domain(domain: str):
     svc = get_content_safety_service()
     try:
-        deleted = svc.delete_learned_domain(domain)
+        deleted = await asyncio.to_thread(svc.delete_learned_domain, domain)
         return _no_store({"ok": True, "deleted": deleted, "domain": domain})
     except SafeModeLockedError as exc:
         raise_safe_mode_locked(exc.reason, exc.message)
@@ -225,23 +249,30 @@ def _gather_library_snapshot():
 def _unrated_external_hosts(svc, albums: list[dict], videos: list[dict], favs: list[dict]) -> dict[str, int]:
     counts: dict[str, int] = {}
     with connector_registry.connector_config_paths_for_scan():
-        for raw_url in (
-            *[a.get("source_page") or a.get("forum_thread_url") for a in albums if isinstance(a, dict)],
-            *[v.get("source_url") or v.get("custom_stream_url") for v in videos if isinstance(v, dict)],
-            *[f.get("url") for f in favs if isinstance(f, dict)],
-        ):
-            u = str(raw_url or "").strip()
-            if not u or not u.startswith(("http://", "https://")):
-                continue
-            host = (urlsplit(u).hostname or "").lower().removeprefix("www.").removeprefix("m.")
-            if not host or svc._is_mixed_host_or_source(host):
-                continue
-            if connector_registry.get_content_rating_for_host(host) != "auto":
-                continue
-            verdict = svc.classify_url(u)
-            if verdict.is_nsfw:
-                continue
-            counts[host] = counts.get(host, 0) + 1
+        raw_candidates: list[Any] = []
+        for a in albums:
+            if isinstance(a, dict):
+                raw_candidates.extend((a.get("source_page"), a.get("forum_thread_url")))
+        for v in videos:
+            if isinstance(v, dict):
+                raw_candidates.extend((v.get("source_url"), v.get("custom_stream_url"), v.get("stream_url")))
+        for f in favs:
+            if isinstance(f, dict):
+                raw_candidates.append(f.get("url"))
+
+        for raw_url in raw_candidates:
+            for u in unwrap_internal_proxy_urls(str(raw_url or "")):
+                if not u or not u.startswith(("http://", "https://")):
+                    continue
+                host = (urlsplit(u).hostname or "").lower().removeprefix("www.").removeprefix("m.")
+                if not host or svc._is_mixed_host_or_source(host):
+                    continue
+                if connector_registry.get_content_rating_for_host(host) != "auto":
+                    continue
+                verdict = svc.classify_url(u)
+                if verdict.is_nsfw:
+                    continue
+                counts[host] = counts.get(host, 0) + 1
     return counts
 
 
@@ -255,8 +286,6 @@ async def get_visual_safety_status():
 @router.post("/visual/download")
 async def download_visual_safety_model():
     svc = get_content_safety_service()
-    if svc.is_enabled():
-        raise_safe_mode_locked()
     visual = get_visual_classifier(svc.state_path.parent)
     try:
         status = await visual.download_model()
@@ -278,6 +307,13 @@ async def start_visual_safety_scan():
     albums, videos, favs, creator_map = await asyncio.to_thread(_gather_library_snapshot)
     data_dir = svc.state_path.parent
     thumbs_dir = data_dir / "videos" / ".thumbnails"
+    try:
+        from . import server as srv
+        srv_thumbs = getattr(getattr(srv, "video_service", None), "thumbnails_dir", None)
+        if srv_thumbs:
+            thumbs_dir = Path(srv_thumbs)
+    except Exception as exc:
+        logging.getLogger(__name__).debug("visual_scan_thumbs_dir_fallback err=%s", exc)
     candidates: list[Path] = []
 
     with connector_registry.connector_config_paths_for_scan():
@@ -440,8 +476,11 @@ async def audit_visible_under_safe_mode():
                 fld = str(v.get("folder") or "Geral").strip() or "Geral"
                 entry = vid_folders.setdefault(fld, {"visibleCount": 0, "unattributedCount": 0})
                 entry["visibleCount"] += 1
-                src_u = str(v.get("source_url") or v.get("custom_stream_url") or "").strip()
-                if not src_u or src_u.startswith(("local://", "/api/")):
+                has_ext_video = any(
+                    unwrap_internal_proxy_urls(str(cand or ""))
+                    for cand in (v.get("source_url"), v.get("custom_stream_url"), v.get("stream_url"))
+                )
+                if not has_ext_video:
                     entry["unattributedCount"] += 1
 
             alb_folders: dict[str, dict[str, int]] = {}
@@ -457,8 +496,11 @@ async def audit_visible_under_safe_mode():
                 fld = str(a.get("folder") or "Geral").strip() or "Geral"
                 entry = alb_folders.setdefault(fld, {"visibleCount": 0, "unattributedCount": 0})
                 entry["visibleCount"] += 1
-                src_u = str(a.get("source_page") or a.get("forum_thread_url") or "").strip()
-                if not src_u or src_u.startswith(("local://", "/api/")):
+                has_ext_album = any(
+                    unwrap_internal_proxy_urls(str(cand or ""))
+                    for cand in (a.get("source_page"), a.get("forum_thread_url"))
+                )
+                if not has_ext_album:
                     entry["unattributedCount"] += 1
 
             host_counts = _unrated_external_hosts(svc, albums, videos, favs)

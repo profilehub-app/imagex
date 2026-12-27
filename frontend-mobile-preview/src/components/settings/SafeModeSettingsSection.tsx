@@ -579,7 +579,7 @@ export const SafeModeSettingsPanel: React.FC<SafeModeSettingsPanelProps> = ({
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
-                      disabled={busy || visualBusy || enabled || Boolean(visualStatus?.downloading)}
+                      disabled={busy || visualBusy || Boolean(visualStatus?.downloading)}
                       onClick={() => onDownloadVisualModel?.()}
                       className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-brand-500/15 border border-brand-500/40 text-xs font-bold text-brand-400 hover:bg-brand-500/20 disabled:opacity-50 cursor-pointer ${pressCls}`.trim()}
                     >
@@ -594,11 +594,6 @@ export const SafeModeSettingsPanel: React.FC<SafeModeSettingsPanelProps> = ({
                           : t.visualDownloadBtn}
                       </span>
                     </button>
-                    {enabled && (
-                      <span className="text-[11px] text-[var(--text-secondary)]">
-                        {t.overrideManagerLockedHint}
-                      </span>
-                    )}
                   </div>
                   {visualStatus?.downloadError && (
                     <p className="text-[11px] font-semibold text-rose-500">
@@ -696,6 +691,11 @@ export const SafeModeSettingsPanel: React.FC<SafeModeSettingsPanelProps> = ({
                       </button>
                     </div>
                   </div>
+                  {enabled && (
+                    <p className="text-[11px] text-[var(--text-secondary)]">
+                      {t.visualLockedActionsHint}
+                    </p>
+                  )}
                 </div>
               )}
             </div>
@@ -1204,7 +1204,7 @@ export const SafeModeSettingsSection: React.FC = () => {
   };
 
   const handleDownloadVisualModel = async () => {
-    if (busy || visualBusy || enabled) return;
+    if (busy || visualBusy) return;
     soundEffects.click(soundEnabled);
     setVisualBusy(true);
     try {

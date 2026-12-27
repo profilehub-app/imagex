@@ -810,6 +810,64 @@ export async function updateOfflinePhotoAlbumSafety(id: string, isNsfw: boolean)
   return changed;
 }
 
+export async function updateOfflinePhotoAlbumsSafetyBatch(
+  ids: string[],
+  isNsfw: boolean,
+): Promise<number> {
+  const seen = new Set<string>();
+  const keys: string[] = [];
+  for (const raw of ids || []) {
+    const key = String(raw || '').trim();
+    if (key && !seen.has(key)) {
+      seen.add(key);
+      keys.push(key);
+    }
+  }
+  if (keys.length === 0 || typeof indexedDB === 'undefined') return 0;
+  const nextIsNsfw = Boolean(isNsfw);
+  const db = await openDb();
+  let changedCount = 0;
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction([STORE_ALBUMS], 'readwrite');
+      const store = tx.objectStore(STORE_ALBUMS);
+      let settled = false;
+      const fail = (err: unknown) => {
+        if (settled) return;
+        settled = true;
+        reject(err instanceof Error ? err : new Error(String(err || 'photo_batch_failed')));
+      };
+      tx.oncomplete = () => {
+        if (!settled) {
+          settled = true;
+          resolve();
+        }
+      };
+      tx.onerror = () => fail(tx.error ?? new Error('photo_transaction_error'));
+      tx.onabort = () => fail(tx.error ?? new Error('photo_transaction_aborted'));
+      for (const key of keys) {
+        const req = store.get(key);
+        req.onerror = () => fail(req.error ?? new Error('photo_read_failed'));
+        req.onsuccess = () => {
+          const existing = req.result as OfflinePhotoAlbum | undefined;
+          if (!existing) return;
+          if (Boolean(existing.isNsfw) === nextIsNsfw) return;
+          const putReq = store.put({ ...existing, isNsfw: nextIsNsfw });
+          putReq.onerror = () => fail(putReq.error ?? new Error('photo_put_failed'));
+          changedCount++;
+        };
+      }
+    });
+  } catch (err) {
+    handleDbErrorMaybeReset(err);
+    throw err;
+  }
+  if (changedCount > 0 && typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(OFFLINE_PHOTOS_CHANGED_EVENT));
+  }
+  return changedCount;
+}
+
 export async function reconcileOfflinePhotoAlbumSafety(
   resolveIsNsfw: (id: string) => boolean | undefined,
 ): Promise<number> {
