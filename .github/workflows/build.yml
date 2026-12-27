@@ -143,8 +143,26 @@ jobs:
           $proc = Start-Process -FilePath $testExe -ArgumentList '--server','--host','127.0.0.1','--port',$port -WorkingDirectory $testDir -PassThru -WindowStyle Hidden
           try {
             $deadline = [DateTime]::UtcNow.AddSeconds(90)
+            function Dump-StartupLogs {
+              $dataDir = Join-Path $testDir 'data'
+              if (Test-Path $dataDir) {
+                Write-Host "=== Files in $dataDir ==="
+                Get-ChildItem -Path $dataDir -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object {
+                  Write-Host "  $($_.FullName) ($($_.Length) bytes)"
+                }
+                Get-ChildItem -Path $dataDir -Recurse -Filter '*.log' -ErrorAction SilentlyContinue | ForEach-Object {
+                  Write-Host "=== $($_.FullName) ==="
+                  Get-Content -LiteralPath $_.FullName -Tail 80
+                }
+              } else {
+                Write-Host "No data directory created at $dataDir"
+              }
+            }
             do {
-              if ($proc.HasExited) { throw "The executable exited before startup (code $($proc.ExitCode))." }
+              if ($proc.HasExited) {
+                Dump-StartupLogs
+                throw "The executable exited before startup (code $($proc.ExitCode))."
+              }
               try {
                 $health = Invoke-RestMethod -Uri "http://127.0.0.1:$port/api/health" -TimeoutSec 2
               } catch {
@@ -158,10 +176,7 @@ jobs:
             } while ([DateTime]::UtcNow -lt $deadline)
             if (-not $health -or $health.status -ne 'ok' -or $health.version -ne $env:GITHUB_REF_NAME.TrimStart('v')) {
               Write-Host "Last health response: $($health | ConvertTo-Json -Compress)"
-              Get-ChildItem -Path (Join-Path $testDir 'data') -Recurse -Filter '*.log' -ErrorAction SilentlyContinue | ForEach-Object {
-                Write-Host "=== $($_.FullName) ==="
-                Get-Content -LiteralPath $_.FullName -Tail 80
-              }
+              Dump-StartupLogs
               throw 'The executable did not report the release version on the local health endpoint.'
             }
           } finally {
