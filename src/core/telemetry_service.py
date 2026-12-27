@@ -104,6 +104,7 @@ class TelemetryService:
         data_dir: Path | None = None,
         api_key: str | None = None,
         host: str | None = None,
+        allow_source_mode: bool | None = None,
     ) -> None:
         self._lock = threading.RLock()
         self._in_flight_client_pings: set[tuple[str, str]] = set()
@@ -111,7 +112,14 @@ class TelemetryService:
         self.state_path = self.data_dir / "telemetry.json"
         self._explicit_api_key = api_key
         self._explicit_host = host
+        self._explicit_allow_source_mode = allow_source_mode
         self._state = self._load_or_init_state()
+
+    def _allow_source_mode(self) -> bool:
+        if self._explicit_allow_source_mode is not None:
+            return bool(self._explicit_allow_source_mode)
+        raw = (os.environ.get("IMAGEX_TELEMETRY_ALLOW_SOURCE") or "").strip().lower()
+        return raw in ("1", "true", "yes", "on")
 
     def _get_api_key(self) -> str:
         if self._explicit_api_key is not None:
@@ -184,6 +192,8 @@ class TelemetryService:
         self._state["client_last_active"] = dict(sorted_items[:MAX_TRACKED_CLIENT_ENTRIES])
 
     def is_configured(self) -> bool:
+        if _detect_install_mode() == "source" and not self._allow_source_mode():
+            return False
         return bool(self._get_api_key())
 
     def get_config(self) -> dict[str, Any]:

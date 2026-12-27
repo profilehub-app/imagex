@@ -20,7 +20,7 @@ class _OkResponse:
 
 def test_unconfigured_telemetry_never_sends(tmp_path: Path, monkeypatch):
     monkeypatch.delenv("IMAGEX_POSTHOG_API_KEY", raising=False)
-    service = TelemetryService(data_dir=tmp_path, api_key="")
+    service = TelemetryService(data_dir=tmp_path, api_key="", allow_source_mode=True)
     assert service.is_configured() is False
     assert service.get_config()["configured"] is False
 
@@ -31,6 +31,67 @@ def test_unconfigured_telemetry_never_sends(tmp_path: Path, monkeypatch):
     mock_open.assert_not_called()
 
 
+def test_source_mode_blocks_all_telemetry_by_default(tmp_path: Path, monkeypatch):
+    monkeypatch.delenv("IMAGEX_TELEMETRY_ALLOW_SOURCE", raising=False)
+    service = TelemetryService(data_dir=tmp_path, api_key="phc_test_key")
+    assert service.is_configured() is False
+    cfg = service.get_config()
+    assert cfg["configured"] is False
+    assert cfg["installMode"] == "source"
+
+    with patch("src.core.telemetry_service.urllib.request.urlopen") as mock_open:
+        assert service.ping_on_startup("6.6.1", today_utc="2026-12-27") == []
+        assert (
+            service.ping_client_activity(
+                client_id="anon-dev-browser-001",
+                client_platform="web_desktop",
+                current_version="6.6.1",
+                today_utc="2026-12-27",
+            )
+            == []
+        )
+        async_res = service.ping_client_activity_async(
+            client_id="anon-dev-browser-001",
+            client_platform="web_desktop",
+            current_version="6.6.1",
+        )
+        assert async_res["accepted"] is False
+        assert async_res["configured"] is False
+        off_cfg = service.set_enabled(False, current_version="6.6.1", async_emit=False)
+        assert off_cfg["enabled"] is False
+        assert off_cfg["configured"] is False
+
+    mock_open.assert_not_called()
+
+
+def test_source_mode_env_opt_in_and_installed_or_portable_modes_send(tmp_path: Path, monkeypatch):
+    captured: list[dict] = []
+
+    def _fake_urlopen(req, timeout=4, context=None):
+        captured.append(json.loads(req.data.decode("utf-8")))
+        return _OkResponse()
+
+    # Explicit env override enables sending in source mode
+    monkeypatch.setenv("IMAGEX_TELEMETRY_ALLOW_SOURCE", "1")
+    src_service = TelemetryService(data_dir=tmp_path / "src", api_key="phc_test_key")
+    assert src_service.is_configured() is True
+
+    # Without env override, installed and portable builds still send normally
+    monkeypatch.delenv("IMAGEX_TELEMETRY_ALLOW_SOURCE", raising=False)
+    for mode in ("installed", "portable"):
+        with (
+            patch("src.core.telemetry_service._detect_install_mode", return_value=mode),
+            patch("src.core.telemetry_service.urllib.request.urlopen", side_effect=_fake_urlopen),
+        ):
+            svc = TelemetryService(data_dir=tmp_path / mode, api_key="phc_test_key")
+            assert svc.is_configured() is True
+            sent = svc.ping_on_startup("6.6.1", today_utc="2026-12-27")
+            assert sent == ["app_installed", "app_active"]
+
+    assert len(captured) == 4
+    assert {item["properties"]["install_mode"] for item in captured} == {"installed", "portable"}
+
+
 def test_first_launch_throttle_next_day_and_upgrade_events(tmp_path: Path):
     captured: list[dict] = []
 
@@ -38,7 +99,12 @@ def test_first_launch_throttle_next_day_and_upgrade_events(tmp_path: Path):
         captured.append(json.loads(req.data.decode("utf-8")))
         return _OkResponse()
 
-    service = TelemetryService(data_dir=tmp_path, api_key="phc_test_key", host="https://us.i.posthog.com")
+    service = TelemetryService(
+        data_dir=tmp_path,
+        api_key="phc_test_key",
+        host="https://us.i.posthog.com",
+        allow_source_mode=True,
+    )
     assert service.is_configured() is True
 
     with patch("src.core.telemetry_service.urllib.request.urlopen", side_effect=_fake_urlopen):
@@ -82,7 +148,7 @@ def test_opt_out_emits_single_disabled_event_and_stops_all_pings(tmp_path: Path)
         captured.append(json.loads(req.data.decode("utf-8")))
         return _OkResponse()
 
-    service = TelemetryService(data_dir=tmp_path, api_key="phc_test_key")
+    service = TelemetryService(data_dir=tmp_path, api_key="phc_test_key", allow_source_mode=True)
 
     with patch("src.core.telemetry_service.urllib.request.urlopen", side_effect=_fake_urlopen):
         # Transition True -> False sends ONE final anonymous telemetry_disabled signal
@@ -136,7 +202,7 @@ def test_client_platform_daily_dedup_sanitization_and_privacy(tmp_path: Path):
         captured.append(json.loads(req.data.decode("utf-8")))
         return _OkResponse()
 
-    service = TelemetryService(data_dir=tmp_path, api_key="phc_test_key")
+    service = TelemetryService(data_dir=tmp_path, api_key="phc_test_key", allow_source_mode=True)
 
     with patch("src.core.telemetry_service.urllib.request.urlopen", side_effect=_fake_urlopen):
         assert service.ping_client_activity(
@@ -214,7 +280,7 @@ def test_concurrent_client_pings_deduplicated_to_single_event(tmp_path: Path):
             captured.append(json.loads(req.data.decode("utf-8")))
         return _OkResponse()
 
-    service = TelemetryService(data_dir=tmp_path, api_key="phc_test_key")
+    service = TelemetryService(data_dir=tmp_path, api_key="phc_test_key", allow_source_mode=True)
     results: list[list[str]] = []
     barrier = threading.Barrier(2)
 
@@ -247,7 +313,7 @@ def test_offline_opt_out_retries_disabled_signal_once_and_stays_silent(tmp_path:
         captured.append(json.loads(req.data.decode("utf-8")))
         return _OkResponse()
 
-    service = TelemetryService(data_dir=tmp_path, api_key="phc_test_key")
+    service = TelemetryService(data_dir=tmp_path, api_key="phc_test_key", allow_source_mode=True)
     with patch("src.core.telemetry_service.urllib.request.urlopen", side_effect=OSError("offline")):
         cfg = service.set_enabled(False, current_version="6.5.0", client_platform="ios_pwa", async_emit=False)
     assert cfg["enabled"] is False
@@ -266,7 +332,7 @@ def test_offline_opt_out_retries_disabled_signal_once_and_stays_silent(tmp_path:
 
 
 def test_network_failure_is_silent_and_retries_next_launch(tmp_path: Path):
-    service = TelemetryService(data_dir=tmp_path, api_key="phc_test_key")
+    service = TelemetryService(data_dir=tmp_path, api_key="phc_test_key", allow_source_mode=True)
     with patch("src.core.telemetry_service.urllib.request.urlopen", side_effect=OSError("offline")):
         sent = service.ping_on_startup("6.0.0", today_utc="2026-12-06")
     assert sent == []
@@ -290,7 +356,7 @@ def test_legacy_v640_state_schema_loads_and_preserves_opt_out(tmp_path: Path):
         ),
         encoding="utf-8",
     )
-    service = TelemetryService(data_dir=tmp_path, api_key="phc_test_key")
+    service = TelemetryService(data_dir=tmp_path, api_key="phc_test_key", allow_source_mode=True)
     with patch("src.core.telemetry_service.urllib.request.urlopen") as mock_open:
         assert service.ping_on_startup("6.5.0", today_utc="2026-12-21") == []
         assert (
@@ -311,7 +377,7 @@ def test_telemetry_api_routes_and_android_pna_preflight(tmp_path: Path, monkeypa
     import src.core.telemetry_service as telemetry_mod
     import src.server.server as server_mod
 
-    isolated = TelemetryService(data_dir=tmp_path, api_key="phc_test_key")
+    isolated = TelemetryService(data_dir=tmp_path, api_key="phc_test_key", allow_source_mode=True)
     monkeypatch.setattr(telemetry_mod, "_TELEMETRY_SERVICE", isolated)
     captured: list[dict] = []
 
