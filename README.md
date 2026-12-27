@@ -1,10 +1,12 @@
-# ⚡ IMAGEX v6.5.0
+# ⚡ IMAGEX v6.6.0
 
-![Version](https://img.shields.io/badge/version-v6.5.0-6366f1?style=for-the-badge) ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20iOS%20%26%20Android%20LAN-0ea5e9?style=for-the-badge) ![Installer](https://img.shields.io/badge/installer-Windows-10b981?style=for-the-badge)
+![Version](https://img.shields.io/badge/version-v6.6.0-6366f1?style=for-the-badge) ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20iOS%20%26%20Android%20LAN-0ea5e9?style=for-the-badge) ![Installer](https://img.shields.io/badge/installer-Windows-10b981?style=for-the-badge)
 
-**Your entire media world, unified in one lightning-fast, local-first app.** **IMAGEX v6.5.0** brings together a completely redesigned **Unified Timeline & Profile Hub** (with on-device `For You` personalization, instant BM25 search, and tactile 3D *Híbrida Viva* motion), a complete **Music Hub**, **Smart Shorts** climax detection, and a seamless **Windows + iPhone/Android Wi-Fi** experience — 100% private, ad-free, and with zero subscriptions.
+**Your entire media world, unified in one lightning-fast, local-first app.** **IMAGEX v6.6.0** brings together **Offline Engine v5** (chunked 4 MiB video downloads, 2-phase remuxing, full offline Watch details & comments, and resilient incremental photo albums), **Notification Engine v2.0** (4-layer multi-source alerts, timezone-safe exact dates, and cross-source deduplication), a fortified **Music Hub** (per-track verification isolation, optional local playback session, and FIFO download queues), a redesigned **Unified Timeline & Profile Hub**, **Smart Shorts** climax detection, and seamless **Windows + iPhone/Android Wi-Fi** parity — 100% private, ad-free, and with zero subscriptions.
 
 🌐 **[Website & Official Installer](https://profilehub-app.github.io/imagex/)** • 📦 **[Download IMAGEX (Latest Release)](https://github.com/profilehub-app/imagex/releases/latest)** • 💬 **[Discord Community](https://discord.gg/mJdcBcpsd2)** • ☕ **[Support on Ko-fi](https://ko-fi.com/imagexapp)**
+
+**v6.6.0 (Offline Engine v5 with chunked 4 MiB OPFS videos, full offline Watch details & comments, incremental Photo Albums with live per-card badges, Notification Engine v2.0 with exact timezone-safe dates & cross-source deduplication, Music Hub per-track verification isolation, optional local playback session & FIFO queue, hardened Safe Mode & unified app data paths):** [English / Português release notes](docs/release-notes-v6.6.0.md).
 
 **v6.5.0 (Rebuilt standalone Android APK with embedded offline UI & QR setup, iPhone full offline parity & cache progress bar, unified offline Video/Album sync & Safe Mode, Music Hub global discovery & offline playback, 120Hz gestures, unified Activity Center `Alt+N`, in-game overlay stabilization & anonymous per-platform usage counts):** [English / Português release notes](docs/release-notes-v6.5.0.md).
 
@@ -26,39 +28,39 @@
 
 ---
 
-## Highlights in v6.1.0
+## Highlights in v6.6.0
 
-| Pillar | What ships in v6.1.0 |
+| Pillar | What ships in v6.6.0 |
 | :--- | :--- |
-| **✨ Timeline Overhaul & Private `For You`** | Sleek MusicHub-style Desktop Rail & unified pill Top Bar, private SQLite `For You` ranking trained strictly on your PC, BM25 federated search, Fresh-First skeleton loading with `scrollTop = 0` pinning, separated Source Feed Filters vs. Explore Portals, and smooth mobile touch swipes & pull-to-refresh. |
-| **🎛️ Híbrida Viva Motion & Cross-View Safe Mode** | Tactile 3D action controls with stationary hitboxes, dual-layer SVG cross-morphs, contagious reaction waves, selective *Harpa Doce* audio (auto-muted when media plays), plus instant RAM-level Safe Mode across every view with live restore and zero restart required. |
-| **🎵 Music Hub (Complete Suite)** | Live audio & RSS Podcast discovery, full public & local playlist import (`>100` tracks), smart background sync, **Dual-Deck** crossfade/gapless/LUFS/EQ engine, synced `.lrc` lyrics stage, `.m4b` audiobooks, **IMAGEX Connect** LAN handoff, Jam sessions & offline PC/iPhone persistence. |
-| **🪟 Native Windows Desktop App** | Official per-user **Inno Setup 6 installer** (`IMAGEX-Setup-<version>.exe`, no Admin prompt), fast `onedir` startup, user data preserved in `%LocalAppData%\IMAGEX`, `AppUserModelID` taskbar/mixer identity, `imagex://` URL protocol, System Tray mode, Windows media controls (SMTC), and silent auto-updates. |
-| **🔒 Privacy-First & 100% Local** | Everything stays on your machine — no account, no cloud profiling, zero tracking cookies. Optional anonymous install/update/daily count uses only a random local UUID with IP stripping (toggle anytime in **Settings**). |
+| **📦 Offline Engine v5 & Watch Offline** | Chunked 4 MiB Range video engine over OPFS with Wake Lock & quality selector, 2-phase remux with completeness checks, full offline Watch details/avatars/comments (`OfflineCommentsPanel`), per-item playlist offline save/remove with ref-count, and incremental IDB v2 Photo Albums with live per-card badges. |
+| **🔔 Notification Engine v2.0 & Exact Dates** | 4-layer multi-source background watcher across 10 source archetypes, chronological detection with main-grid isolation, cross-source target deduplication, UTC-3 safe exact publication dates, and AJAX/JSON catalog pagination with CDN `Last-Modified` probing. |
+| **🎵 Music Hub Resilience & Smart Queue** | Per-track verification cooldown isolation, strict embedded official player fallback on verified challenges, optional local playback session (opt-in, anonymous by default) inside Music Hub Preferences, FIFO album/playlist download queue with cover healing, and global "Add to Playlist" from the active player. |
+| **📱 Windows, Android APK & iPhone Parity** | Per-user Inno Setup 6 installer (`IMAGEX-Setup-6.6.0.exe`), unified installed data paths with one-time verified migration, standalone signed Android APK with QR pairing & OTA updates, full iPhone offline parity with HEVC `hvc1` & H.264 HLS prioritization, persistent Tailscale config, and 120Hz *Híbrida Viva* gestures. |
+| **🔒 Hardened Safe Mode & Local-First Privacy** | Synchronized offline SFW/NSFW selector, isolated offline restricted albums in Safe Mode, zero accounts, zero cloud profiling, and optional anonymous per-platform daily counts (random local UUID with IP stripping, toggle anytime in **Settings**). |
 
 ---
 
 ## Music Hub in action (Desktop & Mobile)
 
-[![IMAGEX v6.1.0 Music Hub on Desktop](website/assets/music-hub-desktop.webp)](website/assets/music-hub-desktop.webp)
+[![IMAGEX v6.6.0 Music Hub on Desktop](website/assets/music-hub-desktop.webp)](website/assets/music-hub-desktop.webp)
 
 <p align="center">
   <a href="website/assets/music-hub-mobile.webp">
-    <img src="website/assets/music-hub-mobile.webp" alt="IMAGEX v6.1.0 Music Hub on Mobile" width="300" />
+    <img src="website/assets/music-hub-mobile.webp" alt="IMAGEX v6.6.0 Music Hub on Mobile" width="300" />
   </a>
 </p>
 
 ## Timeline in action (Desktop & Mobile)
 
-[![IMAGEX v6.1.0 Timeline on Desktop](website/assets/timeline-desktop.webp)](website/assets/timeline-desktop.webp)
+[![IMAGEX v6.6.0 Timeline on Desktop](website/assets/timeline-desktop.webp)](website/assets/timeline-desktop.webp)
 
 <p align="center">
   <a href="website/assets/timeline-mobile.webp">
-    <img src="website/assets/timeline-mobile.webp" alt="IMAGEX v6.1.0 Timeline on Mobile" width="300" />
+    <img src="website/assets/timeline-mobile.webp" alt="IMAGEX v6.6.0 Timeline on Mobile" width="300" />
   </a>
 </p>
 
-The new v6.1.0 Timeline across Windows desktop and mobile Wi-Fi featuring the MusicHub-style sidebar rail, unified top bar, private For You cards, and tactile Híbrida Viva controls.
+Real captures of **IMAGEX v6.6.0** across Windows desktop and mobile viewports (populated with fictional demo data) featuring the Music Hub discovery shelves, unified Timeline rail, pill top bar, and tactile *Híbrida Viva* controls.
 
 ---
 
@@ -81,7 +83,7 @@ Every release binary is compiled publicly in **[GitHub Actions](https://github.c
    Browse signed attestations anytime at **[github.com/profilehub-app/imagex/attestations](https://github.com/profilehub-app/imagex/attestations)**.
 2. **Verify `SHA256SUMS.txt` & VirusTotal before running:**
    ```powershell
-   Get-FileHash IMAGEX-Setup-6.1.0.exe -Algorithm SHA256
+   Get-FileHash IMAGEX-Setup-6.6.0.exe -Algorithm SHA256
    ```
    Compare the output hash against `SHA256SUMS.txt` attached to the GitHub Release, or paste the hash into **[VirusTotal](https://www.virustotal.com/gui/home/search)** to inspect 70+ antivirus engines.
 3. **Or run directly from auditable Python source (zero prebuilt binaries):**
@@ -91,6 +93,13 @@ Every release binary is compiled publicly in **[GitHub Actions](https://github.c
    ```
 
 ---
+
+## What's new in v6.6.0
+
+- **Offline Engine v5 (Videos, Watch Metadata & Photo Albums):** Chunked 4 MiB Range video downloads over a multiplexed OPFS worker with Wake Lock, quality selection, 2-phase remuxing with completeness verification, dedicated offline Watch details/avatars/comments (`OfflineCommentsPanel`) with automatic background backfill, redesigned Saved Library with per-item playlist offline save/remove and ref-counting, incremental IDB v2 Photo Albums that preserve saved items on errors and skip `404`/`410` originals with live per-card status badges, plus iOS HEVC `hvc1` and H.264 HLS prioritization.
+- **Notification Engine v2.0 & Exact Dates:** Rebuilt 4-layer multi-source background alert engine (10 source archetypes, host quota governance, rich push, Safe Mode aware), restored chronological detection with main-grid isolation, cross-source target deduplication with `404`/`410` backoff, UTC-3 safe exact publication dates, CDN `Last-Modified` probing, and AJAX/JSON catalog pagination.
+- **Music Hub Resilience, Optional Local Session & FIFO Queue:** Isolated per-track verification cooldowns with epoch fencing, automatic embedded official web player fallback strictly on verified challenges, optional local playback session card inside **Music Hub Preferences** (anonymous by default, loopback-only), FIFO album/playlist download queue with cover healing, global "Add to Playlist" action, and elevated scrubber hover duration tooltip.
+- **Safe Mode, Unified Data Paths & Stability:** Synchronized offline SFW/NSFW selector, isolated offline restricted albums in Safe Mode, unified installed app data paths with one-time verified migration, persistent Tailscale config, restored canonical `1810px` Timeline Watch ruler, bundled SSL `certifi` fixes, and streamlined release assets (`IMAGEX-Setup-6.6.0.exe`, `IMAGEX.exe`, `IMAGEX-Android-6.6.0.apk`, OTA web bundle, `SHA256SUMS.txt`, SLSA attestations). [Read the full bilingual v6.6.0 release notes (EN / PT-BR)](docs/release-notes-v6.6.0.md).
 
 ## What's new in v6.1.0
 
