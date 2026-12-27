@@ -7,13 +7,19 @@ import {
   exactEditionCoverCandidates,
   getQueueCoverEdition,
   isIdbCoverUri,
+  localCoverReadUrl,
   normalizeEditionCoverRef,
   offlineCoverBelongsToEdition,
   selectTrackArtCandidates,
   toIdbCoverUri,
 } from '../services/musicCoverArt';
-import { getCoverBlobRevision, subscribeCoverBlobCache } from '../services/musicCoverBlobCache';
+import {
+  getCachedSessionCoverUrl,
+  getCoverBlobRevision,
+  subscribeCoverBlobCache,
+} from '../services/musicCoverBlobCache';
 import { findUsableEditionCover, getImmediateEditionCover, requestEditionCover } from '../services/musicEditionCover';
+import { hasPersistentCoverHitSync } from '../services/musicPersistentCoverCache';
 import { canAttemptNetwork, subscribeServerHealth } from '../services/musicServerHealth';
 import { useMusicPreferencesStore } from '../store/useMusicPreferencesStore';
 import { useMusicStore } from '../store/useMusicStore';
@@ -116,7 +122,22 @@ export function useMusicEditionCover({
     : (immediate && targetIdentity ? { identity: targetIdentity, path: immediate } : null);
 
   if (!allowed || !effectiveResult || effectiveResult.identity !== targetIdentity) return null;
-  return allowNetwork || isIdbCoverUri(effectiveResult.path) || /^(?:data:|blob:)/.test(effectiveResult.path) ? effectiveResult.path : null;
+  const resolvedPath = effectiveResult.path;
+  if (allowNetwork || isIdbCoverUri(resolvedPath) || /^(?:data:|blob:)/.test(resolvedPath)) {
+    return resolvedPath;
+  }
+  const readPath = localCoverReadUrl(resolvedPath) ?? resolvedPath;
+  if (
+    getCachedSessionCoverUrl(resolvedPath) ||
+    hasPersistentCoverHitSync(resolvedPath) ||
+    (readPath !== resolvedPath && (
+      getCachedSessionCoverUrl(readPath) ||
+      hasPersistentCoverHitSync(readPath)
+    ))
+  ) {
+    return resolvedPath;
+  }
+  return null;
 }
 
 export function useMusicPlayerCover(entry: MusicQueueEntry | null, locale: 'pt-BR' | 'en-US', localOnly = false): string | null {

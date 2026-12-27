@@ -130,6 +130,7 @@ interface QueuedCollectionTask {
   prepare: (signal: AbortSignal) => Promise<Song[]>;
   coverUrl: string | null | undefined;
   releaseForSong: (song: Song) => string | null;
+  perTrackCover?: boolean;
 }
 
 const listeners = new Set<() => void>();
@@ -786,7 +787,7 @@ export function startPlaylistDownload(
     total: songs.length,
     resumeFn: () => { void startPlaylistDownload(playlistId, songs, coverUrl, quality, meta); },
   });
-  return startCollectionDownload(playlistId, songs, quality, async () => songs, coverUrl, song => song.album?.id ?? null);
+  return startCollectionDownload(playlistId, songs, quality, async () => songs, coverUrl, song => song.album?.id ?? null, true);
 }
 
 export function likedDownloadId(): string {
@@ -918,9 +919,35 @@ async function executeCollectionTask(task: QueuedCollectionTask): Promise<void> 
       store().setOfflineJobState(recordingId, 'downloading', { releaseId, qualityProfile: quality, progress: 0 });
       notify(song.title);
       try {
+        let trackCoverKey: string | null = coverKey;
+        let fallbackCoverKey: string | null | undefined = undefined;
+        if (task.perTrackCover) {
+          fallbackCoverKey = coverKey;
+          trackCoverKey = null;
+          const ownKey = releaseId ? `catalog-cover:${releaseId}` : `track-cover:${recordingId}`;
+          const existingOwn = await getCoverBlob(ownKey).catch(() => undefined);
+          if (existingOwn?.blob) {
+            trackCoverKey = ownKey;
+          } else if (releaseId && !releaseId.startsWith('catalog:')) {
+            const prefixedKey = `catalog-cover:catalog:youtube_music:${releaseId}`;
+            const existingPrefixed = await getCoverBlob(prefixedKey).catch(() => undefined);
+            if (existingPrefixed?.blob) {
+              trackCoverKey = prefixedKey;
+            }
+          }
+          if (!trackCoverKey && releaseId) {
+            const ownUrl = song.art?.path ?? current?.cover_url ?? null;
+            if (ownUrl && ownUrl.startsWith('/api/music/') && !ownUrl.startsWith('//')) {
+              const cachedOwn = await cacheCover(ownUrl, releaseId, controller.signal).catch(() => null);
+              if (cachedOwn) trackCoverKey = cachedOwn;
+            }
+          }
+        }
         const result = await saveDiscoveredSongOffline(candidate, {
           quality, existingRecordingId: recordingId, existingRecording: current, releaseId,
-          coverKey, signal: controller.signal,
+          coverKey: trackCoverKey,
+          fallbackCoverKey,
+          signal: controller.signal,
           commitOffline: (index, blob, recording) => store().commitOfflineTrack(index, blob, null, recording, { source: 'batch' }),
           onPersisting: () => store().setOfflineJobState(recordingId, 'persisting_client'),
         });
@@ -1106,6 +1133,7 @@ async function startCollectionDownload(
   id: string, initialSongs: Song[], quality: QualityProfile,
   prepare: (signal: AbortSignal) => Promise<Song[]>, coverUrl: string | null | undefined,
   releaseForSong: (song: Song) => string | null,
+  perTrackCover = false,
 ): Promise<void> {
   if (active.has(id) || selectIsMusicLockedBySafeMode(useContentSafetyStore.getState())) return;
   const existingIdx = collectionQueue.findIndex((t) => t.id === id);
@@ -1117,7 +1145,7 @@ async function startCollectionDownload(
   }
   pausedIds.delete(id);
   const isAnotherRunning = active.size > 0 || queueWorkerActive;
-  collectionQueue.push({ id, initialSongs, quality, prepare, coverUrl, releaseForSong });
+  collectionQueue.push({ id, initialSongs, quality, prepare, coverUrl, releaseForSong, perTrackCover });
   const pos = getQueuePosition(id) || 1;
   const prev = getBatch(id);
   const cleanedStates: Record<string, DownloadState> = {};

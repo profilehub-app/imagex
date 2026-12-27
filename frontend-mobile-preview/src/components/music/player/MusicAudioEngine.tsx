@@ -28,7 +28,7 @@ import { selectIsMusicLockedForAudio, useContentSafetyStore } from '../../../sto
 import type { MusicQueueEntry } from '../../../types/musicHub';
 import { getAudioBlob, getCoverBlob } from '../../../services/musicOfflineDb';
 import { setOfflinePhotoAudioPriority } from '../../../services/photoOfflineDb';
-import { extractIdbCoverKey } from '../../../services/musicCoverArt';
+import { extractIdbCoverKey, getQueueCoverEdition, selectTrackArtCandidates } from '../../../services/musicCoverArt';
 import {
   getCachedRemoteCoverBlob,
   getCoverBlobRevision,
@@ -41,6 +41,10 @@ import {
   normalizeCoverForLockscreen,
   setLockscreenArt,
 } from '../../../services/musicLockscreenArtCache';
+import {
+  getPersistentCoverBlob,
+  hasPersistentCoverHitSync,
+} from '../../../services/musicPersistentCoverCache';
 import { canAttemptNetwork } from '../../../services/musicServerHealth';
 import { useMusicPlayerCover } from '../../../hooks/useMusicEditionCover';
 import { getStreamAudioUrl } from '../../../services/musicApi';
@@ -244,6 +248,101 @@ function readMaxBufferedEndSec(el: HTMLAudioElement): number {
   return maxEnd;
 }
 
+const COVER_URL_ID_RE = /^\/api\/music\/metadata\/covers\/([a-f0-9]{64})\.(?:jpg|png)(?:\?.*)?$/i;
+
+function extractCoverIdFromUrl(url: string | null | undefined): string | null {
+  if (!url) return null;
+  const match = COVER_URL_ID_RE.exec(url.trim());
+  return match?.[1] ? match[1].toLowerCase() : null;
+}
+
+function buildPersistentCoverLookupUrls(url: string): string[] {
+  const cleaned = url.trim();
+  if (!cleaned) return [];
+  const withoutLocalOnly = cleaned.replace(/\?local_only=1$/i, '');
+  if (withoutLocalOnly !== cleaned) return [cleaned, withoutLocalOnly];
+  if (/^\/api\/music\/metadata\/covers\/[a-f0-9]{64}\.(?:jpg|png)$/i.test(cleaned)) {
+    return [cleaned, `${cleaned}?local_only=1`];
+  }
+  return [cleaned];
+}
+
+async function lookupPersistentCoverBlob(url: string): Promise<{ blob: Blob; stale: boolean } | null> {
+  for (const candidate of buildPersistentCoverLookupUrls(url)) {
+    const hit = await getPersistentCoverBlob(candidate).catch(() => null);
+    if (hit?.blob) return hit;
+  }
+  return null;
+}
+
+function hasPersistentCoverHitAnySync(url: string): boolean {
+  return buildPersistentCoverLookupUrls(url).some((candidate) => hasPersistentCoverHitSync(candidate));
+}
+
+function getCachedRemoteCoverBlobAny(url: string): Blob | null {
+  for (const candidate of buildPersistentCoverLookupUrls(url)) {
+    const hit = getCachedRemoteCoverBlob(candidate);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+function buildLockscreenLocalKeys(
+  entry: MusicQueueEntry,
+  selectedIdbKey: string | null,
+  offlineIndex: Record<string, { cover_blob_key?: string | null; release_id?: string | null } | undefined>,
+  releases: Record<string, { cover_art?: { cover_id?: string | null } | null } | undefined>,
+  selectedArtwork?: string | null,
+): string[] {
+  const recordingId = entry.recording_id ?? null;
+  const offlineRec = recordingId ? offlineIndex[recordingId] : undefined;
+  const offlineCoverKey = offlineRec?.cover_blob_key ?? null;
+  const rawReleaseId = (entry.release_id ?? offlineRec?.release_id ?? entry.album_ref?.id ?? null)?.trim() || null;
+  const ytCatalogReleaseKey = rawReleaseId
+    ? (rawReleaseId.startsWith('catalog:')
+      ? `catalog-cover:${rawReleaseId}`
+      : `catalog-cover:catalog:youtube_music:${rawReleaseId}`)
+    : null;
+  const strippedYtReleaseKey =
+    rawReleaseId && rawReleaseId.startsWith('catalog:youtube_music:')
+      ? `catalog-cover:${rawReleaseId.slice('catalog:youtube_music:'.length)}`
+      : null;
+  const albumRefCatalogKey =
+    entry.album_ref && entry.album_ref.id
+      ? (entry.album_ref.provider === 'device'
+        ? `catalog-cover:${entry.album_ref.id}`
+        : `catalog-cover:catalog:${entry.album_ref.provider}:${entry.album_ref.id}`)
+      : null;
+  const coverId =
+    (rawReleaseId ? releases[rawReleaseId]?.cover_art?.cover_id : null) ??
+    (rawReleaseId && !rawReleaseId.startsWith('catalog:')
+      ? releases[`catalog:youtube_music:${rawReleaseId}`]?.cover_art?.cover_id
+      : null) ??
+    (entry.album_ref && entry.album_ref.provider !== 'device'
+      ? releases[`catalog:${entry.album_ref.provider}:${entry.album_ref.id}`]?.cover_art?.cover_id
+      : null) ??
+    (entry.album_ref?.id ? releases[entry.album_ref.id]?.cover_art?.cover_id : null) ??
+    extractCoverIdFromUrl(selectedArtwork) ??
+    extractCoverIdFromUrl(entry.art?.path) ??
+    extractCoverIdFromUrl(entry.album_art?.path) ??
+    null;
+
+  return Array.from(
+    new Set(
+      [
+        selectedIdbKey,
+        offlineCoverKey,
+        recordingId ? `track-cover:${recordingId}` : null,
+        rawReleaseId ? `catalog-cover:${rawReleaseId}` : null,
+        ytCatalogReleaseKey,
+        coverId ? `cover:${coverId}` : null,
+        strippedYtReleaseKey,
+        albumRefCatalogKey,
+      ].filter((k): k is string => Boolean(k)),
+    ),
+  );
+}
+
 export function blobToDataUrl(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -343,6 +442,27 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
   const rehydrateLastSession = useMusicPlayerStore((s) => s.rehydrateLastSession);
 
   const offlineIndex = useMusicStore((s) => s.offlineIndex);
+  const currentLockscreenReleaseId = (
+    currentEntry?.release_id ??
+    (currentEntry?.recording_id ? offlineIndex[currentEntry.recording_id]?.release_id : null) ??
+    currentEntry?.album_ref?.id ??
+    null
+  )?.trim() || null;
+  const currentReleaseCoverId = useMusicStore((s) => {
+    if (!currentLockscreenReleaseId) return null;
+    const albumRef = currentEntry?.album_ref;
+    return (
+      s.releases[currentLockscreenReleaseId]?.cover_art?.cover_id ??
+      (!currentLockscreenReleaseId.startsWith('catalog:')
+        ? s.releases[`catalog:youtube_music:${currentLockscreenReleaseId}`]?.cover_art?.cover_id
+        : null) ??
+      (albumRef && albumRef.provider !== 'device'
+        ? s.releases[`catalog:${albumRef.provider}:${albumRef.id}`]?.cover_art?.cover_id
+        : null) ??
+      (albumRef?.id ? s.releases[albumRef.id]?.cover_art?.cover_id : null) ??
+      null
+    );
+  });
   const offlineAudioRevisionByRecording = useMusicStore((s) => s.offlineAudioRevisionByRecording);
   const recordListeningCheckpoint = useMusicStore((s) => s.recordListeningCheckpoint);
   const hydrateOfflineLibrary = useMusicStore((s) => s.hydrateOfflineLibrary);
@@ -1548,16 +1668,31 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
       return () => { active = false; };
     }
 
-    const recordingId = currentEntry.recording_id ?? null;
-    const offlineCoverKey = recordingId ? (offlineIndex[recordingId]?.cover_blob_key ?? null) : null;
     const selectedIdbKey = selectedArtwork ? extractIdbCoverKey(selectedArtwork) : null;
+    const releasesSnapshot = useMusicStore.getState().releases;
+    const localKeys = buildLockscreenLocalKeys(
+      currentEntry,
+      selectedIdbKey,
+      offlineIndex,
+      releasesSnapshot,
+      selectedArtwork,
+    );
+    const apiArtworkCandidate =
+      selectedArtwork && selectedArtwork.startsWith('/api/music/')
+        ? selectedArtwork
+        : (!selectedArtwork &&
+            !currentEntry.artOwner &&
+            !currentEntry.catalogOccurrence &&
+            currentEntry.art?.path &&
+            currentEntry.art.path.startsWith('/api/music/')
+          ? currentEntry.art.path
+          : null);
     const candidateKeys = Array.from(
       new Set(
         [
-          selectedIdbKey,
-          offlineCoverKey,
-          recordingId ? `track-cover:${recordingId}` : null,
+          ...localKeys,
           selectedArtwork,
+          ...(apiArtworkCandidate ? buildPersistentCoverLookupUrls(apiArtworkCandidate) : []),
         ].filter((k): k is string => Boolean(k)),
       ),
     );
@@ -1598,15 +1733,6 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
 
     const resolveArtwork = async (): Promise<{ result: { dataUrl: string; mimeType: string; normalized: boolean }; primaryKey: string; cacheable: boolean } | null> => {
       // (a) Local IDB keys in priority order (zero network)
-      const localKeys = Array.from(
-        new Set(
-          [
-            selectedIdbKey,
-            offlineCoverKey,
-            recordingId ? `track-cover:${recordingId}` : null,
-          ].filter((k): k is string => Boolean(k)),
-        ),
-      );
       for (const localKey of localKeys) {
         try {
           const stored = await getCoverBlob(localKey);
@@ -1618,7 +1744,8 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
               blobToDataUrl,
               { width: stored.width, height: stored.height },
             );
-            if (!isStillValid() || !normalized.dataUrl) return null;
+            if (!isStillValid()) return null;
+            if (!normalized.dataUrl) continue;
             return { result: normalized, primaryKey: localKey, cacheable: true };
           }
         } catch {
@@ -1626,13 +1753,28 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
         }
       }
 
-      // (b) RAM-cached Blob (or online single-flight fetch) for /api/music/... -> ALWAYS convert to data: URL
-      if (selectedArtwork && selectedArtwork.startsWith('/api/music/')) {
-        let cachedBlob = getCachedRemoteCoverBlob(selectedArtwork);
-        if (!cachedBlob && allowOnlineCover) {
-          await resolveSessionCoverUrl(selectedArtwork).catch(() => null);
+      // (b) RAM-cached Blob -> Layer 2 persistent LRU cache -> online single-flight fetch for /api/music/...
+      // ALWAYS convert to compact data: URL (never send raw /api/music/... to MediaMetadata).
+      if (apiArtworkCandidate) {
+        let cachedBlob = getCachedRemoteCoverBlobAny(apiArtworkCandidate);
+        if (!cachedBlob) {
+          const persistentHit = await lookupPersistentCoverBlob(apiArtworkCandidate);
           if (!isStillValid()) return null;
-          cachedBlob = getCachedRemoteCoverBlob(selectedArtwork);
+          if (persistentHit?.blob) {
+            cachedBlob = persistentHit.blob;
+          }
+        }
+        if (!cachedBlob && selectedArtwork === apiArtworkCandidate && allowOnlineCover) {
+          await resolveSessionCoverUrl(apiArtworkCandidate).catch(() => null);
+          if (!isStillValid()) return null;
+          cachedBlob = getCachedRemoteCoverBlobAny(apiArtworkCandidate);
+          if (!cachedBlob) {
+            const persistentAfterFetch = await lookupPersistentCoverBlob(apiArtworkCandidate);
+            if (!isStillValid()) return null;
+            if (persistentAfterFetch?.blob) {
+              cachedBlob = persistentAfterFetch.blob;
+            }
+          }
         }
         if (cachedBlob) {
           const normalized = await normalizeCoverForLockscreen(
@@ -1641,7 +1783,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
             blobToDataUrl,
           );
           if (!isStillValid() || !normalized.dataUrl) return null;
-          return { result: normalized, primaryKey: selectedArtwork, cacheable: true };
+          return { result: normalized, primaryKey: apiArtworkCandidate, cacheable: true };
         }
       }
 
@@ -1703,7 +1845,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
       active = false;
       clearGraceTimer();
     };
-  }, [currentEntry?.entry_id, currentEntry?.recording_id, selectedArtwork, artworkRevision, offlineIndex, safeModeEnabled, localOnly, offlineModeManual]);
+  }, [currentEntry?.entry_id, currentEntry?.recording_id, currentEntry?.release_id, currentReleaseCoverId, selectedArtwork, artworkRevision, offlineIndex, safeModeEnabled, localOnly, offlineModeManual]);
 
   // Foreground pre-warm of lockscreen artwork for current -> next -> prev tracks
   // so background/lockscreen track switches hit RAM synchronously (0ms).
@@ -1720,19 +1862,35 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
 
     const warmEntry = async (entry: MusicQueueEntry): Promise<void> => {
       if (cancelled || epoch !== getLockscreenArtEpoch()) return;
-      const recId = entry.recording_id ?? null;
-      const offKey = recId ? (offlineIndex[recId]?.cover_blob_key ?? null) : null;
-      const keys = Array.from(
-        new Set(
-          [
-            entry.cover_blob_key,
-            offKey,
-            recId ? `track-cover:${recId}` : null,
-          ].filter((k): k is string => Boolean(k)),
-        ),
+      const releasesSnapshot = useMusicStore.getState().releases;
+      const entryArtPath = entry.art?.path ?? entry.album_art?.path ?? null;
+      const entrySelectedIdbKey = entry.cover_blob_key
+        ? (extractIdbCoverKey(entry.cover_blob_key) ?? entry.cover_blob_key)
+        : (entryArtPath ? extractIdbCoverKey(entryArtPath) : null);
+      const keys = buildLockscreenLocalKeys(
+        entry,
+        entrySelectedIdbKey,
+        offlineIndex,
+        releasesSnapshot,
+        entryArtPath,
       );
-      if (keys.length === 0) return;
-      const existing = getLockscreenArtSync(keys);
+      const entryOffline = entry.recording_id ? offlineIndex[entry.recording_id] : undefined;
+      const entryEdition = entry.kind === 'song'
+        ? getQueueCoverEdition(entry, releasesSnapshot, entryOffline)
+        : null;
+      const ownedArtCandidates = entry.artOwner || entry.catalogOccurrence
+        ? selectTrackArtCandidates({ ref: entry.ref, edition: entryEdition }, [{ path: entry.art?.path, owner: entry.artOwner }])
+        : (entry.art?.path ? [entry.art.path] : []);
+      const apiArtworkUrl =
+        ownedArtCandidates.find((p) => p.startsWith('/api/music/')) ??
+        (entry.album_art?.path && entry.album_art.path.startsWith('/api/music/')
+          ? entry.album_art.path
+          : null);
+      const lookupKeys = apiArtworkUrl
+        ? Array.from(new Set([...keys, ...buildPersistentCoverLookupUrls(apiArtworkUrl)]))
+        : keys;
+      if (lookupKeys.length === 0) return;
+      const existing = getLockscreenArtSync(lookupKeys);
       if (existing && existing.normalized) return;
       for (const k of keys) {
         if (cancelled || epoch !== getLockscreenArtEpoch()) return;
@@ -1745,13 +1903,34 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
               blobToDataUrl,
               { width: stored.width, height: stored.height },
             );
+            if (!normalized.dataUrl) continue;
             if (!cancelled && epoch === getLockscreenArtEpoch()) {
-              setLockscreenArt(k, normalized, keys, epoch);
+              setLockscreenArt(k, normalized, lookupKeys, epoch);
             }
             return;
           }
         } catch {
           // Try next key
+        }
+      }
+
+      if (apiArtworkUrl && !cancelled && epoch === getLockscreenArtEpoch()) {
+        let cachedBlob = getCachedRemoteCoverBlobAny(apiArtworkUrl);
+        if (!cachedBlob && hasPersistentCoverHitAnySync(apiArtworkUrl)) {
+          const persistentHit = await lookupPersistentCoverBlob(apiArtworkUrl);
+          if (persistentHit?.blob) {
+            cachedBlob = persistentHit.blob;
+          }
+        }
+        if (cachedBlob && !cancelled && epoch === getLockscreenArtEpoch()) {
+          const normalized = await normalizeCoverForLockscreen(
+            cachedBlob,
+            cachedBlob.type || undefined,
+            blobToDataUrl,
+          );
+          if (normalized.dataUrl && !cancelled && epoch === getLockscreenArtEpoch()) {
+            setLockscreenArt(apiArtworkUrl, normalized, lookupKeys, epoch);
+          }
         }
       }
     };

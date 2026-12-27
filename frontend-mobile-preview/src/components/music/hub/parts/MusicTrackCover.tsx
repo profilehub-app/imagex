@@ -1,9 +1,16 @@
 import React from 'react';
 import type { Song } from '../../../../types/musicCatalog';
-import { selectTrackArtCandidates } from '../../../../services/musicCoverArt';
+import {
+  dedupeCoverCandidates,
+  offlineCoverBelongsToEdition,
+  selectTrackArtCandidates,
+  toIdbCoverUri,
+} from '../../../../services/musicCoverArt';
+import { findLocalRecordingIdForSong } from '../../../../services/musicActions';
 import { useMusicEditionCover, useMusicPlayerCover } from '../../../../hooks/useMusicEditionCover';
 import type { MusicQueueEntry } from '../../../../types/musicHub';
 import { useAppStore } from '../../../../store/useAppStore';
+import { useMusicStore } from '../../../../store/useMusicStore';
 import { MusicCoverMosaic, type MusicCoverMosaicProps } from './MusicCoverMosaic';
 
 type Props = Omit<MusicCoverMosaicProps, 'covers' | 'alt'> & {
@@ -39,13 +46,54 @@ export const MusicTrackCover = React.memo(function MusicTrackCover(props: Props)
 });
 
 export function useTrackCover(song: Song, localOnly?: boolean) {
-  const locale = useAppStore(s => s.settings.language);
-  const candidates = song.artOwner || song.catalogOccurrence
+  const locale = useAppStore((s) => s.settings.language);
+  const offlineEntry = useMusicStore((s) => {
+    const direct = s.offlineIndex[song.ref.id];
+    if (direct) return direct;
+    const localRecId = findLocalRecordingIdForSong(song, s.recordings, s.entityAliases);
+    if (localRecId && s.offlineIndex[localRecId]) return s.offlineIndex[localRecId];
+    const recPrefixed = `rec:${song.ref.provider}:${song.ref.id}`;
+    if (s.offlineIndex[recPrefixed]) return s.offlineIndex[recPrefixed];
+    if (song.ref.provider === 'youtube_music') {
+      const ytShort = `rec:yt:${song.ref.id}`;
+      if (s.offlineIndex[ytShort]) return s.offlineIndex[ytShort];
+    }
+    for (const off of Object.values(s.offlineIndex)) {
+      if (
+        off.audio_source &&
+        off.audio_source.provider === song.ref.provider &&
+        off.audio_source.id === song.ref.id
+      ) {
+        return off;
+      }
+    }
+    return undefined;
+  });
+  const offlineCandidates = React.useMemo(() => {
+    if (!offlineEntry) return [];
+    const matchesEdition =
+      !song.album ||
+      offlineEntry.release_id === null ||
+      (offlineEntry.release_id !== null && offlineCoverBelongsToEdition(song.album, offlineEntry));
+    if (!matchesEdition) return [];
+    return [
+      toIdbCoverUri(offlineEntry.cover_blob_key),
+      toIdbCoverUri(`track-cover:${offlineEntry.recording_id}`),
+    ];
+  }, [offlineEntry, song.album]);
+  const ownCandidates = song.artOwner || song.catalogOccurrence
     ? selectTrackArtCandidates({ ref: song.ref, edition: song.album }, [{ path: song.art?.path, owner: song.artOwner }])
     : [song.art?.role === 'cover' ? song.art.path : null];
+  const candidates = React.useMemo(
+    () => dedupeCoverCandidates([...offlineCandidates, ...ownCandidates]),
+    [offlineCandidates, ownCandidates],
+  );
   return useMusicEditionCover({
     identity: JSON.stringify([song.ref.provider, song.ref.id, song.version_tag]),
-    edition: song.album, candidates, locale, localOnly,
+    edition: song.album,
+    candidates,
+    locale,
+    localOnly,
   });
 }
 

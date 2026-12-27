@@ -3,6 +3,7 @@ import { registerMusicSafetyCleanup } from './musicSafetyCleanup';
 const MAX_ENTRIES = 16;
 const MAX_TOTAL_CHARS = 1_500_000;
 const MAX_SINGLE_ENTRY_CHARS = 600_000;
+const MAX_HIDDEN_RAW_BYTES = 440 * 1024;
 const FAST_SKIP_MAX_BYTES = 250 * 1024;
 const BITMAP_DECODE_TIMEOUT_MS = 1500;
 const DEFAULT_MAX_DIM = 512;
@@ -293,8 +294,9 @@ export async function normalizeCoverForLockscreen(
     document.visibilityState === 'hidden' ||
     typeof createImageBitmap !== 'function'
   ) {
-    // Guard iOS MediaRemote IPC: never send multi-MB base64 payloads while hidden in background.
-    if (typeof document !== 'undefined' && document.visibilityState === 'hidden' && blob.size > 450 * 1024) {
+    // Guard iOS MediaRemote IPC: only drop unnormalized legacy blobs > 440 KB while hidden in background.
+    // Normalized Layer 1 / Layer 2 covers (<= 440 KB) always return a compact data: URL without canvas.
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden' && blob.size > MAX_HIDDEN_RAW_BYTES) {
       return {
         dataUrl: '',
         mimeType: mime || 'image/jpeg',

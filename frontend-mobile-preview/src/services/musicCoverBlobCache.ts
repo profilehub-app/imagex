@@ -6,10 +6,15 @@
 
 import type { OfflineIndexRecord, StoredCoverBlob } from '../types/musicLab';
 import { resolveApiUrl } from './apiBase';
-import { extractIdbCoverKey, isIdbCoverUri } from './musicCoverArt';
+import { extractIdbCoverKey, isIdbCoverUri, localCoverReadUrl } from './musicCoverArt';
 import { getCoverBlob, putCoverBlob, saveCoverAndLinkReleaseOffline } from './musicOfflineDb';
-import { registerMusicSafetyCleanup } from './musicSafetyCleanup';
-import { reportNetworkFailure, reportNetworkSuccess } from './musicServerHealth';
+import {
+  getPersistentCoverBlob,
+  getPersistentCoverCacheEpoch,
+  putPersistentCoverBlob,
+} from './musicPersistentCoverCache';
+import { getMusicSafetyGeneration, registerMusicSafetyCleanup } from './musicSafetyCleanup';
+import { canAttemptNetwork, reportNetworkFailure, reportNetworkSuccess } from './musicServerHealth';
 
 const resolvedUrls = new Map<string, string>();
 const inflight = new Map<string, Promise<string | null>>();
@@ -28,6 +33,119 @@ const remoteRawBlobs = new Map<string, { blob: Blob; byteSize: number }>();
 let remoteRawBlobTotalBytes = 0;
 const remoteInflight = new Map<string, Promise<string | null>>();
 const remoteFailedUntil = new Map<string, number>();
+const remoteRevalidating = new Set<string>();
+let offlineModeReader: (() => boolean) | null = null;
+
+/**
+ * Registers a lazy reader for manual offline mode without creating a TDZ import cycle
+ * between `musicCoverBlobCache` and `useMusicPreferencesStore`.
+ */
+export function registerCoverOfflineModeReader(reader: () => boolean): void {
+  offlineModeReader = reader;
+}
+
+function isOfflineModeManual(): boolean {
+  if (offlineModeReader) {
+    try {
+      return Boolean(offlineModeReader());
+    } catch {
+      // Fall through to storage fallback.
+    }
+  }
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const raw = localStorage.getItem('imagex_music_preferences_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw) as { state?: { offlineModeManual?: unknown } } | null;
+        return parsed?.state?.offlineModeManual === true;
+      }
+    }
+  } catch {
+    // Ignore storage read errors.
+  }
+  return false;
+}
+
+function isNavigatorOnline(): boolean {
+  return typeof navigator === 'undefined' ? true : navigator.onLine !== false;
+}
+
+function canFetchCoverNetwork(): boolean {
+  return isNavigatorOnline() && canAttemptNetwork() && !isOfflineModeManual();
+}
+
+function storeRemoteBlobUrl(url: string, blob: Blob): string {
+  setCachedRemoteCoverBlob(url, blob);
+  const existing = remoteBlobUrls.get(url);
+  if (existing) {
+    remoteBlobUrls.delete(url);
+    remoteBlobUrls.set(url, existing);
+    return existing;
+  }
+  const objectUrl = URL.createObjectURL(blob);
+  remoteFailedUntil.delete(url);
+  remoteBlobUrls.set(url, objectUrl);
+  while (remoteBlobUrls.size > MAX_REMOTE_COVER_BLOBS) {
+    const oldestKey = remoteBlobUrls.keys().next().value;
+    if (!oldestKey) break;
+    const evictedUrl = remoteBlobUrls.get(oldestKey);
+    remoteBlobUrls.delete(oldestKey);
+    if (evictedUrl) {
+      try {
+        URL.revokeObjectURL(evictedUrl);
+      } catch {
+        // Ignore revoke failure
+      }
+    }
+  }
+  return objectUrl;
+}
+
+function revalidateSessionCoverInBackground(cleaned: string, expectedEpoch: number): void {
+  if (!canFetchCoverNetwork() || remoteRevalidating.has(cleaned)) return;
+  const failedUntil = remoteFailedUntil.get(cleaned) ?? 0;
+  if (failedUntil > Date.now()) return;
+  const safetyGen = getMusicSafetyGeneration();
+  remoteRevalidating.add(cleaned);
+  void (async () => {
+    try {
+      const response = await fetch(cleaned, { credentials: 'same-origin', redirect: 'error' });
+      if (!response.ok) {
+        reportNetworkFailure(response.status, {
+          isProxyEndpoint: true,
+          streamErrorHeader: response.headers.get('X-ImageX-Stream-Error'),
+        });
+        remoteFailedUntil.set(cleaned, Date.now() + NEGATIVE_COVER_COOLDOWN_MS);
+        return;
+      }
+      const blob = await response.blob();
+      reportNetworkSuccess();
+      if (!blob.size || !/^image\/(?:jpeg|png|webp|avif)$/i.test(blob.type)) {
+        remoteFailedUntil.set(cleaned, Date.now() + NEGATIVE_COVER_COOLDOWN_MS);
+        return;
+      }
+      if (
+        expectedEpoch !== getPersistentCoverCacheEpoch() ||
+        safetyGen !== getMusicSafetyGeneration()
+      ) {
+        return;
+      }
+      await putPersistentCoverBlob(cleaned, blob, expectedEpoch).catch(() => false);
+      if (
+        expectedEpoch === getPersistentCoverCacheEpoch() &&
+        safetyGen === getMusicSafetyGeneration()
+      ) {
+        setCachedRemoteCoverBlob(cleaned, blob);
+        remoteFailedUntil.delete(cleaned);
+      }
+    } catch (err) {
+      reportNetworkFailure(err, { isProxyEndpoint: true });
+      remoteFailedUntil.set(cleaned, Date.now() + NEGATIVE_COVER_COOLDOWN_MS);
+    } finally {
+      remoteRevalidating.delete(cleaned);
+    }
+  })();
+}
 
 function setCachedRemoteCoverBlob(url: string, blob: Blob): void {
   if (!url || !blob.size || blob.size > MAX_REMOTE_RAW_BLOB_BYTES) return;
@@ -75,22 +193,57 @@ export function getCachedSessionCoverUrl(url: string | null | undefined): string
   return hit;
 }
 
+function getCoverUrlAlias(cleaned: string): string | null {
+  const withLocal = localCoverReadUrl(cleaned);
+  if (withLocal && withLocal !== cleaned) return withLocal;
+  const stripped = cleaned.replace(/\?local_only=1$/, '');
+  return stripped !== cleaned ? stripped : null;
+}
+
 export function resolveSessionCoverUrl(url: string): Promise<string | null> {
   const cleaned = url?.trim();
   if (!cleaned || !isCacheableMusicCoverUrl(cleaned)) return Promise.resolve(null);
 
-  const cached = getCachedSessionCoverUrl(cleaned);
+  // 1. RAM session cache (exact URL or ?local_only=1 alias)
+  const alias = getCoverUrlAlias(cleaned);
+  const cached = getCachedSessionCoverUrl(cleaned) ?? (alias ? getCachedSessionCoverUrl(alias) : null);
   if (cached) return Promise.resolve(cached);
-
-  const failedUntil = remoteFailedUntil.get(cleaned) ?? 0;
-  if (failedUntil > Date.now()) return Promise.resolve(null);
 
   const existing = remoteInflight.get(cleaned);
   if (existing) return existing;
 
+  const expectedEpoch = getPersistentCoverCacheEpoch();
+  const safetyGen = getMusicSafetyGeneration();
+
   let task!: Promise<string | null>;
   task = (async (): Promise<string | null> => {
     try {
+      // 2. Layer 2 persistent LRU cache (stale-while-offline, exact URL or ?local_only=1 alias)
+      const persisted =
+        (await getPersistentCoverBlob(cleaned).catch(() => null)) ??
+        (alias ? await getPersistentCoverBlob(alias).catch(() => null) : null);
+      if (
+        persisted?.blob &&
+        persisted.blob.size > 0 &&
+        remoteInflight.get(cleaned) === task &&
+        expectedEpoch === getPersistentCoverCacheEpoch() &&
+        safetyGen === getMusicSafetyGeneration()
+      ) {
+        const again = getCachedSessionCoverUrl(cleaned);
+        const objectUrl = again ?? storeRemoteBlobUrl(cleaned, persisted.blob);
+        if (persisted.stale && canFetchCoverNetwork()) {
+          revalidateSessionCoverInBackground(cleaned, expectedEpoch);
+        }
+        return objectUrl;
+      }
+
+      // 3. Network ONLY when online, server is reachable, and manual offline mode is off.
+      // On offline/unreachable miss, never poison remoteFailedUntil or reportNetworkFailure.
+      if (!canFetchCoverNetwork()) return null;
+
+      const failedUntil = remoteFailedUntil.get(cleaned) ?? 0;
+      if (failedUntil > Date.now()) return null;
+
       const response = await fetch(cleaned, { credentials: 'same-origin', redirect: 'error' });
       if (!response.ok) {
         reportNetworkFailure(response.status, {
@@ -107,31 +260,30 @@ export function resolveSessionCoverUrl(url: string): Promise<string | null> {
         return null;
       }
       // If cleared while fetch was in-flight, do not publish stale entry
-      if (remoteInflight.get(cleaned) !== task) return null;
+      if (
+        remoteInflight.get(cleaned) !== task ||
+        expectedEpoch !== getPersistentCoverCacheEpoch() ||
+        safetyGen !== getMusicSafetyGeneration()
+      ) {
+        return null;
+      }
       const again = getCachedSessionCoverUrl(cleaned);
       if (again) return again;
 
-      setCachedRemoteCoverBlob(cleaned, blob);
-      const objectUrl = URL.createObjectURL(blob);
-      remoteFailedUntil.delete(cleaned);
-      remoteBlobUrls.set(cleaned, objectUrl);
-      while (remoteBlobUrls.size > MAX_REMOTE_COVER_BLOBS) {
-        const oldestKey = remoteBlobUrls.keys().next().value;
-        if (!oldestKey) break;
-        const evictedUrl = remoteBlobUrls.get(oldestKey);
-        remoteBlobUrls.delete(oldestKey);
-        if (evictedUrl) {
-          try {
-            URL.revokeObjectURL(evictedUrl);
-          } catch {
-            // Ignore revoke failure
-          }
-        }
+      await putPersistentCoverBlob(cleaned, blob, expectedEpoch).catch(() => false);
+      if (
+        remoteInflight.get(cleaned) !== task ||
+        expectedEpoch !== getPersistentCoverCacheEpoch() ||
+        safetyGen !== getMusicSafetyGeneration()
+      ) {
+        return null;
       }
-      return objectUrl;
+      return storeRemoteBlobUrl(cleaned, blob);
     } catch (err) {
-      reportNetworkFailure(err, { isProxyEndpoint: true });
-      remoteFailedUntil.set(cleaned, Date.now() + NEGATIVE_COVER_COOLDOWN_MS);
+      if (canFetchCoverNetwork()) {
+        reportNetworkFailure(err, { isProxyEndpoint: true });
+        remoteFailedUntil.set(cleaned, Date.now() + NEGATIVE_COVER_COOLDOWN_MS);
+      }
       return null;
     } finally {
       if (remoteInflight.get(cleaned) === task) {
@@ -145,6 +297,7 @@ export function resolveSessionCoverUrl(url: string): Promise<string | null> {
 }
 
 export function prefetchSessionCoverUrls(urls: readonly (string | null | undefined)[], concurrency = 6): void {
+  if (!canFetchCoverNetwork()) return;
   const queue: string[] = [];
   const seen = new Set<string>();
   for (const raw of urls) {
@@ -388,14 +541,31 @@ export async function cacheRemoteCoverBlob(
   }
 
   if (!path || !path.startsWith('/api/music/') || path.startsWith('//')) return null;
-  const response = await fetch(resolveApiUrl(path), {
-    cache: 'no-store',
-    credentials: 'same-origin',
-    signal: opts?.signal,
-    redirect: 'error',
-  });
-  if (response.status !== 200) return null;
-  const cover = await normalizeImageBlob(await response.blob());
+
+  // Reuse RAM session Blob and Layer 2 persistent cache before issuing a network fetch.
+  const localReadAlias = localCoverReadUrl(path);
+  const ramBlob =
+    getCachedRemoteCoverBlob(path) ??
+    (localReadAlias ? getCachedRemoteCoverBlob(localReadAlias) : null);
+  let cover: Blob | null = ramBlob ? await normalizeImageBlob(ramBlob) : null;
+  if (!cover) {
+    const persisted =
+      (await getPersistentCoverBlob(path).catch(() => null)) ??
+      (localReadAlias ? await getPersistentCoverBlob(localReadAlias).catch(() => null) : null);
+    if (persisted?.blob) {
+      cover = await normalizeImageBlob(persisted.blob);
+    }
+  }
+  if (!cover) {
+    const response = await fetch(resolveApiUrl(path), {
+      cache: 'no-store',
+      credentials: 'same-origin',
+      signal: opts?.signal,
+      redirect: 'error',
+    });
+    if (response.status !== 200) return null;
+    cover = await normalizeImageBlob(await response.blob());
+  }
   if (!cover) return null;
 
   const url = URL.createObjectURL(cover);
@@ -445,6 +615,7 @@ export function clearCoverBlobCache(): void {
   remoteRawBlobTotalBytes = 0;
   remoteInflight.clear();
   remoteFailedUntil.clear();
+  remoteRevalidating.clear();
   emitCacheChange();
 }
 

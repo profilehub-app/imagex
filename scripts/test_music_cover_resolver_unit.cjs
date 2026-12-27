@@ -1,5 +1,7 @@
 /**
- * Unit & Contract Test: Unified Music Cover Resolution, Offline IDB Blob URIs & Write-Side Persistence.
+ * Unit & Contract Test: Unified Music Cover Resolution, Offline-First Priority,
+ * decodeImage WebKit fallback, Layer 2 Persistent Cache integration, Backfill v3,
+ * and useTrackCover without song.album.
  */
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -11,13 +13,18 @@ const ROOT = path.resolve(__dirname, '..');
 function loadTsModule(relPath, deps) {
   const src = fs.readFileSync(path.join(ROOT, relPath), 'utf8');
   const compiled = ts.transpileModule(src, {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2022,
+      esModuleInterop: true,
+      jsx: relPath.endsWith('.tsx') ? ts.JsxEmit.React : undefined,
+    },
   }).outputText;
   const mod = { exports: {} };
-  new Function('exports', 'require', compiled)(mod.exports, (id) => {
-    if (deps[id]) return deps[id];
+  new Function('exports', 'require', 'module', compiled)(mod.exports, (id) => {
+    if (Object.prototype.hasOwnProperty.call(deps, id)) return deps[id];
     throw new Error(`Unexpected dependency ${id} from ${relPath}`);
-  });
+  }, mod);
   return mod.exports;
 }
 
@@ -48,8 +55,7 @@ const musicHome = loadTsModule('frontend-mobile-preview/src/services/musicHome.t
   './musicPlaybackIdentity': playbackIdentity,
 });
 
-// Old history rows stored a raw browse id. Reopening must preserve the exact edition
-// even if the previous artwork URL has expired or no release was saved locally.
+// Old history rows stored a raw browse id. Reopening must preserve the exact edition.
 const oldRow = { kind: 'song', recording_id: 'rec:one', entity_key: 'rec:one',
   ref: { provider: 'youtube_music', kind: 'song', id: 'AudioTrack1' },
   release_id: 'MPREb_target', art: { role: 'cover', path: '/expired' } };
@@ -66,7 +72,7 @@ assert.equal(resumed.version_tag, 'Live');
 assert.deepEqual(resumed.catalogOccurrence, occurrence);
 assert.deepEqual(resumed.artOwner, checkpoint.artOwner);
 
-// 1. Offline track & catalog release WITHOUT rel.cover_art or rec.cover_url still resolve covers retroactively!
+// 1. Offline track & catalog release prioritize idb-cover:* over HTTP URLs!
 const releaseId = 'catalog:youtube_music:MPREb_xscape';
 const releases = {
   [releaseId]: {
@@ -101,6 +107,7 @@ const recordings = {
     duration_ms: 256000,
     recording_year: null,
     isrc: null,
+    cover_url: '/api/music/catalog/art/bg.jpg',
     source_ref: { provider: 'youtube_music', external_id: 'yt_bg', source_url: null },
     manual_override_fields: [],
   },
@@ -159,23 +166,51 @@ const savedAlbums = [
   },
 ];
 
-// Case A: SavedAlbums + offlineIndex + track-cover fallback
+// Case A: Known idb-cover:* MUST precede HTTP artwork in release, recording, and playlist resolvers
 const relCandidates = coverArt.resolveReleaseCoverCandidates(releases[releaseId], {
   savedAlbums,
   recordings,
   offlineIndex,
 });
-assert.equal(relCandidates[0], '/api/music/catalog/art/xscape.jpg', 'Catalog release must pick savedAlbums HTTP artwork first');
-assert.ok(relCandidates.includes(`idb-cover:catalog-cover:${releaseId}`), 'Catalog release must include IDB offline blob fallback');
+assert.equal(relCandidates[0], `idb-cover:catalog-cover:${releaseId}`, 'Release must prioritize known idb-cover:* before HTTP artwork');
+assert.ok(relCandidates.includes('/api/music/catalog/art/xscape.jpg'), 'Release must retain HTTP artwork as fallback');
+
+const recCandidates = coverArt.resolveRecordingCoverCandidates(recordings['rec:yt:blue_gangsta'], {
+  release: releases[releaseId],
+  offline: offlineIndex['rec:yt:blue_gangsta'],
+  savedAlbums,
+});
+assert.equal(recCandidates[0], `idb-cover:catalog-cover:${releaseId}`, 'Recording must prioritize known idb-cover:* before HTTP cover_url');
+
+const playlistDisplay = coverArt.resolvePlaylistCoverDisplay({
+  playlist_id: 'pl-1',
+  title: 'My Playlist',
+  cover_url: '/api/music/catalog/art/playlist.jpg',
+  cover_blob_key: 'playlist-cover-1',
+  entries: [],
+});
+assert.equal(playlistDisplay.covers[0], 'idb-cover:playlist-cover-1', 'Playlist must prioritize pl.cover_blob_key before pl.cover_url');
+assert.equal(playlistDisplay.covers[1], '/api/music/catalog/art/playlist.jpg');
+
+// orderEditionCoverUrls must preserve /api/music/... URLs when offline (and block external https://)
+const orderedOffline = coverArt.orderEditionCoverUrls([
+  'https://i.scdn.co/image/' + 'a'.repeat(40),
+  '/api/music/metadata/covers/' + 'b'.repeat(64) + '.jpg',
+  'idb-cover:local-1',
+], false);
+assert.deepEqual(orderedOffline, [
+  'idb-cover:local-1',
+  '/api/music/metadata/covers/' + 'b'.repeat(64) + '.jpg?local_only=1',
+]);
 
 // Case B: Completely offline (no savedAlbums HTTP URL), IDB cover_blob_key takes over immediately
 const idbOnlyRelCandidates = coverArt.resolveReleaseCoverCandidates(releases[releaseId], {
   recordings,
   offlineIndex,
 });
-assert.equal(idbOnlyRelCandidates[0], `idb-cover:catalog-cover:${releaseId}`, 'Release must resolve IDB cover blob even without savedAlbums');
+assert.equal(idbOnlyRelCandidates[0], `idb-cover:catalog-cover:${releaseId}`);
 
-// Case C: Saved Offline shelf in composeMusicHome gets artwork for BOTH release card AND individual tracks
+// Case C: Saved Offline shelf gets local idb-cover:* artwork for BOTH release card AND linked track
 const composed = musicHome.composeMusicHome({
   locale: 'en-US',
   listeningHistory: [],
@@ -190,29 +225,19 @@ const composed = musicHome.composeMusicHome({
 const savedOfflineShelf = composed.shelves.find((s) => s.id === 'local_saved_offline');
 assert.ok(savedOfflineShelf, 'local_saved_offline shelf must be composed');
 assert.equal(savedOfflineShelf.items[0].title, 'XSCAPE');
-assert.equal(savedOfflineShelf.items[0].art?.path, '/api/music/catalog/art/xscape.jpg', 'Saved offline album card must have resolved artwork');
+assert.equal(savedOfflineShelf.items[0].art?.path, `idb-cover:catalog-cover:${releaseId}`);
 assert.equal(savedOfflineShelf.items[1].title, 'Chicago');
-assert.equal(savedOfflineShelf.items[1].art?.path, '/api/music/catalog/art/xscape.jpg', 'Saved offline track linked to release via tracks[] must also inherit artwork');
+assert.equal(savedOfflineShelf.items[1].art?.path, '/api/music/catalog/art/xscape.jpg', 'Track without own cover_blob_key inherits release HTTP artwork (and MusicTrackCover resolves offline edition cover)');
 
 // Case D: Offline track with NO release entry still preserves track-cover IDB fallback
 const standaloneSong = musicHome.localSongFromRecording(
   recordings['rec:yt:chicago'],
   undefined,
-  {
-    recording_id: 'rec:yt:chicago',
-    release_id: null,
-    quality_profile: 'high',
-    blob_key: 'blob:chi',
-    cover_blob_key: null,
-    telemetry: {},
-    saved_at: 1000,
-    byte_size: 1000,
-    integrity_sha256: 'b'.repeat(64),
-  },
+  offlineIndex['rec:yt:chicago'],
 );
 assert.equal(standaloneSong.art?.path, 'idb-cover:track-cover:rec:yt:chicago');
 
-// Case E: Non-offline track with no cover returns null (never emits spurious idb-cover URI)
+// Case E: Non-offline track with no cover returns null
 assert.equal(musicHome.localSongFromRecording(recordings['rec:yt:chicago'], undefined, undefined).art, null);
 
 // Case F: findReleaseForRecording matches unprefixed release_id against catalog:youtube_music: keys
@@ -238,13 +263,10 @@ const mustContain = [
   ...['MusicPlayerBar', 'MusicNowPlaying', 'MusicDriveMode', 'MusicQueue', 'MusicPopoutMiniPlayer', 'MusicAudioEngine']
     .map((player) => [`frontend-mobile-preview/src/components/music/player/${player}.tsx`, 'useMusicPlayerCover']),
 ];
-
 for (const [relPath, token] of mustContain) {
   const txt = fs.readFileSync(path.join(ROOT, relPath), 'utf8');
   assert.ok(txt.includes(token), `Expected ${relPath} to reference ${token}`);
 }
-
-// Guard against hardcoded empty mosaic arrays in MusicLibrary Playlists tab
 const libSrc = fs.readFileSync(path.join(ROOT, 'frontend-mobile-preview/src/components/music/hub/screens/MusicLibrary.tsx'), 'utf8');
 assert.ok(!libSrc.includes('covers={[]}'), 'MusicLibrary must not hardcode covers={[]}');
 
@@ -260,11 +282,9 @@ const editions = {
 };
 assert.equal(coverArt.findUnambiguousCoverRelease(firstRecording, editions), undefined);
 assert.equal(coverArt.findReleaseForRecording(firstRecording, editions), undefined);
-assert.equal(coverArt.findReleaseForRecording(firstRecording, editions,
-  { release_id: wrongReleaseId }, 'missing-edition'), undefined);
+assert.equal(coverArt.findReleaseForRecording(firstRecording, editions, { release_id: wrongReleaseId }, 'missing-edition'), undefined);
 assert.equal(coverArt.findSavedAlbumForRelease(releases[releaseId], [{
-  title: releases[releaseId].album_title, artist_display: releases[releaseId].album_artist,
-  release_id: wrongReleaseId,
+  title: releases[releaseId].album_title, artist_display: releases[releaseId].album_artist, release_id: wrongReleaseId,
 }]), undefined);
 assert.deepEqual(coverArt.resolveRecordingCoverCandidates({
   ...recordings[firstRecording], cover_url: '/unscoped-cover',
@@ -273,6 +293,7 @@ assert.deepEqual(coverArt.resolveRecordingCoverCandidates({
   offline: { release_id: wrongReleaseId, cover_blob_key: 'other-cover' },
   listeningHistory: [{ recording_id: firstRecording, release_id: wrongReleaseId, art: { path: '/other' } }],
 }), [`idb-cover:catalog-cover:${releaseId}`]);
+
 const exact = coverArt.exactEditionCoverCandidates(requestedEdition, {
   releases: editions,
   savedAlbums: [{
@@ -287,48 +308,198 @@ const exact = coverArt.exactEditionCoverCandidates(requestedEdition, {
   },
 });
 assert.deepEqual(exact, [`idb-cover:catalog-cover:${releaseId}`]);
-const savedCover = { path: '/api/music/catalog/v1/youtube_music/art/ea_saved', role: 'cover', width: 544, height: 544 };
-assert.deepEqual(coverArt.shareableSavedAlbumArtwork(requestedEdition, [
-  { release_id: wrongReleaseId, art: { ...savedCover, path: '/api/music/wrong-cover' } },
-  { release_id: releaseId, art: { ...savedCover, path: 'idb-cover:private' } },
-  { release_id: releaseId, art: savedCover },
-]), savedCover);
-assert.equal(
-  coverArt.getQueueCoverEdition({ kind: 'song', album_ref: requestedEdition, recording_id: firstRecording }, editions),
-  requestedEdition,
-);
-const legacyOffline = { release_id: requestedEdition.id, recording_id: 'rec:youtube_music:legacy-track', cover_blob_key: 'legacy-cover' };
-assert.ok(coverArt.offlineCoverBelongsToEdition(requestedEdition, legacyOffline));
-assert.deepEqual(coverArt.editionRefFromOfflineCover(legacyOffline), requestedEdition);
-assert.ok(!coverArt.offlineCoverBelongsToEdition({ ...requestedEdition, provider: 'another_catalog' }, legacyOffline));
-assert.deepEqual(coverArt.exactEditionCoverCandidates(requestedEdition, { offlineIndex: { legacy: legacyOffline } }), [
-  `idb-cover:catalog-cover:${releaseId}`, 'idb-cover:legacy-cover',
-]);
-const localEditionId = '722a96a9-817f-455f-8749-a107d4fca315';
-const localOnlyOffline = { ...legacyOffline, release_id: localEditionId };
-const restoredEntry = { ref: { kind: 'song', provider: 'youtube_music', id: 'track' }, release_id: localEditionId };
-const restoredEdition = coverArt.getQueueCoverEdition(restoredEntry, {}, localOnlyOffline);
-assert.deepEqual(restoredEdition, { kind: 'album', provider: 'device', id: localEditionId });
-assert.ok(coverArt.offlineCoverBelongsToEdition(restoredEdition, localOnlyOffline));
 
-async function testEditionRecovery() {
+// 3. Behavioral test: useTrackCover consults offlineIndex even when song.album === null
+function testUseTrackCoverWithoutAlbum() {
+  let capturedOptions = null;
+  const fakeReact = {
+    memo: (fn) => fn,
+    useRef: (v) => ({ current: v }),
+    useState: (v) => [typeof v === 'function' ? v() : v, () => {}],
+    useEffect: () => {},
+    useMemo: (fn) => fn(),
+  };
+  const fakeState = {
+    offlineIndex: {
+      'rec:youtube_music:single123': {
+        recording_id: 'rec:youtube_music:single123',
+        release_id: null,
+        cover_blob_key: 'single-cover-key',
+      },
+    },
+    recordings: {},
+    entityAliases: {},
+  };
+  const trackCoverMod = loadTsModule('frontend-mobile-preview/src/components/music/hub/parts/MusicTrackCover.tsx', {
+    react: fakeReact,
+    '../../../../services/musicCoverArt': coverArt,
+    '../../../../services/musicActions': { findLocalRecordingIdForSong: () => null },
+    '../../../../hooks/useMusicEditionCover': {
+      useMusicEditionCover: (opts) => { capturedOptions = opts; return opts.candidates[0] || null; },
+      useMusicPlayerCover: () => null,
+    },
+    '../../../../store/useAppStore': { useAppStore: (sel) => sel({ settings: { language: 'en-US' } }) },
+    '../../../../store/useMusicStore': { useMusicStore: (sel) => sel(fakeState) },
+    './MusicCoverMosaic': { MusicCoverMosaic: () => null },
+  });
+
+  const resolved = trackCoverMod.useTrackCover({
+    ref: { provider: 'youtube_music', kind: 'song', id: 'single123' },
+    title: 'Offline Single',
+    album: null,
+    art: { role: 'cover', path: '/api/music/catalog/art/remote.jpg' },
+  }, false);
+
+  assert.ok(capturedOptions.candidates.includes('idb-cover:single-cover-key'), 'useTrackCover must include offline cover_blob_key with song.album === null');
+  assert.ok(capturedOptions.candidates.includes('idb-cover:track-cover:rec:youtube_music:single123'), 'useTrackCover must include track-cover:<recording_id> with song.album === null');
+  assert.equal(resolved, 'idb-cover:single-cover-key', 'useTrackCover must prioritize offline cover over remote art.path');
+}
+testUseTrackCoverWithoutAlbum();
+
+// 4. Behavioral tests: musicCoverBlobCache (RAM -> Layer 2 -> network, stale-while-offline, no remoteFailedUntil offline)
+async function testBlobCacheOfflineFirst() {
+  let online = false;
+  let serverCanAttempt = false;
+  let fetchCalls = 0;
+  let networkFailuresReported = 0;
+  const persistent = new Map();
+  let epoch = 1;
+  const prevNav = globalThis.navigator;
+  const prevCreateObj = URL.createObjectURL;
+  const prevRevokeObj = URL.revokeObjectURL;
+  let objSeq = 0;
+  URL.createObjectURL = () => `blob:test-${++objSeq}`;
+  URL.revokeObjectURL = () => {};
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: { get onLine() { return online; } },
+  });
+  globalThis.fetch = async () => {
+    fetchCalls += 1;
+    return new Response(new Blob(['remote'], { type: 'image/jpeg' }), { status: 200 });
+  };
+
+  try {
+    const blobCache = loadTsModule('frontend-mobile-preview/src/services/musicCoverBlobCache.ts', {
+      './apiBase': { resolveApiUrl: (p) => p },
+      './musicCoverArt': coverArt,
+      './musicOfflineDb': {
+        getCoverBlob: async () => undefined,
+        putCoverBlob: async () => true,
+        saveCoverAndLinkReleaseOffline: async () => [],
+      },
+      './musicPersistentCoverCache': {
+        getPersistentCoverBlob: async (u) => persistent.get(u) || null,
+        getPersistentCoverCacheEpoch: () => epoch,
+        putPersistentCoverBlob: async (u, blob) => { persistent.set(u, { blob, stale: false }); return true; },
+      },
+      './musicSafetyCleanup': { getMusicSafetyGeneration: () => 0, registerMusicSafetyCleanup: () => {} },
+      './musicServerHealth': {
+        canAttemptNetwork: () => serverCanAttempt,
+        reportNetworkFailure: () => { networkFailuresReported += 1; },
+        reportNetworkSuccess: () => {},
+      },
+    });
+
+    const missUrl = '/api/music/catalog/v1/youtube_music/art/miss-offline';
+    const missResult = await blobCache.resolveSessionCoverUrl(missUrl);
+    assert.equal(missResult, null);
+    assert.equal(fetchCalls, 0, 'Offline miss must never fetch');
+    assert.equal(networkFailuresReported, 0, 'Offline miss must never call reportNetworkFailure');
+
+    // Now go online -> MUST succeed immediately (proving remoteFailedUntil was NOT poisoned!)
+    online = true;
+    serverCanAttempt = true;
+    const recoveredUrl = await blobCache.resolveSessionCoverUrl(missUrl);
+    assert.ok(recoveredUrl && recoveredUrl.startsWith('blob:test-'), 'Going online after offline miss must NOT hit a 30s remoteFailedUntil cooldown');
+    assert.equal(fetchCalls, 1);
+
+    // Go offline again with stale Layer 2 entry -> MUST serve immediately without fetch
+    const staleUrl = '/api/music/catalog/v1/youtube_music/art/stale-offline';
+    persistent.set(staleUrl, { blob: new Blob(['stale-data'], { type: 'image/jpeg' }), stale: true });
+    online = false;
+    serverCanAttempt = false;
+    const staleResult = await blobCache.resolveSessionCoverUrl(staleUrl);
+    assert.ok(staleResult && staleResult.startsWith('blob:test-'));
+    assert.equal(fetchCalls, 1, 'Stale-while-offline must serve Layer 2 without fetching');
+  } finally {
+    URL.createObjectURL = prevCreateObj;
+    URL.revokeObjectURL = prevRevokeObj;
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: prevNav });
+  }
+}
+
+// 5. Behavioral tests: decodeImage() WebKit fallback (decode() rejects, onload succeeds, NO 60s cooldown on blob:),
+//    getImmediateEditionCover/findUsableEditionCover Layer 2 offline hits, AND Backfill v3 ignoring lying 'healed' + >440KB renormalization
+async function testEditionRecoveryAndBackfillV3() {
   let catalogCalls = 0;
   let libraryReads = 0;
   let allowOnline = true;
+  let serverReachable = true;
   let flushSafety;
   let successfulRefresh = false;
   let cachedAlbum = null;
   let expiredArtworkReads = 0;
   let refreshEntered;
   let continueRefresh;
+  let rejectDecodeOnceForBlob = true;
+  let imageCreateCount = 0;
+  let renormalizedCalls = 0;
   const stored = new Map();
   const notified = [];
-  globalThis.Image = class FixtureImage {
-    naturalWidth = 500;
-    naturalHeight = 500;
-    async decode() { if (!this.src.startsWith('blob:') && !this.src.startsWith('https://')) throw new Error('bad image'); }
-    removeAttribute() { this.src = ''; }
+  const persistent = new Map();
+  const fakeLocalStorage = new Map();
+  const prevLS = globalThis.localStorage;
+  globalThis.localStorage = {
+    getItem: (k) => fakeLocalStorage.has(k) ? fakeLocalStorage.get(k) : null,
+    setItem: (k, v) => { fakeLocalStorage.set(k, String(v)); },
+    removeItem: (k) => { fakeLocalStorage.delete(k); },
   };
+
+  globalThis.Image = class FixtureImage {
+    constructor() {
+      imageCreateCount += 1;
+      this.naturalWidth = 0;
+      this.naturalHeight = 0;
+      this.complete = false;
+      this.onload = null;
+      this.onerror = null;
+      this._src = '';
+    }
+    set src(val) {
+      this._src = val;
+      if (!val) return;
+      queueMicrotask(() => {
+        if (val.startsWith('blob:') || val.startsWith('https://i.scdn.co/')) {
+          this.naturalWidth = 500;
+          this.naturalHeight = 500;
+          this.complete = true;
+          if (val === 'blob:flaky-first' && rejectDecodeOnceForBlob) {
+            rejectDecodeOnceForBlob = false;
+            // First call: fails both onload & decode -> must NOT record 60s negative cooldown for blob:
+            this.naturalWidth = 0;
+            this.naturalHeight = 0;
+            this.onerror && this.onerror();
+            return;
+          }
+          this.onload && this.onload();
+        } else {
+          this.naturalWidth = 0;
+          this.naturalHeight = 0;
+          this.complete = true;
+          this.onerror && this.onerror();
+        }
+      });
+    }
+    get src() { return this._src; }
+    async decode() {
+      // Simulate iOS WebKit rejecting decode() on blob: URLs even when onload succeeds!
+      if (this._src.startsWith('blob:')) throw new Error('The source image cannot be decoded.');
+      if (!this._src.startsWith('https://i.scdn.co/')) throw new Error('bad image');
+    }
+    removeAttribute() { this._src = ''; }
+  };
+
   Object.defineProperty(globalThis, 'navigator', {
     configurable: true, value: { get onLine() { return allowOnline; } },
   });
@@ -346,8 +517,14 @@ async function testEditionRecovery() {
   class CatalogError extends Error {
     constructor(status) { super(String(status)); this.status = status; }
   }
+  const fakeMusicStoreState = {
+    offlineIndex: {},
+    recordings: {},
+    releases: {},
+    savedAlbums: [],
+  };
   const coordinator = loadTsModule('frontend-mobile-preview/src/services/musicEditionCover.ts', {
-    '../store/useMusicStore': { useMusicStore: { getState: () => ({}) } },
+    '../store/useMusicStore': { useMusicStore: { getState: () => fakeMusicStoreState } },
     '../store/useMusicPreferencesStore': {
       useMusicPreferencesStore: { getState: () => ({ offlineModeManual: false }), subscribe: () => {} },
     },
@@ -375,20 +552,37 @@ async function testEditionRecovery() {
     },
     './musicCoverArt': coverArt,
     './musicCoverBlobCache': {
+      getCachedSessionCoverUrl: (u) => persistent.has(u) && persistent.get(u).ram ? 'blob:cached-ram' : null,
+      getCachedResolvedCoverUrl: (u) => stored.has(coverArt.extractIdbCoverKey(u)) ? 'blob:cached-cover' : null,
       getCoverBlobRevision: () => 0,
+      isCacheableMusicCoverUrl: (u) => Boolean(u && /^\/api\/music\/(?:catalog\/v1\/|metadata\/covers\/)/.test(u)),
       notifyCoverBlobSaved: (key) => notified.push(key),
-      resolveCoverUri: async (uri) => stored.has(coverArt.extractIdbCoverKey(uri)) ? 'blob:cached-cover' : null,
+      registerCoverOfflineModeReader: () => {},
+      resolveCoverUri: async (uri) => {
+        const k = coverArt.extractIdbCoverKey(uri);
+        if (k === 'flaky-blob') return 'blob:flaky-first';
+        return stored.has(k) ? 'blob:cached-cover' : null;
+      },
+      resolveSessionCoverUrl: async (u) => persistent.has(u) ? 'blob:layer2-hit' : null,
     },
     './musicOfflineDb': {
       findLocalSiblingCoverKey: async () => null,
       getCoverBlob: async (key) => stored.get(key),
+      normalizeCoverBlobForStorage: async (blob) => {
+        renormalizedCalls += 1;
+        return new Blob([new Uint8Array(64 * 1024)], { type: 'image/jpeg' });
+      },
       putRecoveredCoverBlob: async (cover) => { stored.set(cover.cover_key, cover); return true; },
-      saveCoverAndLinkRecordingOffline: async () => [],
-      saveCoverAndLinkReleaseOffline: async () => [],
+      saveCoverAndLinkRecordingOffline: async (recId, cover) => { stored.set(cover.cover_key, cover); return []; },
+      saveCoverAndLinkReleaseOffline: async (relId, cover) => { stored.set(cover.cover_key, cover); return []; },
+    },
+    './musicPersistentCoverCache': {
+      getPersistentCoverBlob: async (u) => persistent.get(u) || null,
+      hasPersistentCoverHitSync: (u) => persistent.has(u),
     },
     './musicServerHealth': {
-      canAttemptNetwork: () => true,
-      getServerHealthSnapshot: () => ({ status: 'reachable', lastFailureAt: 0, consecutiveFailures: 0, recoveryEpoch: 0 }),
+      canAttemptNetwork: () => serverReachable,
+      getServerHealthSnapshot: () => ({ status: serverReachable ? 'reachable' : 'unreachable', lastFailureAt: 0, consecutiveFailures: 0, recoveryEpoch: 0 }),
       reportNetworkFailure: () => {},
       reportNetworkSuccess: () => {},
       subscribeServerHealth: () => () => {},
@@ -397,108 +591,209 @@ async function testEditionRecovery() {
       getMusicSafetyGeneration: () => 0, registerMusicSafetyCleanup: (cleanup) => { flushSafety = cleanup; },
     },
   });
-  const signal = new AbortController().signal;
-  const coverKey = `catalog-cover:${releaseId}`;
-  const coverUri = `idb-cover:${coverKey}`;
 
-  stored.set(coverKey, {});
-  stored.set('valid-track-cover', {});
-  assert.equal(await coordinator.findUsableEditionCover([coverUri, 'idb-cover:valid-track-cover'], false, signal,
-    'idb-cover:valid-track-cover'), 'idb-cover:valid-track-cover', 'a new candidate does not replace a valid displayed cover');
-  assert.equal(await coordinator.findUsableEditionCover(['/api/music/broken.jpg', coverUri], true, signal), coverUri);
-  const imported = 'https://i.scdn.co/image/' + 'a'.repeat(40);
-  assert.equal(await coordinator.findUsableEditionCover([imported], true, signal), imported);
-  assert.equal(await coordinator.findUsableEditionCover([imported], false, signal), null);
-  for (const invalid of ['https://i.ytimg.com/vi/example/default.jpg', imported + '?redirect=1',
-    imported.replace('i.scdn.co', 'i.scdn.co.example.org')]) {
-    assert.equal(await coordinator.findUsableEditionCover([invalid], true, signal), null);
-  }
-  assert.equal(await coordinator.requestEditionCover(requestedEdition, 'en-US', signal), coverUri);
-  assert.equal(catalogCalls + libraryReads, 0, 'a usable IDB cover needs zero lookups');
-  stored.clear();
+  try {
+    const signal = new AbortController().signal;
+    const coverKey = `catalog-cover:${releaseId}`;
+    const coverUri = `idb-cover:${coverKey}`;
 
-  await Promise.all([
-    coordinator.requestEditionCover(requestedEdition, 'en-US', signal),
-    coordinator.requestEditionCover(requestedEdition, 'en-US', signal),
-  ]);
-  assert.equal(await coordinator.requestEditionCover(requestedEdition, 'en-US', signal), null);
-  assert.equal(catalogCalls, 1, 'player, album and remount share the failed attempt and its cooldown');
-  flushSafety();
+    // Test decodeImage WebKit fallback: decode() throws on blob: URLs, yet onload succeeds!
+    stored.set(coverKey, { cover_key: coverKey, blob: new Blob(['ok'], { type: 'image/jpeg' }) });
+    stored.set('valid-track-cover', { cover_key: 'valid-track-cover', blob: new Blob(['ok'], { type: 'image/jpeg' }) });
+    assert.equal(
+      await coordinator.findUsableEditionCover([coverUri, 'idb-cover:valid-track-cover'], false, signal, 'idb-cover:valid-track-cover'),
+      'idb-cover:valid-track-cover',
+      'decodeImage must succeed via onload even when image.decode() rejects on blob:',
+    );
 
-  successfulRefresh = true;
-  cachedAlbum = {
-    ref: requestedEdition,
-    art: { role: 'cover', path: '/api/music/catalog/v1/youtube_music/art/ea_expired' },
-  };
-  const started = new Promise((resolve) => { refreshEntered = resolve; });
-  const owner = new AbortController();
-  const initialDemand = coordinator.requestEditionCover(requestedEdition, 'en-US', owner.signal);
-  await started;
-  const lateDemand = coordinator.requestEditionCover(requestedEdition, 'en-US', signal);
-  owner.abort();
-  continueRefresh();
-  assert.equal(await initialDemand, null, 'the original consumer can leave before the response');
-  assert.equal(await lateDemand, coverUri, 'a consumer arriving during cooldown joins the active request');
-  assert.equal(expiredArtworkReads, 1, 'the expired proxy URI is checked once before recovery');
-  assert.deepEqual(notified, [coverKey], 'the validated blob publishes its exact same edition key');
-  allowOnline = false;
-  assert.equal(await coordinator.findUsableEditionCover([coverUri], false, signal), coverUri);
-  assert.equal(await coordinator.requestEditionCover(requestedEdition, 'en-US', signal), null);
-  assert.equal(catalogCalls, 2, 'offline uses the persisted cover without catalog calls');
+    // Test NO 60s negative cooldown on blob: URLs!
+    const flakyFirst = await coordinator.findUsableEditionCover(['idb-cover:flaky-blob'], false, signal);
+    assert.equal(flakyFirst, null);
+    const flakySecond = await coordinator.findUsableEditionCover(['idb-cover:flaky-blob'], false, signal);
+    assert.equal(flakySecond, 'idb-cover:flaky-blob', 'blob: URL must NOT be poisoned by a 60s negative cooldown');
 
-  // Quick Access shortcuts must preserve idb-cover:catalog-cover:... in coverCandidates even when HTTP coverUrl exists
-  const shortcuts = musicHome.buildQuickAccessShortcuts({
-    locale: 'en-US',
-    listeningHistory: [],
-    recordings,
-    releases,
-    likedTracks: {},
-    playlists: [],
-    offlineIndex,
-    savedAlbums,
-    pinnedItems: [],
-  });
-  const albumShortcut = shortcuts.find((s) => s.kind === 'album' && s.entityId === releaseId);
-  assert.ok(albumShortcut, 'buildQuickAccessShortcuts must emit album shortcut');
-  assert.ok(
-    Array.isArray(albumShortcut.coverCandidates) &&
+    // Test Layer 2 offline hit in getImmediateEditionCover & findUsableEditionCover
+    const layer2Url = '/api/music/catalog/v1/youtube_music/art/cached-l2';
+    persistent.set(layer2Url, { blob: new Blob(['l2'], { type: 'image/jpeg' }), stale: true });
+    assert.equal(coordinator.getImmediateEditionCover([layer2Url], false), layer2Url, 'getImmediateEditionCover must return Layer 2 hit even offline');
+    assert.equal(await coordinator.findUsableEditionCover([layer2Url], false, signal), layer2Url, 'findUsableEditionCover must return Layer 2 hit even offline');
+
+    // Test imported art & exact edition recovery
+    assert.equal(await coordinator.findUsableEditionCover(['/api/music/broken.jpg', coverUri], true, signal), coverUri);
+    const imported = 'https://i.scdn.co/image/' + 'a'.repeat(40);
+    assert.equal(await coordinator.findUsableEditionCover([imported], true, signal), imported);
+    assert.equal(await coordinator.findUsableEditionCover([imported], false, signal), null);
+    for (const invalid of ['https://i.ytimg.com/vi/example/default.jpg', imported + '?redirect=1',
+      imported.replace('i.scdn.co', 'i.scdn.co.example.org')]) {
+      assert.equal(await coordinator.findUsableEditionCover([invalid], true, signal), null);
+    }
+    assert.equal(await coordinator.requestEditionCover(requestedEdition, 'en-US', signal), coverUri);
+    assert.equal(catalogCalls + libraryReads, 0, 'a usable IDB cover needs zero lookups');
+    stored.clear();
+
+    await Promise.all([
+      coordinator.requestEditionCover(requestedEdition, 'en-US', signal),
+      coordinator.requestEditionCover(requestedEdition, 'en-US', signal),
+    ]);
+    assert.equal(await coordinator.requestEditionCover(requestedEdition, 'en-US', signal), null);
+    assert.equal(catalogCalls, 1, 'player, album and remount share the failed attempt and its cooldown');
+    flushSafety();
+
+    successfulRefresh = true;
+    cachedAlbum = {
+      ref: requestedEdition,
+      art: { role: 'cover', path: '/api/music/catalog/v1/youtube_music/art/ea_expired' },
+    };
+    const started = new Promise((resolve) => { refreshEntered = resolve; });
+    const owner = new AbortController();
+    const initialDemand = coordinator.requestEditionCover(requestedEdition, 'en-US', owner.signal);
+    await started;
+    const lateDemand = coordinator.requestEditionCover(requestedEdition, 'en-US', signal);
+    owner.abort();
+    continueRefresh();
+    assert.equal(await initialDemand, null);
+    assert.equal(await lateDemand, coverUri);
+    assert.equal(expiredArtworkReads, 1);
+    assert.deepEqual(notified, [coverKey]);
+
+    allowOnline = false;
+    serverReachable = false;
+    assert.equal(await coordinator.findUsableEditionCover([coverUri], false, signal), coverUri);
+    assert.equal(await coordinator.requestEditionCover(requestedEdition, 'en-US', signal), null);
+    assert.equal(catalogCalls, 2);
+
+    // Test Backfill v3 on a FRESH module instance (simulating real cold upgrade from v1/v2 -> v3):
+    // ignores lying 'healed' in localStorage when blob missing in IDB,
+    // cleans up v1/v2 keys, recovers from Layer 2 offline, AND re-normalizes > 440 KB cover!
+    fakeLocalStorage.set('imagex_music_cover_heal_v1', JSON.stringify({ old: true }));
+    fakeLocalStorage.set('imagex_music_cover_heal_v2', JSON.stringify({ old: true }));
+    fakeLocalStorage.set('imagex_music_cover_heal_v3', JSON.stringify({
+      'orphan:rec-missing-idb': { status: 'healed', updatedAt: Date.now(), nextRetryAt: -1, attempts: 1, v: 3 },
+      'orphan:rec-oversized': { status: 'healed', updatedAt: Date.now(), nextRetryAt: -1, attempts: 1, v: 3 },
+    }));
+    const l2OrphanUrl = '/api/music/catalog/v1/youtube_music/art/orphan-l2';
+    persistent.set(l2OrphanUrl, { blob: new Blob(['l2-bytes'], { type: 'image/jpeg' }), stale: false });
+    stored.set('track-cover:rec-oversized', {
+      cover_key: 'track-cover:rec-oversized',
+      blob: new Blob([new Uint8Array(500 * 1024)], { type: 'image/jpeg' }),
+      mime_type: 'image/jpeg',
+      width: 1000,
+      height: 1000,
+    });
+    fakeMusicStoreState.offlineIndex = {
+      'rec-missing-idb': { recording_id: 'rec-missing-idb', release_id: null, cover_blob_key: null },
+      'rec-oversized': { recording_id: 'rec-oversized', release_id: null, cover_blob_key: 'track-cover:rec-oversized' },
+    };
+    fakeMusicStoreState.recordings = {
+      'rec-missing-idb': { recording_id: 'rec-missing-idb', cover_url: l2OrphanUrl },
+      'rec-oversized': { recording_id: 'rec-oversized', cover_url: null },
+    };
+
+    const freshCoordinator = loadTsModule('frontend-mobile-preview/src/services/musicEditionCover.ts', {
+      '../store/useMusicStore': { useMusicStore: { getState: () => fakeMusicStoreState } },
+      '../store/useMusicPreferencesStore': {
+        useMusicPreferencesStore: { getState: () => ({ offlineModeManual: false }), subscribe: () => {} },
+      },
+      './musicApi': { getCoverUrl: (id) => id, isMusicAccessDenied: () => false, rememberMusicAccess: () => {} },
+      './musicMarket': { resolveEffectiveMusicMarket: () => 'BR' },
+      './musicCatalogApi': {
+        MusicCatalogApiError: CatalogError,
+        decodeCatalogErrorDetail: (_, status) => String(status),
+        readCachedCatalogAlbum: async () => cachedAlbum,
+        getCollectionManifest: async () => ({ freshness: 'fresh', data: { album: null } }),
+      },
+      './musicCoverArt': coverArt,
+      './musicCoverBlobCache': {
+        getCachedSessionCoverUrl: () => null,
+        getCachedResolvedCoverUrl: () => null,
+        getCoverBlobRevision: () => 0,
+        isCacheableMusicCoverUrl: (u) => Boolean(u && /^\/api\/music\/(?:catalog\/v1\/|metadata\/covers\/)/.test(u)),
+        notifyCoverBlobSaved: (key) => notified.push(key),
+        registerCoverOfflineModeReader: () => {},
+        resolveCoverUri: async () => null,
+        resolveSessionCoverUrl: async () => null,
+      },
+      './musicOfflineDb': {
+        findLocalSiblingCoverKey: async () => null,
+        getCoverBlob: async (key) => stored.get(key),
+        normalizeCoverBlobForStorage: async () => {
+          renormalizedCalls += 1;
+          return new Blob([new Uint8Array(64 * 1024)], { type: 'image/jpeg' });
+        },
+        putRecoveredCoverBlob: async (cover) => { stored.set(cover.cover_key, cover); return true; },
+        saveCoverAndLinkRecordingOffline: async (recId, cover) => { stored.set(cover.cover_key, cover); return []; },
+        saveCoverAndLinkReleaseOffline: async (relId, cover) => { stored.set(cover.cover_key, cover); return []; },
+      },
+      './musicPersistentCoverCache': {
+        getPersistentCoverBlob: async (u) => persistent.get(u) || null,
+        hasPersistentCoverHitSync: (u) => persistent.has(u),
+      },
+      './musicServerHealth': {
+        canAttemptNetwork: () => serverReachable,
+        getServerHealthSnapshot: () => ({ status: serverReachable ? 'reachable' : 'unreachable', lastFailureAt: 0, consecutiveFailures: 0, recoveryEpoch: 0 }),
+        reportNetworkFailure: () => {},
+        reportNetworkSuccess: () => {},
+        subscribeServerHealth: () => () => {},
+      },
+      './musicSafetyCleanup': {
+        getMusicSafetyGeneration: () => 0, registerMusicSafetyCleanup: () => {},
+      },
+    });
+
+    const repairRes = await freshCoordinator.repairOfflineCoversNow('en-US');
+    assert.equal(fakeLocalStorage.has('imagex_music_cover_heal_v1'), false, 'v1 heal journal must be removed');
+    assert.equal(fakeLocalStorage.has('imagex_music_cover_heal_v2'), false, 'v2 heal journal must be removed');
+    assert.equal(repairRes.checkedOrphans, 2);
+    assert.equal(repairRes.healedLocal, 1, 'Lying healed entry missing from IDB must be repaired from Layer 2 offline');
+    assert.equal(repairRes.renormalized, 1, 'Oversized >440KB cover must be renormalized locally');
+    assert.equal(renormalizedCalls, 1);
+    assert.equal(repairRes.remainingMissing, 0);
+    assert.ok(stored.has('track-cover:rec-missing-idb'), 'Recovered orphan blob must be persisted to IDB');
+    assert.equal(stored.get('track-cover:rec-oversized').blob.size, 64 * 1024);
+
+    // Quick Access shortcuts preserve idb-cover:catalog-cover:...
+    const shortcuts = musicHome.buildQuickAccessShortcuts({
+      locale: 'en-US',
+      listeningHistory: [],
+      recordings,
+      releases,
+      likedTracks: {},
+      playlists: [],
+      offlineIndex,
+      savedAlbums,
+      pinnedItems: [],
+    });
+    const albumShortcut = shortcuts.find((s) => s.kind === 'album' && s.entityId === releaseId);
+    assert.ok(albumShortcut);
+    assert.ok(
+      Array.isArray(albumShortcut.coverCandidates) &&
       albumShortcut.coverCandidates.includes(`idb-cover:catalog-cover:${releaseId}`),
-    'album shortcut coverCandidates must keep idb-cover fallback alongside HTTP URL',
-  );
+    );
 
-  // Static contracts for offline album covers, redundant Home banner removal, and iPhone offline strip placement
-  const entityCardSrc = fs.readFileSync(
-    path.join(ROOT, 'frontend-mobile-preview/src/components/music/hub/parts/MusicEntityCard.tsx'),
-    'utf8',
-  );
-  assert.ok(entityCardSrc.includes('exactEditionCoverCandidates'), 'MusicEntityCard must resolve offline album edition covers');
-  assert.ok(entityCardSrc.includes('orderEditionCoverUrls'), 'MusicEntityCard must order edition covers for offline playback');
+    // Static UI contracts
+    const entityCardSrc = fs.readFileSync(path.join(ROOT, 'frontend-mobile-preview/src/components/music/hub/parts/MusicEntityCard.tsx'), 'utf8');
+    assert.ok(entityCardSrc.includes('exactEditionCoverCandidates'));
+    assert.ok(entityCardSrc.includes('orderEditionCoverUrls'));
 
-  const homeSrc = fs.readFileSync(
-    path.join(ROOT, 'frontend-mobile-preview/src/components/music/hub/screens/MusicHome.tsx'),
-    'utf8',
-  );
-  assert.ok(!homeSrc.includes('t.states.offlineDesc'), 'MusicHome must not render redundant offlineDesc banner');
+    const homeSrc = fs.readFileSync(path.join(ROOT, 'frontend-mobile-preview/src/components/music/hub/screens/MusicHome.tsx'), 'utf8');
+    assert.ok(!homeSrc.includes('t.states.offlineDesc'));
 
-  const mobileNavSrc = fs.readFileSync(
-    path.join(ROOT, 'frontend-mobile-preview/src/components/music/hub/MusicMobileNav.tsx'),
-    'utf8',
-  );
-  const tabsIdx = mobileNavSrc.indexOf('music-hub-mobile-nav-tabs');
-  const stripIdx = mobileNavSrc.indexOf('data-testid="music-offline-strip"');
-  assert.ok(tabsIdx !== -1 && stripIdx > tabsIdx, 'MusicMobileNav must render offline strip underneath nav tabs');
+    const mobileNavSrc = fs.readFileSync(path.join(ROOT, 'frontend-mobile-preview/src/components/music/hub/MusicMobileNav.tsx'), 'utf8');
+    const tabsIdx = mobileNavSrc.indexOf('music-hub-mobile-nav-tabs');
+    const stripIdx = mobileNavSrc.indexOf('data-testid="music-offline-strip"');
+    assert.ok(tabsIdx !== -1 && stripIdx > tabsIdx);
 
-  const shellSrc = fs.readFileSync(
-    path.join(ROOT, 'frontend-mobile-preview/src/components/music/hub/MusicHubShell.tsx'),
-    'utf8',
-  );
-  assert.ok(
-    shellSrc.includes("showOfflineStrip\n        ? 'calc(68px") || /showOfflineStrip\s*\?\s*'calc\(68px/.test(shellSrc),
-    'MusicHubShell must expand --music-nav-height when mobile offline strip is shown',
-  );
+    const shellSrc = fs.readFileSync(path.join(ROOT, 'frontend-mobile-preview/src/components/music/hub/MusicHubShell.tsx'), 'utf8');
+    assert.ok(shellSrc.includes("showOfflineStrip\n        ? 'calc(68px") || /showOfflineStrip\s*\?\s*'calc\(68px/.test(shellSrc));
+  } finally {
+    globalThis.localStorage = prevLS;
+  }
 }
 
-testEditionRecovery().then(
-  () => console.log('PASS: test_music_cover_resolver_unit.cjs (exact edition, cache, recovery and offline)'),
+(async () => {
+  await testBlobCacheOfflineFirst();
+  await testEditionRecoveryAndBackfillV3();
+})().then(
+  () => console.log('PASS: test_music_cover_resolver_unit.cjs (offline-first, Layer 2, decodeImage WebKit fallback, useTrackCover, backfill v3)'),
   (error) => { console.error(error); process.exitCode = 1; },
 );

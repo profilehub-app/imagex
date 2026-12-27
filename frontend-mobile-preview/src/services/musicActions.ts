@@ -24,8 +24,20 @@ import {
   getCatalogSongActions,
   downloadCatalogAudio,
 } from './musicCatalogApi';
-import { cacheRemoteCoverBlob } from './musicCoverBlobCache';
-import { putEntityAlias } from './musicOfflineDb';
+import {
+  cacheRemoteCoverBlob,
+  getCachedRemoteCoverBlob,
+  notifyCoverBlobSaved,
+} from './musicCoverBlobCache';
+import { extractIdbCoverKey, isIdbCoverUri } from './musicCoverArt';
+import {
+  getCoverBlob,
+  putCoverBlob,
+  putEntityAlias,
+  saveCoverAndLinkReleaseOffline,
+  sniffImageMime,
+} from './musicOfflineDb';
+import { getPersistentCoverBlob } from './musicPersistentCoverCache';
 
 export interface ResolvedPlaybackTarget {
   source: 'offline_blob' | 'remote_stream';
@@ -156,6 +168,7 @@ export async function saveDiscoveredSongOffline(
     existingRecording?: MusicRecording | null;
     releaseId?: string | null;
     coverKey?: string | null;
+    fallbackCoverKey?: string | null;
     signal?: AbortSignal;
     commitOffline: (
       indexRecord: OfflineIndexRecord,
@@ -241,17 +254,115 @@ export async function saveDiscoveredSongOffline(
         manual_override_fields: [],
       };
 
+  const targetReleaseId = opts.releaseId ?? (song.album ? song.album.id : null);
   let resolvedCoverKey = opts.coverKey ?? null;
-  if (!resolvedCoverKey && song.art?.path && song.art.path.startsWith('/api/music/') && !song.art.path.startsWith('//')) {
-    const cachedCover = await cacheRemoteCoverBlob(song.art.path, `track-cover:${recordingId}`, {
-      signal: opts.signal,
-    }).catch(() => null);
-    if (cachedCover?.coverKey) resolvedCoverKey = cachedCover.coverKey;
+  if (!resolvedCoverKey) {
+    const ownCoverKey = targetReleaseId ? `catalog-cover:${targetReleaseId}` : `track-cover:${recordingId}`;
+    const existingOwn = await getCoverBlob(ownCoverKey).catch(() => undefined);
+    if (existingOwn?.blob) {
+      resolvedCoverKey = ownCoverKey;
+    } else if (targetReleaseId && !targetReleaseId.startsWith('catalog:')) {
+      const prefixedKey = `catalog-cover:catalog:youtube_music:${targetReleaseId}`;
+      const existingPrefixed = await getCoverBlob(prefixedKey).catch(() => undefined);
+      if (existingPrefixed?.blob) {
+        resolvedCoverKey = prefixedKey;
+      }
+    }
+    if (!resolvedCoverKey && targetReleaseId) {
+      const existingTrack = await getCoverBlob(`track-cover:${recordingId}`).catch(() => undefined);
+      if (existingTrack?.blob) {
+        resolvedCoverKey = `track-cover:${recordingId}`;
+      }
+    }
+
+    if (!resolvedCoverKey) {
+      const coverCandidates: string[] = [];
+      const seenCandidates = new Set<string>();
+      const addCandidate = (value: string | null | undefined) => {
+        const cleaned = value?.trim();
+        if (!cleaned || seenCandidates.has(cleaned)) return;
+        seenCandidates.add(cleaned);
+        coverCandidates.push(cleaned);
+      };
+      addCandidate(song.art?.path);
+      addCandidate(existing?.cover_url);
+
+      const persistBlob = async (blob: Blob, key: string): Promise<string | null> => {
+        if (!blob || !blob.size) return null;
+        let mime = (blob.type || '').split(';')[0].trim().toLowerCase();
+        if (mime === 'image/jpg') mime = 'image/jpeg';
+        if (!mime || mime === 'application/octet-stream') {
+          const header = new Uint8Array(await blob.slice(0, 16).arrayBuffer());
+          mime = sniffImageMime(header) || 'image/jpeg';
+        }
+        if (!/^image\/(?:jpeg|png|webp|avif)$/i.test(mime)) return null;
+        const normalizedBlob = blob.type === mime ? blob : new Blob([blob], { type: mime });
+        const payload = {
+          cover_key: key,
+          blob: normalizedBlob,
+          mime_type: mime,
+          width: 0,
+          height: 0,
+        };
+        if (targetReleaseId) {
+          await saveCoverAndLinkReleaseOffline(targetReleaseId, payload);
+        } else {
+          await putCoverBlob(payload);
+        }
+        notifyCoverBlobSaved(key);
+        return key;
+      };
+
+      for (const candidate of coverCandidates) {
+        if (opts.signal?.aborted) break;
+        if (isIdbCoverUri(candidate)) {
+          const sourceKey = extractIdbCoverKey(candidate);
+          if (sourceKey) {
+            const sourceRecord = await getCoverBlob(sourceKey).catch(() => undefined);
+            if (sourceRecord?.blob) {
+              resolvedCoverKey = sourceKey;
+              break;
+            }
+          }
+          continue;
+        }
+        const ramBlob = getCachedRemoteCoverBlob(candidate);
+        if (ramBlob) {
+          const saved = await persistBlob(ramBlob, ownCoverKey).catch(() => null);
+          if (saved) {
+            resolvedCoverKey = saved;
+            break;
+          }
+        }
+        const persistentHit = await getPersistentCoverBlob(candidate).catch(() => null);
+        if (persistentHit?.blob) {
+          const saved = await persistBlob(persistentHit.blob, ownCoverKey).catch(() => null);
+          if (saved) {
+            resolvedCoverKey = saved;
+            break;
+          }
+        }
+        if (candidate.startsWith('/api/music/') && !candidate.startsWith('//')) {
+          const cachedCover = await cacheRemoteCoverBlob(candidate, ownCoverKey, {
+            releaseIdToLink: targetReleaseId,
+            signal: opts.signal,
+          }).catch(() => null);
+          if (cachedCover?.coverKey) {
+            resolvedCoverKey = cachedCover.coverKey;
+            break;
+          }
+        }
+      }
+    }
+
+    if (!resolvedCoverKey && opts.fallbackCoverKey) {
+      resolvedCoverKey = opts.fallbackCoverKey;
+    }
   }
 
   const indexRecord: OfflineIndexRecord = {
     recording_id: recordingId,
-    release_id: opts.releaseId ?? (song.album ? song.album.id : null),
+    release_id: targetReleaseId,
     quality_profile: effectiveQuality,
     blob_key: blobKey,
     cover_blob_key: resolvedCoverKey,

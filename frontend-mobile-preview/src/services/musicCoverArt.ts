@@ -51,10 +51,22 @@ export function artworkFromStoredCover(cover: MusicCoverArt | null | undefined):
   return path ? pickArtworkFromCandidates([path], cover) : null;
 }
 
-export function orderEditionCoverUrls(candidates: string[], allowNetwork: boolean): string[] {
+export function orderEditionCoverUrls(
+  candidates: string[],
+  allowNetwork: boolean,
+  isCachedLocally?: (url: string) => boolean,
+): string[] {
   const local = candidates.filter(isIdbCoverUri);
-  if (!allowNetwork) return local;
-  return dedupeCoverCandidates([...local, ...candidates.filter((url) => !isIdbCoverUri(url)).map((url) => localCoverReadUrl(url) ?? url)]);
+  const nonLocal = candidates
+    .filter((url) => !isIdbCoverUri(url))
+    .map((url) => localCoverReadUrl(url) ?? url);
+  if (allowNetwork) return dedupeCoverCandidates([...local, ...nonLocal]);
+  // Preserve /api/music/... URLs while offline so the resolver can serve RAM / Layer 2
+  // persistent cache hits without hitting the network or setting negative cooldowns.
+  const offlineEligible = nonLocal.filter((url) =>
+    isCachedLocally ? isCachedLocally(url) : url.startsWith('/api/music/'),
+  );
+  return dedupeCoverCandidates([...local, ...offlineEligible]);
 }
 
 export function toIdbCoverUri(coverKey: string | null | undefined): string | null {
@@ -278,18 +290,21 @@ export function resolveReleaseCoverCandidates(
   rel: MusicReleaseEdition,
   ctx?: ReleaseCoverContext,
 ): string[] {
-  const candidates: Array<string | null | undefined> = [];
+  const localIdbFirst: Array<string | null | undefined> = [];
+  const remoteCandidates: Array<string | null | undefined> = [];
+  const speculativeIdbFallback: Array<string | null | undefined> = [];
 
-  // 1. Canonical local cover_art
+  // 1. Canonical local cover_art (HTTP first-class, IDB fallback)
   if (rel.cover_art?.cover_id) {
-    candidates.push(getCoverUrl(rel.cover_art.cover_id));
+    remoteCandidates.push(getCoverUrl(rel.cover_art.cover_id));
+    speculativeIdbFallback.push(toIdbCoverUri(`cover:${rel.cover_art.cover_id}`));
   }
 
-  // 2. Matched SavedAlbumRecord (art.path + cover_blob_key)
+  // 2. Matched SavedAlbumRecord (prioritize saved IDB cover_blob_key over art.path)
   const saved = findSavedAlbumForRelease(rel, ctx?.savedAlbums);
   if (saved) {
-    candidates.push(saved.art?.path);
-    candidates.push(toIdbCoverUri(saved.cover_blob_key));
+    localIdbFirst.push(toIdbCoverUri(saved.cover_blob_key));
+    remoteCandidates.push(saved.art?.path);
   }
 
   // 3. An offline track can also appear in other editions. Require the
@@ -298,7 +313,7 @@ export function resolveReleaseCoverCandidates(
     if (
       off.release_id && matchesReleaseId(off.release_id, rel.release_id)
     ) {
-      candidates.push(toIdbCoverUri(off.cover_blob_key));
+      localIdbFirst.push(toIdbCoverUri(off.cover_blob_key));
     }
   }
 
@@ -307,21 +322,23 @@ export function resolveReleaseCoverCandidates(
     for (const h of ctx.listeningHistory) {
       const matchesRelease = Boolean(h.release_id && matchesReleaseId(h.release_id, rel.release_id));
       if (matchesRelease) {
-        candidates.push(h.art?.path);
-        candidates.push(toIdbCoverUri(h.cover_blob_key));
+        localIdbFirst.push(toIdbCoverUri(h.cover_blob_key));
+        remoteCandidates.push(h.art?.path);
       }
     }
   }
 
-  // 5. Canonical IDB fallback keys (cached cover or catalog-cover)
-  if (rel.cover_art?.cover_id) {
-    candidates.push(toIdbCoverUri(`cover:${rel.cover_art.cover_id}`));
-  }
+  // 5. Canonical speculative IDB fallback key
   if (rel.release_id) {
-    candidates.push(toIdbCoverUri(`catalog-cover:${rel.release_id}`));
+    speculativeIdbFallback.push(toIdbCoverUri(`catalog-cover:${rel.release_id}`));
   }
 
-  return dedupeCoverCandidates(candidates);
+  return dedupeCoverCandidates([
+    ...localIdbFirst,
+    ...remoteCandidates.filter(isIdbCoverUri),
+    ...remoteCandidates.filter((c) => !isIdbCoverUri(c)),
+    ...speculativeIdbFallback,
+  ]);
 }
 
 export interface RecordingCoverContext {
@@ -336,42 +353,55 @@ export function resolveRecordingCoverCandidates(
   rec: MusicRecording,
   ctx?: RecordingCoverContext,
 ): string[] {
-  const candidates: Array<string | null | undefined> = [];
+  const localIdbFirst: Array<string | null | undefined> = [];
+  const remoteCandidates: Array<string | null | undefined> = [];
+  const speculativeIdbFallback: Array<string | null | undefined> = [];
   const target = ctx?.requestedReleaseId || ctx?.release?.release_id || ctx?.offline?.release_id;
   const release = !target || matchesReleaseId(ctx?.release?.release_id, target) ? ctx?.release : undefined;
   const offline = !target || matchesReleaseId(ctx?.offline?.release_id, target) ? ctx?.offline : undefined;
 
-  // 1. Canonical release cover_art
-  if (release?.cover_art?.cover_id) {
-    candidates.push(getCoverUrl(release.cover_art.cover_id));
-  }
-
-  // 2. Recording cover_url
-  if (rec.cover_url && (!target || (release && !ctx?.requestedReleaseId))) {
-    candidates.push(rec.cover_url);
-  }
-
-  // 3. Offline cover_blob_key
+  // 1. Known offline cover_blob_key always takes priority over remote URLs
   if (offline?.cover_blob_key && (!release || (offline.release_id && matchesReleaseId(offline.release_id, release.release_id)))) {
-    candidates.push(toIdbCoverUri(offline.cover_blob_key));
+    localIdbFirst.push(toIdbCoverUri(offline.cover_blob_key));
+  }
+
+  // 2. Canonical release cover_art
+  if (release?.cover_art?.cover_id) {
+    remoteCandidates.push(getCoverUrl(release.cover_art.cover_id));
+  }
+
+  // 3. Recording cover_url
+  if (rec.cover_url && (!target || (release && !ctx?.requestedReleaseId))) {
+    remoteCandidates.push(rec.cover_url);
   }
 
   // 4. Full release candidate resolution when release is attached
   if (release) {
-    candidates.push(...resolveReleaseCoverCandidates(release, {
+    const releaseCandidates = resolveReleaseCoverCandidates(release, {
       savedAlbums: ctx?.savedAlbums,
       listeningHistory: ctx?.listeningHistory,
-    }));
+    });
+    for (const c of releaseCandidates) {
+      if (isIdbCoverUri(c)) {
+        const isSpeculative =
+          c === toIdbCoverUri(release.cover_art?.cover_id ? `cover:${release.cover_art.cover_id}` : null) ||
+          c === toIdbCoverUri(release.release_id ? `catalog-cover:${release.release_id}` : null);
+        if (isSpeculative) speculativeIdbFallback.push(c);
+        else localIdbFirst.push(c);
+      } else {
+        remoteCandidates.push(c);
+      }
+    }
   }
 
   // 5. SavedAlbum + catalog-cover fallback via offline.release_id
   if (target && !release) {
     const saved = findSavedAlbumById(target, ctx?.savedAlbums);
     if (saved) {
-      candidates.push(saved.art?.path);
-      candidates.push(toIdbCoverUri(saved.cover_blob_key));
+      localIdbFirst.push(toIdbCoverUri(saved.cover_blob_key));
+      remoteCandidates.push(saved.art?.path);
     }
-    candidates.push(toIdbCoverUri(`catalog-cover:${target}`));
+    speculativeIdbFallback.push(toIdbCoverUri(`catalog-cover:${target}`));
   }
 
   // 6. History must identify the recording; a matching title and artist can
@@ -389,18 +419,23 @@ export function resolveRecordingCoverCandidates(
         Boolean(ytId && h.ref?.provider === 'youtube_music' && h.ref.id === ytId);
       const editionMatch = target ? matchesReleaseId(h.release_id, target) : !h.release_id;
       if (idMatch && editionMatch) {
-        candidates.push(h.art?.path);
-        candidates.push(toIdbCoverUri(h.cover_blob_key));
+        localIdbFirst.push(toIdbCoverUri(h.cover_blob_key));
+        remoteCandidates.push(h.art?.path);
       }
     }
   }
 
   // 7. Per-track IDB fallback key ONLY when an offline record exists
   if (offline && (!release || (offline.release_id && matchesReleaseId(offline.release_id, release.release_id)))) {
-    candidates.push(toIdbCoverUri(`track-cover:${rec.recording_id}`));
+    speculativeIdbFallback.push(toIdbCoverUri(`track-cover:${rec.recording_id}`));
   }
 
-  return dedupeCoverCandidates(candidates);
+  return dedupeCoverCandidates([
+    ...localIdbFirst,
+    ...remoteCandidates.filter(isIdbCoverUri),
+    ...remoteCandidates.filter((c) => !isIdbCoverUri(c)),
+    ...speculativeIdbFallback,
+  ]);
 }
 
 export interface PlaylistCoverContext {
@@ -423,8 +458,8 @@ export function resolvePlaylistCoverDisplay(
 ): PlaylistCoverDisplay {
   const ownCandidates: Array<string | null | undefined> = [];
   const hasExplicitOwnCover = Boolean(pl.cover_url?.trim() || pl.cover_blob_key?.trim());
-  if (pl.cover_url) ownCandidates.push(pl.cover_url);
   if (pl.cover_blob_key) ownCandidates.push(toIdbCoverUri(pl.cover_blob_key));
+  if (pl.cover_url) ownCandidates.push(pl.cover_url);
   const catalogCoverUri = toIdbCoverUri(`catalog-cover:${pl.playlist_id}`);
   if (hasExplicitOwnCover && catalogCoverUri) {
     ownCandidates.push(catalogCoverUri);
