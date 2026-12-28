@@ -5,7 +5,7 @@
 ---
 
 ## 1. Visão Geral (5 linhas)
-1. **Produto:** IMAGEX v6.6.1 — suíte local-first de extração, galeria, Timeline/Profile Hub, Music Hub, Smart Shorts e Safe Mode.
+1. **Produto:** IMAGEX v6.6.2 — suíte local-first de extração, galeria, Timeline/Profile Hub, Music Hub, Smart Shorts e Safe Mode.
 2. **Backend:** Python / FastAPI / Uvicorn (`src/main.py`, `src/server/server.py`), SQLite, Playwright, `yt-dlp`, FFmpeg/Mutagen e classificador visual ONNX ViT.
 3. **Frontend:** React 18 / TypeScript 5.6 / Vite 6 / Tailwind CSS v3.4 / Zustand 4 (`frontend-mobile-preview/`), 23 views e 15 stores.
 4. **Superfícies:** Windows Desktop PyWebView + Overlay Win32 (`imagex-build.spec`, `installer/imagex.iss`), PWA standalone iOS/Android (`frontend-mobile-preview/public/sw.js`).

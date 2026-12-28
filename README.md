@@ -1,10 +1,12 @@
-# ⚡ IMAGEX v6.6.1
+# ⚡ IMAGEX v6.6.2
 
-![Version](https://img.shields.io/badge/version-v6.6.1-6366f1?style=for-the-badge) ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20iOS%20%26%20Android%20LAN-0ea5e9?style=for-the-badge) ![Installer](https://img.shields.io/badge/installer-Windows-10b981?style=for-the-badge)
+![Version](https://img.shields.io/badge/version-v6.6.2-6366f1?style=for-the-badge) ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20iOS%20%26%20Android%20LAN-0ea5e9?style=for-the-badge) ![Installer](https://img.shields.io/badge/installer-Windows-10b981?style=for-the-badge)
 
-**Your entire media world, unified in one lightning-fast, local-first app.** **IMAGEX v6.6.1** builds on **6.6.0** with hardened **Safe Mode** across the Video Gallery and offline videos (proxy URL unwrapping, **Unattributed / Review** filter, explicit OS hiding for unified `videos_dir`), calmer **30-minute** default notification cadence with unified host quotas, non-blocking packaged Windows startup, and atomic Service Worker cache `v60` — 100% private, ad-free, and with zero subscriptions.
+**Your entire media world, unified in one lightning-fast, local-first app.** **IMAGEX v6.6.2** builds on **6.6.1** with **Save Queue as Playlist** & **one-tap Play Related** in **Music Hub**, **bounded persistent offline cover LRU caching** with external cover proxy and **iOS Lockscreen offline covers even with Wi-Fi ON and the PC server offline**, **deterministic multi-platform detection (`INV-029`)** with device-tailored Settings, source-mode telemetry disabled by default, and atomic Service Worker cache `v64` — 100% private, ad-free, and with zero subscriptions.
 
 🌐 **[Website & Official Installer](https://profilehub-app.github.io/imagex/)** • 📦 **[Download IMAGEX (Latest Release)](https://github.com/profilehub-app/imagex/releases/latest)** • 💬 **[Discord Community](https://discord.gg/mJdcBcpsd2)** • ☕ **[Support on Ko-fi](https://ko-fi.com/imagexapp)**
+
+**v6.6.2 (Save Queue as Playlist & Play Related in Music Hub, bounded offline cover LRU cache, external cover proxy & iOS lockscreen offline covers with Wi-Fi ON, adaptive mobile-first platform detection `INV-029`, source-mode telemetry disabled by default & SW `v64`):** [English / Português release notes](docs/release-notes-v6.6.2.md).
 
 **v6.6.1 (Hardened Video Gallery Safe Mode with proxy URL unwrapping & Unattributed/Review filter, calmer 30-minute notification cadence & unified host quotas, non-blocking packaged Windows startup & SW `v60`):** [English / Português release notes](docs/release-notes-v6.6.1.md).
 
@@ -30,39 +32,39 @@
 
 ---
 
-## Highlights in v6.6.1
+## Highlights in v6.6.2
 
-| Pillar | What ships in v6.6.1 |
+| Pillar | What ships in v6.6.2 |
 | :--- | :--- |
-| **📦 Offline Engine v5 & Watch Offline** | Chunked 4 MiB Range video engine over OPFS with Wake Lock & quality selector, 2-phase remux with completeness checks, full offline Watch details/avatars/comments (`OfflineCommentsPanel`), per-item playlist offline save/remove with ref-count, and incremental IDB v2 Photo Albums with live per-card badges. |
-| **🔔 Notification Engine v2.0 & Exact Dates** | 4-layer multi-source background watcher across 10 source archetypes, calmer `30 min` default cadence with shared `www.`/`m.` host quotas, chronological detection with main-grid isolation, cross-source target deduplication, UTC-3 safe exact publication dates, and AJAX/JSON catalog pagination. |
-| **🎵 Music Hub Resilience & Smart Queue** | Per-track verification cooldown isolation, strict embedded official player fallback on verified challenges, optional local playback session (opt-in, anonymous by default) inside Music Hub Preferences, FIFO album/playlist download queue with cover healing, and global "Add to Playlist" from the active player. |
-| **📱 Windows, Android APK & iPhone Parity** | Per-user Inno Setup 6 installer (`IMAGEX-Setup-6.6.1.exe`), non-blocking packaged Windows startup & fatal error logging, unified installed data paths with one-time verified migration, standalone signed Android APK (`IMAGEX-Android-6.6.1.apk`), iPhone offline parity with HEVC `hvc1` & H.264 HLS, and 120Hz *Híbrida Viva* gestures. |
-| **🔒 Hardened Safe Mode & Local-First Privacy** | Proxy URL unwrapping, persistent `safety_origin_hint` metadata, explicit `videos_dir` OS hiding, new **Unattributed / Review** filter in Videos, unlocked visual model download, zero accounts, and optional anonymous per-platform daily counts. |
+| **🎵 Music Hub Queue & Related** | **Save Queue as Playlist** with canonical `QueueEntry <-> MusicRecording` conversion & atomic IndexedDB imports, **one-tap Play / Pause / Resume Related** from Now Playing with offline filtering & user-queue priority hints, and legacy orphan playlist recovery. |
+| **🖼️ Offline Covers & iOS Lockscreen** | Bounded persistent cover LRU cache (`musicPersistentCoverCache.ts`) + upgraded `MusicStorageBar`, external cover proxy (`GET /api/music/metadata/external-cover`) with null-cover backfill & Liked Songs fix, and iOS Lockscreen offline covers with Wi-Fi ON and server offline (SW `v64`). |
+| **📱 Adaptive Multi-Platform UI (`INV-029`)** | Deterministic `clientPlatform` vs `serverHost` detection (`clientPlatform.ts`) keeping PC/Windows/QR controls off mobile and removing spurious Web Push `"Blocked"` errors on Desktop App / APK, plus tailored Settings & `PcServerAdvancedSection`. |
+| **🪟 Windows, Android APK & iPhone Parity** | Per-user Inno Setup 6 installer (`IMAGEX-Setup-6.6.2.exe`), non-blocking packaged Windows startup & fatal error logging, standalone signed Android APK (`IMAGEX-Android-6.6.2.apk`), iPhone offline parity with HEVC `hvc1` & H.264 HLS, and 120Hz *Híbrida Viva* gestures. |
+| **🔒 Safe Mode & Local-First Privacy** | Source-mode telemetry disabled by default, instant `<30ms` NSFW/SFW overrides, proxy URL unwrapping, **Unattributed / Review** filter in Videos, zero accounts, and optional anonymous per-platform daily counts. |
 
 ---
 
 ## Music Hub in action (Desktop & Mobile)
 
-[![IMAGEX v6.6.1 Music Hub on Desktop](website/assets/music-hub-desktop.webp)](website/assets/music-hub-desktop.webp)
+[![IMAGEX v6.6.2 Music Hub on Desktop](website/assets/music-hub-desktop.webp)](website/assets/music-hub-desktop.webp)
 
 <p align="center">
   <a href="website/assets/music-hub-mobile.webp">
-    <img src="website/assets/music-hub-mobile.webp" alt="IMAGEX v6.6.1 Music Hub on Mobile" width="300" />
+    <img src="website/assets/music-hub-mobile.webp" alt="IMAGEX v6.6.2 Music Hub on Mobile" width="300" />
   </a>
 </p>
 
 ## Timeline in action (Desktop & Mobile)
 
-[![IMAGEX v6.6.1 Timeline on Desktop](website/assets/timeline-desktop.webp)](website/assets/timeline-desktop.webp)
+[![IMAGEX v6.6.2 Timeline on Desktop](website/assets/timeline-desktop.webp)](website/assets/timeline-desktop.webp)
 
 <p align="center">
   <a href="website/assets/timeline-mobile.webp">
-    <img src="website/assets/timeline-mobile.webp" alt="IMAGEX v6.6.1 Timeline on Mobile" width="300" />
+    <img src="website/assets/timeline-mobile.webp" alt="IMAGEX v6.6.2 Timeline on Mobile" width="300" />
   </a>
 </p>
 
-Real captures of **IMAGEX v6.6.1** across Windows desktop and mobile viewports (populated with fictional demo data) featuring the Music Hub discovery shelves, unified Timeline rail, pill top bar, and tactile *Híbrida Viva* controls.
+Real captures of **IMAGEX v6.6.2** across Windows desktop and mobile viewports (populated with fictional demo data) featuring the Music Hub discovery shelves, unified Timeline rail, pill top bar, and tactile *Híbrida Viva* controls.
 
 ---
 
@@ -85,7 +87,7 @@ Every release binary is compiled publicly in **[GitHub Actions](https://github.c
    Browse signed attestations anytime at **[github.com/profilehub-app/imagex/attestations](https://github.com/profilehub-app/imagex/attestations)**.
 2. **Verify `SHA256SUMS.txt` & VirusTotal before running:**
    ```powershell
-   Get-FileHash IMAGEX-Setup-6.6.1.exe -Algorithm SHA256
+   Get-FileHash IMAGEX-Setup-6.6.2.exe -Algorithm SHA256
    ```
    Compare the output hash against `SHA256SUMS.txt` attached to the GitHub Release, or paste the hash into **[VirusTotal](https://www.virustotal.com/gui/home/search)** to inspect 70+ antivirus engines.
 3. **Or run directly from auditable Python source (zero prebuilt binaries):**
@@ -95,6 +97,12 @@ Every release binary is compiled publicly in **[GitHub Actions](https://github.c
    ```
 
 ---
+
+## What's new in v6.6.2
+
+- **Music Hub — Save Queue as Playlist & Play Related:** Adds canonical `QueueEntry <-> MusicRecording` conversion (`musicQueueRecording.ts`), atomic `createPlaylistWithTracks` / `bulkImportPlaylistTracks` / `repairCorruptedRecordings` in `musicOfflineDb.ts`, legacy orphan recovery in `MusicPlaylist.tsx`, and one-tap **Play / Pause / Resume Related** controls in `MusicNowPlaying.tsx` and `MusicQueue.tsx` with offline awareness and queue priority hints.
+- **Offline Music Covers, Bounded LRU Cache & iOS Lockscreen:** Adds `musicPersistentCoverCache.ts` with bounded IndexedDB LRU eviction and upgraded `MusicStorageBar.tsx`, adds `GET /api/music/metadata/external-cover` with null-cover backfill and Liked Songs cover fixes, precaches `/app-icon.png` offline (Service Worker `v64`), and ensures iOS lockscreen covers resolve offline even with Wi-Fi ON and the PC server offline.
+- **Adaptive Multi-Platform Detection (`INV-029`) & Privacy:** Introduces `clientPlatform.ts` separating `clientPlatform` from `serverHost` with tailored Settings and `PcServerAdvancedSection`, removes spurious Web Push `"Blocked"` errors on Desktop App / Android APK, and disables telemetry pings by default when running from source. [Read the full bilingual v6.6.2 release notes (EN / PT-BR)](docs/release-notes-v6.6.2.md).
 
 ## What's new in v6.6.1
 
