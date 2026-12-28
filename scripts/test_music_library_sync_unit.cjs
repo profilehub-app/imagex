@@ -273,6 +273,20 @@ function loadStoreWithSync({ syncMod, storage = createFakeStorage() }) {
           hydratePersistentCoverIndex: async () => {},
         };
       }
+      if (spec.endsWith('musicQueueRecording')) {
+        return {
+          stripLocalOnlyCoverForSync: (r) => r,
+        };
+      }
+      if (spec.endsWith('useContentSafetyStore')) {
+        return {
+          selectIsMusicLockedBySafeMode: () => false,
+          useContentSafetyStore: {
+            getState: () => ({ enabled: false, policies: { allowMusicHubInSafeMode: true } }),
+            subscribe: () => () => {},
+          },
+        };
+      }
       if (spec.endsWith('useMusicPreferencesStore')) {
         return {
           useMusicPreferencesStore: {

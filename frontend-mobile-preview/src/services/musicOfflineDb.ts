@@ -11,6 +11,12 @@ import type { SavedCatalogPlaylist } from './musicApi';
 import { catalogEntry, compatibleRecording, planCompletion, MAX_CATALOG_PLAYLIST_TRACKS, CATALOG_PLAYLIST_LIMIT_ERROR } from './musicPlaylistCompletion';
 import { extractIdbCoverKey, matchesReleaseId } from './musicCoverArt';
 import { computeSha256Hex } from './musicSha256';
+import {
+  buildPlaylistEntryFromRef,
+  mergeRecordingPreservingLocal,
+  sanitizeCorruptedRecording,
+  type PlaylistTrackImportRef,
+} from './musicQueueRecording';
 import type {
   LikedTrackRecord,
   MusicPlaylistEntry,
@@ -703,32 +709,56 @@ export async function removeUserPlaylistEntry(playlistId: string, entryId: strin
   return updated;
 }
 
-export async function bulkImportPlaylistTracks(
+export const RECORDINGS_SANITIZED_FLAG_KEY = 'imagex_music_recordings_sanitized_v1';
+
+export interface PlaylistTracksWriteReport {
+  playlist: MusicUserPlaylist;
+  upsertedRecordings: MusicRecording[];
+}
+
+async function mergeUpsertRecordingsInTx(
+  recStore: IDBObjectStore,
+  recordingsToUpsert: readonly MusicRecording[],
+): Promise<MusicRecording[]> {
+  const upserted: MusicRecording[] = [];
+  const seen = new Set<string>();
+  for (const incoming of recordingsToUpsert) {
+    if (!incoming?.recording_id || seen.has(incoming.recording_id)) continue;
+    seen.add(incoming.recording_id);
+    const rawExisting: unknown = await reqToPromise(recStore.get(incoming.recording_id));
+    const { recording: sanitizedExisting, repaired } = rawExisting
+      ? sanitizeCorruptedRecording(rawExisting)
+      : { recording: null, repaired: false };
+    const { merged, changed } = mergeRecordingPreservingLocal(sanitizedExisting, incoming);
+    if (changed || repaired) {
+      recStore.put(merged);
+      upserted.push(merged);
+    }
+  }
+  return upserted;
+}
+
+export async function bulkImportPlaylistTracksWithReport(
   playlistId: string,
   recordingsToUpsert: MusicRecording[],
-  orderedRefs: Array<{ recording_id: string; release_id: string | null }>,
-): Promise<MusicUserPlaylist> {
+  orderedRefs: Array<PlaylistTrackImportRef>,
+): Promise<PlaylistTracksWriteReport> {
   const db = await openMusicOfflineDb();
   const tx = db.transaction([STORE_NAMES.recordings, STORE_NAMES.user_playlists], 'readwrite');
   const recStore = tx.objectStore(STORE_NAMES.recordings);
   const plStore = tx.objectStore(STORE_NAMES.user_playlists);
   const existing: MusicUserPlaylist | undefined = await reqToPromise(plStore.get(playlistId));
   if (!existing) {
+    try { tx.abort(); } catch { /* ignore */ }
     throw new Error('playlist_not_found');
   }
-  for (const rec of recordingsToUpsert) {
-    recStore.put(rec);
-  }
+  const upsertedRecordings = await mergeUpsertRecordingsInTx(recStore, recordingsToUpsert);
   const now = Date.now();
   const nextEntries: MusicPlaylistEntry[] = [
     ...existing.entries,
-    ...orderedRefs.map((ref, i) => ({
-      entry_id: generateId(),
-      recording_id: ref.recording_id,
-      release_id: ref.release_id,
-      playlist_position: existing.entries.length + i + 1,
-      added_at: now + i,
-    })),
+    ...orderedRefs.map((ref, i) =>
+      buildPlaylistEntryFromRef(ref, generateId(), existing.entries.length + i + 1, now + i),
+    ),
   ].map((entry, idx) => ({ ...entry, playlist_position: idx + 1 }));
   const updated: MusicUserPlaylist = {
     ...existing,
@@ -737,7 +767,126 @@ export async function bulkImportPlaylistTracks(
   };
   plStore.put(updated);
   await txDone(tx);
-  return updated;
+  return { playlist: updated, upsertedRecordings };
+}
+
+export async function bulkImportPlaylistTracks(
+  playlistId: string,
+  recordingsToUpsert: MusicRecording[],
+  orderedRefs: Array<PlaylistTrackImportRef>,
+): Promise<MusicUserPlaylist> {
+  const report = await bulkImportPlaylistTracksWithReport(playlistId, recordingsToUpsert, orderedRefs);
+  return report.playlist;
+}
+
+export async function createPlaylistWithTracks(
+  name: string,
+  description: string,
+  recordingsToUpsert: MusicRecording[],
+  orderedRefs: Array<PlaylistTrackImportRef>,
+  coverUrl: string | null = null,
+  folderId: string | null = null,
+): Promise<PlaylistTracksWriteReport> {
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction([STORE_NAMES.recordings, STORE_NAMES.user_playlists], 'readwrite');
+  const recStore = tx.objectStore(STORE_NAMES.recordings);
+  const plStore = tx.objectStore(STORE_NAMES.user_playlists);
+  const upsertedRecordings = await mergeUpsertRecordingsInTx(recStore, recordingsToUpsert);
+  const basePlaylist = createPlaylistRecord(name, description, coverUrl, folderId);
+  const now = Date.now();
+  const entries: MusicPlaylistEntry[] = orderedRefs.map((ref, i) =>
+    buildPlaylistEntryFromRef(ref, generateId(), i + 1, now + i),
+  );
+  const playlist: MusicUserPlaylist = {
+    ...basePlaylist,
+    entries,
+    updated_at: now,
+  };
+  plStore.put(playlist);
+  await txDone(tx);
+  return { playlist, upsertedRecordings };
+}
+
+export async function mergeUpsertRecordingSafe(
+  incoming: MusicRecording,
+): Promise<{ recording: MusicRecording; changed: boolean }> {
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction(STORE_NAMES.recordings, 'readwrite');
+  const recStore = tx.objectStore(STORE_NAMES.recordings);
+  const rawExisting: unknown = await reqToPromise(recStore.get(incoming.recording_id));
+  const { recording: sanitizedExisting, repaired } = rawExisting
+    ? sanitizeCorruptedRecording(rawExisting)
+    : { recording: null, repaired: false };
+  const { merged, changed } = mergeRecordingPreservingLocal(sanitizedExisting, incoming);
+  if (changed || repaired) {
+    recStore.put(merged);
+  }
+  await txDone(tx);
+  return { recording: merged, changed: changed || repaired };
+}
+
+function waitIdleChunk(): Promise<void> {
+  return new Promise((resolve) => {
+    if (typeof window !== 'undefined' && 'requestIdleCallback' in window && typeof window.requestIdleCallback === 'function') {
+      window.requestIdleCallback(() => resolve(), { timeout: 250 });
+      return;
+    }
+    setTimeout(resolve, 16);
+  });
+}
+
+export async function repairCorruptedRecordings(opts?: {
+  isSafeModeActive?: () => boolean;
+  chunkSize?: number;
+}): Promise<{ scanned: number; repairedRecordings: MusicRecording[]; deferred: boolean }> {
+  if (opts?.isSafeModeActive?.()) {
+    return { scanned: 0, repairedRecordings: [], deferred: true };
+  }
+  try {
+    if (typeof localStorage !== 'undefined' && localStorage.getItem(RECORDINGS_SANITIZED_FLAG_KEY) === '1') {
+      return { scanned: 0, repairedRecordings: [], deferred: false };
+    }
+  } catch {
+    // Ignore restricted storage access
+  }
+  const db = await openMusicOfflineDb();
+  const readTx = db.transaction(STORE_NAMES.recordings, 'readonly');
+  const allKeys = await reqToPromise<IDBValidKey[]>(readTx.objectStore(STORE_NAMES.recordings).getAllKeys());
+  const chunkSize = Math.max(1, opts?.chunkSize ?? 25);
+  const repairedRecordings: MusicRecording[] = [];
+  let scanned = 0;
+
+  for (let i = 0; i < allKeys.length; i += chunkSize) {
+    if (opts?.isSafeModeActive?.()) {
+      return { scanned, repairedRecordings, deferred: true };
+    }
+    const chunk = allKeys.slice(i, i + chunkSize);
+    const tx = db.transaction(STORE_NAMES.recordings, 'readwrite');
+    const recStore = tx.objectStore(STORE_NAMES.recordings);
+    for (const key of chunk) {
+      const raw: unknown = await reqToPromise(recStore.get(key));
+      scanned += 1;
+      if (!raw) continue;
+      const { recording, repaired } = sanitizeCorruptedRecording(raw);
+      if (recording && repaired) {
+        recStore.put(recording);
+        repairedRecordings.push(recording);
+      }
+    }
+    await txDone(tx);
+    if (i + chunkSize < allKeys.length) {
+      await waitIdleChunk();
+    }
+  }
+
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(RECORDINGS_SANITIZED_FLAG_KEY, '1');
+    }
+  } catch {
+    // Ignore restricted storage access
+  }
+  return { scanned, repairedRecordings, deferred: false };
 }
 
 export async function replacePlaylistSnapshot(

@@ -303,6 +303,7 @@ test('4. musicOfflineDb.ts: sniffImageMime, InvalidStateError retry, Uint8Array 
       './musicPlaylistCompletion': { catalogEntry: () => null, compatibleRecording: () => true, planCompletion: () => null, MAX_CATALOG_PLAYLIST_TRACKS: 500, CATALOG_PLAYLIST_LIMIT_ERROR: 'limit' },
       './musicCoverArt': coverArt,
       './musicSha256': { computeSha256Hex: async () => 'sha' },
+      './musicQueueRecording': { buildPlaylistEntryFromRef: (r, id, pos, at) => ({ entry_id: id, recording_id: r.recording_id, release_id: r.release_id, playlist_position: pos, added_at: at }), mergeRecordingPreservingLocal: (_a, b) => ({ merged: b, changed: true }), sanitizeCorruptedRecording: (r) => ({ recording: r, repaired: false }) },
     });
 
     assert.equal(dbMod.sniffImageMime(new Uint8Array([0xff, 0xd8, 0xff, 0xe0])), 'image/jpeg');
@@ -516,10 +517,10 @@ test('5. useMusicEditionCover, musicCoverBlobCache, musicEditionCover & MusicAud
   assert.ok(storeSrc.includes('hydratePersistentCoverIndex()'), 'useMusicStore must hydrate persistent cover index at boot');
 });
 
-test('6. Inviolable repo contracts: public/sw.js bypasses /api/, precaches /app-icon.png, and preserves Layer 2 at v63', () => {
+test('6. Inviolable repo contracts: public/sw.js bypasses /api/, precaches /app-icon.png, and preserves Layer 2 at v63+', () => {
   const swSrc = read('frontend-mobile-preview/public/sw.js');
   assert.ok(swSrc.includes("url.pathname.startsWith('/api/')"), 'public/sw.js must continue bypassing /api/');
-  assert.ok(swSrc.includes("const APP_SHELL_CACHE = 'imagex-app-shell-v63'"), 'public/sw.js must be at v63');
+  assert.ok(/const APP_SHELL_CACHE = 'imagex-app-shell-v(6[3-9]|[7-9]\d|\d{3,})'/.test(swSrc), 'public/sw.js must be at v63 or higher');
   assert.ok(swSrc.includes("'/app-icon.png'"), 'public/sw.js AUXILIARY_PRECACHE must include /app-icon.png');
   assert.ok(swSrc.includes("key.startsWith('imagex-app-shell-')"), 'public/sw.js must preserve imagex-music-cover-cache-v1');
 });

@@ -181,6 +181,7 @@ export interface MusicPlayerStore extends MusicPlayerStoreState {
   previousTrack: (currentTimeSec?: number) => { restarted: boolean; entry: MusicQueueEntry | null };
   toggleShuffle: () => void;
   cycleRepeat: () => void;
+  setRepeat: (repeat: 'off' | 'all' | 'one') => void;
   setVolume: (vol: number) => void;
   toggleMute: () => void;
   requestSeek: (sec: number) => void;
@@ -791,6 +792,10 @@ export const useMusicPlayerStore = create<MusicPlayerStore>((set, get) => ({
     set((s) => ({
       repeat: s.repeat === 'off' ? 'all' : s.repeat === 'all' ? 'one' : 'off',
     }));
+  },
+
+  setRepeat: (repeat) => {
+    set({ repeat });
   },
 
   setVolume: (vol) => {

@@ -9,10 +9,13 @@ import {
   adoptCatalogPlaylist,
   acknowledgePlaylistCompletion,
   applySyncedEntitiesDb,
-  bulkImportPlaylistTracks as bulkImportPlaylistTracksDb,
+  bulkImportPlaylistTracksWithReport as bulkImportPlaylistTracksWithReportDb,
   clearListeningHistoryAndEvents,
   clearRecentSearches,
+  createPlaylistWithTracks as createPlaylistWithTracksDb,
   createUserPlaylist,
+  mergeUpsertRecordingSafe as mergeUpsertRecordingSafeDb,
+  repairCorruptedRecordings as repairCorruptedRecordingsDb,
   replacePlaylistSnapshot as replacePlaylistSnapshotDb,
   putImportLink as putImportLinkDb,
   deleteAudiobook,
@@ -104,6 +107,8 @@ import {
   shouldUseDeviceRefForOfflineSong,
 } from '../services/musicPlaybackIdentity';
 import { useMusicPreferencesStore } from './useMusicPreferencesStore';
+import { selectIsMusicLockedBySafeMode, useContentSafetyStore } from './useContentSafetyStore';
+import { stripLocalOnlyCoverForSync, type PlaylistTrackImportRef } from '../services/musicQueueRecording';
 import { useMusicPlayerStore, withFreshEntryId } from './useMusicPlayerStore';
 import type {
   AudiobookBookmarkRecord,
@@ -214,10 +219,19 @@ export interface MusicStoreState {
     folderId?: string | null,
   ) => Promise<void>;
   addToPlaylist: (playlistId: string, recordingId: string, releaseId?: string | null) => Promise<void>;
+  upsertRecordingSafe: (recording: MusicRecording) => Promise<MusicRecording>;
+  createPlaylistWithTracks: (
+    name: string,
+    description: string,
+    recordingsToUpsert: MusicRecording[],
+    orderedRefs: Array<PlaylistTrackImportRef>,
+    coverUrl?: string | null,
+    folderId?: string | null,
+  ) => Promise<MusicUserPlaylist>;
   bulkImportPlaylistTracks: (
     playlistId: string,
     recordingsToUpsert: MusicRecording[],
-    orderedRefs: Array<{ recording_id: string; release_id: string | null }>,
+    orderedRefs: Array<PlaylistTrackImportRef>,
   ) => Promise<MusicUserPlaylist>;
   replacePlaylistSnapshot: (
     playlistId: string,
@@ -531,6 +545,25 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
       void import('../services/musicEditionCover')
         .then((mod) => mod.scheduleLegacyCoverBackfill())
         .catch(() => undefined);
+      void repairCorruptedRecordingsDb({
+        isSafeModeActive: () => selectIsMusicLockedBySafeMode(useContentSafetyStore.getState()),
+      })
+        .then((res) => {
+          if (res.repairedRecordings.length === 0) return;
+          set((s) => {
+            const nextRecs = { ...s.recordings };
+            for (const rec of res.repairedRecordings) {
+              nextRecs[rec.recording_id] = rec;
+            }
+            return { recordings: nextRecs };
+          });
+          if (!selectIsMusicLockedBySafeMode(useContentSafetyStore.getState())) {
+            for (const rec of res.repairedRecordings) {
+              musicLibrarySync.enqueueUpsert('recording', rec.recording_id, stripLocalOnlyCoverForSync(rec));
+            }
+          }
+        })
+        .catch(() => undefined);
     } catch (err) {
       set({
         hydrating: false,
@@ -677,11 +710,54 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
     });
   },
 
-  bulkImportPlaylistTracks: async (playlistId, recordingsToUpsert, orderedRefs) => {
-    const updated = await bulkImportPlaylistTracksDb(playlistId, recordingsToUpsert, orderedRefs);
+  upsertRecordingSafe: async (recording) => {
+    const { recording: merged, changed } = await mergeUpsertRecordingSafeDb(recording);
+    set((s) => ({
+      recordings: { ...s.recordings, [merged.recording_id]: merged },
+    }));
+    if (changed && !selectIsMusicLockedBySafeMode(useContentSafetyStore.getState())) {
+      musicLibrarySync.enqueueUpsert('recording', merged.recording_id, stripLocalOnlyCoverForSync(merged));
+    }
+    return merged;
+  },
+
+  createPlaylistWithTracks: async (name, description, recordingsToUpsert, orderedRefs, coverUrl = null, folderId = null) => {
+    const { playlist, upsertedRecordings } = await createPlaylistWithTracksDb(
+      name,
+      description,
+      recordingsToUpsert,
+      orderedRefs,
+      coverUrl,
+      folderId,
+    );
     set((s) => {
       const nextRecs = { ...s.recordings };
-      for (const rec of recordingsToUpsert) {
+      for (const rec of upsertedRecordings) {
+        nextRecs[rec.recording_id] = rec;
+      }
+      return {
+        recordings: nextRecs,
+        playlists: [playlist, ...s.playlists],
+      };
+    });
+    if (!selectIsMusicLockedBySafeMode(useContentSafetyStore.getState())) {
+      for (const rec of upsertedRecordings) {
+        musicLibrarySync.enqueueUpsert('recording', rec.recording_id, stripLocalOnlyCoverForSync(rec));
+      }
+      musicLibrarySync.enqueueUpsert('playlist', playlist.playlist_id, playlist);
+    }
+    return playlist;
+  },
+
+  bulkImportPlaylistTracks: async (playlistId, recordingsToUpsert, orderedRefs) => {
+    const { playlist: updated, upsertedRecordings } = await bulkImportPlaylistTracksWithReportDb(
+      playlistId,
+      recordingsToUpsert,
+      orderedRefs,
+    );
+    set((s) => {
+      const nextRecs = { ...s.recordings };
+      for (const rec of upsertedRecordings) {
         nextRecs[rec.recording_id] = rec;
       }
       return {
@@ -689,7 +765,12 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
         playlists: s.playlists.map((p) => (p.playlist_id === playlistId ? updated : p)),
       };
     });
-    musicLibrarySync.enqueueUpsert('playlist', updated.playlist_id, updated);
+    if (!selectIsMusicLockedBySafeMode(useContentSafetyStore.getState())) {
+      for (const rec of upsertedRecordings) {
+        musicLibrarySync.enqueueUpsert('recording', rec.recording_id, stripLocalOnlyCoverForSync(rec));
+      }
+      musicLibrarySync.enqueueUpsert('playlist', updated.playlist_id, updated);
+    }
     return updated;
   },
 

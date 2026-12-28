@@ -241,6 +241,9 @@ async function runTests() {
             if (name === './musicApi') return { getCoverUrl: (coverId) => `/api/music/metadata/covers/${coverId}` };
             throw new Error('Unexpected coverArt dependency ' + name);
           }, {});
+        if (id === './musicQueueRecording') return loadTsModule(ts,
+          path.join(path.dirname(dbPath), 'musicQueueRecording.ts'),
+          name => { throw new Error('Unexpected musicQueueRecording dependency ' + name); }, {});
         throw new Error(`Unexpected import in musicOfflineDb: ${id}`);
       },
       { indexedDB: fake.indexedDB },

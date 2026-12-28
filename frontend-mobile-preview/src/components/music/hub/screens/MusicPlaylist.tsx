@@ -41,7 +41,18 @@ import { translations } from '../../../../i18n/translations';
 import { usePendingTrackPlay } from '../../../../hooks/usePendingTrackPlay';
 import { MusicCollectionReader } from '../../../../services/musicCollectionReader';
 import { musicLibrarySync } from '../../../../services/musicLibrarySync';
-import { MusicCatalogApiError } from '../../../../services/musicCatalogApi';
+import { getCatalogSong, MusicCatalogApiError } from '../../../../services/musicCatalogApi';
+import { selectIsMusicLockedBySafeMode, useContentSafetyStore } from '../../../../store/useContentSafetyStore';
+import {
+  parseProviderExternalIdFromRecordingId,
+  sanitizePersistableCoverUrl,
+} from '../../../../services/musicQueueRecording';
+import type { MusicRecording } from '../../../../types/musicLab';
+
+const LEGACY_ORPHAN_NEGATIVE_CACHE_TTL_MS = 15 * 60 * 1000;
+const LEGACY_ORPHAN_MAX_PER_VISIT = 20;
+const LEGACY_ORPHAN_CONCURRENCY = 2;
+const legacyOrphanNegativeCache = new Map<string, number>();
 import { MAX_CATALOG_PLAYLIST_TRACKS, CATALOG_PLAYLIST_LIMIT_ERROR } from '../../../../services/musicPlaylistCompletion';
 import { listSavedCatalogPlaylists, saveCatalogPlaylist, type SavedCatalogPlaylist } from '../../../../services/musicApi';
 import {
@@ -181,6 +192,7 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
   const batch = useAlbumDownload(playlistId);
   const isBrowserOnline = useBrowserOnline();
   const offlineOnly = isOfflineShell || offlineModeManual || !isBrowserOnline;
+  const isSafeModeLocked = useContentSafetyStore(selectIsMusicLockedBySafeMode);
 
   const localPlaylist = useMemo(
     () => playlists.find((p) => p.playlist_id === playlistId) || null,
@@ -526,6 +538,96 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
     }
     return [];
   }, [localPlaylist, legacyDetail, playlistId, remoteDetail, recordings, releases, offlineIndex, savedAlbums, listeningHistory]);
+
+  // Background recovery for legacy orphan `rec:<provider>:<external_id>` playlist entries (e.g. saved before atomic recording upsert)
+  useEffect(() => {
+    if (!localPlaylist || offlineOnly || isSafeModeLocked) return;
+    const now = Date.now();
+    const candidates: Array<{ recordingId: string; provider: string; externalId: string }> = [];
+    const seen = new Set<string>();
+    for (const ent of localPlaylist.entries) {
+      if (candidates.length >= LEGACY_ORPHAN_MAX_PER_VISIT) break;
+      if (seen.has(ent.recording_id)) continue;
+      const existing = recordings[ent.recording_id];
+      if (existing && existing.title && existing.title !== existing.recording_id && existing.source_ref?.external_id) {
+        continue;
+      }
+      const negUntil = legacyOrphanNegativeCache.get(ent.recording_id);
+      if (negUntil && negUntil > now) continue;
+      const parsed = parseProviderExternalIdFromRecordingId(ent.recording_id);
+      if (!parsed) continue;
+      seen.add(ent.recording_id);
+      candidates.push({
+        recordingId: ent.recording_id,
+        provider: parsed.provider,
+        externalId: parsed.external_id,
+      });
+    }
+    if (candidates.length === 0) return;
+
+    const ctrl = new AbortController();
+    let cursor = 0;
+    let rateLimited = false;
+
+    const worker = async () => {
+      while (!ctrl.signal.aborted && !rateLimited) {
+        if (selectIsMusicLockedBySafeMode(useContentSafetyStore.getState())) return;
+        const idx = cursor;
+        cursor += 1;
+        if (idx >= candidates.length) return;
+        const target = candidates[idx];
+        try {
+          const res = await getCatalogSong(target.provider, target.externalId, {
+            locale: language,
+            signal: ctrl.signal,
+          });
+          if (ctrl.signal.aborted || selectIsMusicLockedBySafeMode(useContentSafetyStore.getState())) return;
+          const song = res.data;
+          const rec: MusicRecording = {
+            recording_id: target.recordingId,
+            track_id: null,
+            title: song.title || target.recordingId,
+            version_tag: song.version_tag ?? null,
+            recording_type: 'unknown',
+            track_artists: (song.artists || []).map((a) => a.name).filter(Boolean),
+            featuring_artists: (song.featuring || []).map((a) => a.name).filter(Boolean),
+            duration_ms: typeof song.duration_ms === 'number' && song.duration_ms > 0 ? song.duration_ms : null,
+            recording_year: null,
+            isrc: null,
+            source_ref: {
+              provider: target.provider,
+              external_id: target.externalId,
+              source_url:
+                target.provider === 'youtube_music'
+                  ? `https://music.youtube.com/watch?v=${target.externalId}`
+                  : null,
+            },
+            cover_url: sanitizePersistableCoverUrl(song.art?.path, { allowLocalIdb: true }) ?? undefined,
+            manual_override_fields: [],
+          };
+          await useMusicStore.getState().upsertRecordingSafe(rec);
+        } catch (err) {
+          if (ctrl.signal.aborted) return;
+          const status = err instanceof MusicCatalogApiError ? err.status : 0;
+          if (status === 429) {
+            rateLimited = true;
+            legacyOrphanNegativeCache.set(target.recordingId, Date.now() + LEGACY_ORPHAN_NEGATIVE_CACHE_TTL_MS);
+            return;
+          }
+          if (status === 404 || status === 410 || status === 400) {
+            legacyOrphanNegativeCache.set(target.recordingId, Date.now() + LEGACY_ORPHAN_NEGATIVE_CACHE_TTL_MS);
+          }
+        }
+      }
+    };
+
+    const workers = Array.from(
+      { length: Math.min(LEGACY_ORPHAN_CONCURRENCY, candidates.length) },
+      () => worker(),
+    );
+    void Promise.all(workers);
+    return () => ctrl.abort();
+  }, [localPlaylist, offlineOnly, isSafeModeLocked, recordings, language]);
 
   const visibleRows = useMemo(
     () =>

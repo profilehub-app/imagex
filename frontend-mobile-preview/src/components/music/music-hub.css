@@ -190,6 +190,25 @@
   height: 36px;
 }
 
+/* Scoped strictly to RELATED tab pill Play button inside MusicNowPlaying:
+ * preserves full Tier 2 "Híbrida Viva" 3.5px 3D relief + recessed socket,
+ * simply aligning ::before to the 36px (h-9) shell inside the 44px (py-1) hitbox. */
+.music-related-play-btn.music-btn-3d::before {
+  inset: 5px -1px 0.5px -1px;
+}
+
+.music-related-play-btn .music-btn-face-3d {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.music-related-play-btn .music-btn-icon-upright {
+  display: inline-flex;
+  align-items: center;
+}
+
 .music-collection-hero-backdrop {
   background: var(--music-collection-hero-source);
 }

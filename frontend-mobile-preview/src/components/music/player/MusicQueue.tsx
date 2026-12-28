@@ -27,10 +27,12 @@ import { useAppStore } from '../../../store/useAppStore';
 import { useMusicPlayerStore } from '../../../store/useMusicPlayerStore';
 import { useMusicPreferencesStore } from '../../../store/useMusicPreferencesStore';
 import { useMusicStore } from '../../../store/useMusicStore';
+import { selectIsMusicLockedBySafeMode, useContentSafetyStore } from '../../../store/useContentSafetyStore';
 import { translations } from '../../../i18n/translations';
 import { MusicQueueCover } from '../hub/parts/MusicTrackCover';
 import { useMusicPlayerCover } from '../../../hooks/useMusicEditionCover';
 import { useMusicVirtualList } from '../../../hooks/useMusicVirtualList';
+import { collectQueueEntriesForPlaylist } from '../../../services/musicQueueRecording';
 import { formatMusicClock } from './MusicTransport';
 
 export interface MusicQueueProps {
@@ -110,27 +112,32 @@ export const MusicQueue: React.FC<MusicQueueProps> = ({ onShowUndoToast, onSaved
     }
   };
 
+  const savingPlaylistRef = React.useRef(false);
   const handleSaveQueueAsPlaylist = async () => {
-    if (savingPlaylist || incomplete) return;
-    const all = [
-      ...(currentEntry ? [currentEntry] : []),
-      ...userQueue,
-      ...contextQueue,
-    ].filter((e) => e.kind === 'song' && e.recording_id);
-    if (all.length === 0) return;
+    if (savingPlaylist || savingPlaylistRef.current || incomplete) return;
+    if (selectIsMusicLockedBySafeMode(useContentSafetyStore.getState())) return;
+    const { recordingsToUpsert, orderedRefs } = collectQueueEntriesForPlaylist({
+      currentEntry,
+      userQueue,
+      contextQueue,
+      autoplayQueue,
+    });
+    if (orderedRefs.length === 0) return;
+    savingPlaylistRef.current = true;
     setSavingPlaylist(true);
     try {
       const name = contextSource?.title
         ? `${qt.queuePlaylistPrefix}: ${contextSource.title}`.slice(0, 120)
         : qt.queuePlaylistDefault;
-      const pl = await createPlaylist(name, '');
-      for (const item of all) {
-        if (item.recording_id) {
-          await addToPlaylist(pl.playlist_id, item.recording_id, item.release_id);
-        }
-      }
+      const pl = await useMusicStore.getState().createPlaylistWithTracks(
+        name,
+        '',
+        recordingsToUpsert,
+        orderedRefs,
+      );
       onSavedPlaylist?.(pl.playlist_id);
     } finally {
+      savingPlaylistRef.current = false;
       setSavingPlaylist(false);
     }
   };

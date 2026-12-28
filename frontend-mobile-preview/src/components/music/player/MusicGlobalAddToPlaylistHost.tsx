@@ -16,7 +16,10 @@ import { useMusicStore } from '../../../store/useMusicStore';
 import { translations } from '../../../i18n/translations';
 import { MusicAddToPlaylistModal } from '../hub/parts/MusicAddToPlaylistModal';
 import type { MusicQueueEntry } from '../../../types/musicHub';
-import type { MusicRecording } from '../../../types/musicLab';
+import {
+  buildRecordingFromQueueEntry,
+  resolveRecordingIdFromQueueEntry,
+} from '../../../services/musicQueueRecording';
 
 export const OPEN_ADD_TO_PLAYLIST_EVENT = 'imagex:music-open-add-to-playlist';
 
@@ -32,47 +35,16 @@ export interface OpenAddToPlaylistDetail {
 export async function ensureRecordingIdFromQueueEntry(
   entry: MusicQueueEntry,
 ): Promise<string | null> {
-  const store = useMusicStore.getState();
-  const existingId = (entry.recording_id || '').trim();
-  if (existingId && Boolean(store.recordings[existingId])) {
-    return existingId;
+  if (selectIsMusicLockedBySafeMode(useContentSafetyStore.getState())) {
+    return null;
   }
-
-  const refId = (entry.ref?.id || entry.video_id || '').trim();
-  const recId = existingId || (refId ? `yt_${refId}` : `rec_${entry.entry_id}`);
-  if (Boolean(store.recordings[recId])) {
-    return recId;
-  }
-
-  const now = new Date().toISOString();
-  const artists = (entry.artist_display || '')
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean);
-  const synthetic: MusicRecording = {
-    recording_id: recId,
-    title: entry.title || 'Unknown track',
-    version_tag: entry.version_tag || null,
-    recording_type: 'original',
-    track_artists: artists.length > 0 ? artists : ['Unknown artist'],
-    featuring_artists: [],
-    artist_display: entry.artist_display || 'Unknown artist',
-    duration_ms: typeof entry.duration_ms === 'number' && entry.duration_ms > 0 ? entry.duration_ms : null,
-    explicit: Boolean(entry.explicit),
-    isrc: null,
-    local_track_id: null,
-    source_ref: {
-      provider: entry.ref?.provider || (refId ? 'youtube_music' : 'local'),
-      id: refId || recId,
-      url: null,
-    },
-    art_path: entry.art?.path || null,
-    created_at: now,
-    updated_at: now,
-  } as unknown as MusicRecording;
+  const recId = resolveRecordingIdFromQueueEntry(entry);
+  if (!recId) return null;
+  const built = buildRecordingFromQueueEntry(entry, recId);
+  if (!built) return null;
 
   try {
-    await store.upsertRecordingLocal(synthetic);
+    await useMusicStore.getState().upsertRecordingSafe(built);
   } catch {
     // Even if IDB write fails in restricted mode, return the id so modal can attempt add
   }

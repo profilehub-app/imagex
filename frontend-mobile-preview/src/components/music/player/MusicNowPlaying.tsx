@@ -15,7 +15,7 @@
 import { MusicActionMenu, MusicActionMenuItem } from '../hub/parts/MusicActionMenu';
 import { MusicPlayButton, MusicLikeButton } from '../hub/parts/MusicActionButton';
 import { MusicSafeImage } from '../hub/parts/MusicSafeImage';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   SPRING_PRESETS,
   SpringController,
@@ -27,7 +27,7 @@ import {
 } from '../../../services/motionGestures';
 import { triggerHaptic } from '../../../services/haptics';
 import { registerOverlayBack } from '../../../services/overlayBackStack';
-import { selectIsMusicLockedForAudio, useContentSafetyStore } from '../../../store/useContentSafetyStore';
+import { selectIsMusicLockedBySafeMode, useContentSafetyStore } from '../../../store/useContentSafetyStore';
 import {
   Car,
   ChevronDown,
@@ -52,9 +52,11 @@ import { useMusicPlayerStore, withFreshEntryId } from '../../../store/useMusicPl
 import { useMusicStore } from '../../../store/useMusicStore';
 import { useMusicPreferencesStore } from '../../../store/useMusicPreferencesStore';
 import { useEffectiveMusicMarket } from '../../../hooks/useMusicRegionProfile';
+import { useBrowserOnline } from '../../../hooks/useBrowserOnline';
 import { translations } from '../../../i18n/translations';
 import { useMusicPlayerCover } from '../../../hooks/useMusicEditionCover';
 import { getCatalogRadio } from '../../../services/musicCatalogApi';
+import { parseProviderExternalIdFromRecordingId } from '../../../services/musicQueueRecording';
 import { getStreamVideoUrl } from '../../../services/musicApi';
 import { isStrictBotCheckProbe, probeStreamStatus } from '../../../services/musicStreamProbe';
 import { MusicTransport } from './MusicTransport';
@@ -120,6 +122,7 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
 
   const likedTracks = useMusicStore((s) => s.likedTracks);
   const recordings = useMusicStore((s) => s.recordings);
+  const offlineIndex = useMusicStore((s) => s.offlineIndex);
   const toggleLike = useMusicStore((s) => s.toggleLike);
 
   const spokenSpeedByEntity = useMusicPreferencesStore((s) => s.spokenSpeedByEntity);
@@ -148,10 +151,14 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
   sleepMenuOpenRef.current = sleepMenuOpen;
   const openRef = useRef(open);
   openRef.current = open;
-  const safeModeLocked = useContentSafetyStore((s) => selectIsMusicLockedForAudio(s, false));
+  const safeModeLocked = useContentSafetyStore(selectIsMusicLockedBySafeMode);
   const offlineModeManual = useMusicPreferencesStore((s) => s.offlineModeManual);
+  const isOnline = useBrowserOnline();
   const effectiveMarket = useEffectiveMusicMarket(language);
+  const userQueue = useMusicPlayerStore((s) => s.userQueue);
   const playEntries = useMusicPlayerStore((s) => s.playEntries);
+  const setPlaying = useMusicPlayerStore((s) => s.setPlaying);
+  const setRepeat = useMusicPlayerStore((s) => s.setRepeat);
   const addToUserQueue = useMusicPlayerStore((s) => s.addToUserQueue);
 
   const isRemote = connectMode === 'remote_controlling' && Boolean(remoteDeviceId);
@@ -286,10 +293,48 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
     }
   };
 
-  const radioSongId =
-    !isRemote && currentEntry?.kind === 'song' && currentEntry.ref?.provider === 'youtube_music' && currentEntry.ref.id
-      ? currentEntry.ref.id
+  const resolvedRadioTarget = useMemo(() => {
+    if (isRemote || currentEntry?.kind !== 'song') return null;
+    if (currentEntry.ref?.provider === 'youtube_music' && currentEntry.ref.id) {
+      return { provider: 'youtube_music' as const, id: currentEntry.ref.id };
+    }
+    const parsedFromRecordingId = parseProviderExternalIdFromRecordingId(currentEntry.recording_id);
+    if (parsedFromRecordingId?.provider === 'youtube_music') {
+      return { provider: 'youtube_music' as const, id: parsedFromRecordingId.external_id };
+    }
+    const parsedFromRefId = parseProviderExternalIdFromRecordingId(currentEntry.ref?.id);
+    if (parsedFromRefId?.provider === 'youtube_music') {
+      return { provider: 'youtube_music' as const, id: parsedFromRefId.external_id };
+    }
+    const rec = currentEntry.recording_id ? recordings[currentEntry.recording_id] : undefined;
+    if (rec?.source_ref?.provider === 'youtube_music' && rec.source_ref.external_id) {
+      return { provider: 'youtube_music' as const, id: rec.source_ref.external_id };
+    }
+    return null;
+  }, [isRemote, currentEntry, recordings]);
+  const radioSongId = resolvedRadioTarget?.id ?? null;
+  const activeContextRelatedSeed =
+    contextSource?.kind === 'radio' && contextSource.id.startsWith('related:')
+      ? contextSource.id.slice('related:'.length) || null
       : null;
+  const [activeRelatedSeedId, setActiveRelatedSeedId] = useState<string | null>(() => activeContextRelatedSeed);
+  const [activeRelatedSeedTitle, setActiveRelatedSeedTitle] = useState<string>('');
+  const fetchedRelatedSeedRef = useRef<string | null>(null);
+  const lastRelatedTapAtRef = useRef<number>(0);
+  const activeRelatedProvider = resolvedRadioTarget?.provider || 'youtube_music';
+  const activeRelatedSeedRecordingId = activeRelatedSeedId
+    ? `rec:${activeRelatedProvider}:${activeRelatedSeedId}`
+    : null;
+  const isThisRelatedActive = Boolean(
+    activeRelatedSeedId && activeContextRelatedSeed === activeRelatedSeedId,
+  );
+  const isOfflineRelated = offlineModeManual || !isOnline;
+
+  useEffect(() => {
+    if (activeContextRelatedSeed && activeContextRelatedSeed !== activeRelatedSeedId) {
+      setActiveRelatedSeedId(activeContextRelatedSeed);
+    }
+  }, [activeContextRelatedSeed, activeRelatedSeedId]);
 
   useEffect(() => musicConnectClient.subscribe(setConnectUi), []);
 
@@ -301,26 +346,105 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
   }, [open, isRemote, controlledDevice?.is_playing, controlledDevice?.received_at_ms]);
 
   useEffect(() => {
-    if (!open || isRemote || activeTab !== 'related' || !radioSongId || offlineModeManual) return;
+    const targetSeedId = activeContextRelatedSeed ?? radioSongId;
+    // Rule 1: ineligible track or remote mode -> clear stale related list
+    if (!targetSeedId || isRemote) {
+      setRelatedSongs([]);
+      setRelatedLoading(false);
+      setActiveRelatedSeedId(null);
+      fetchedRelatedSeedRef.current = null;
+      return;
+    }
+    // Rule 2: tab closed -> keep cached relatedSongs
+    if (!open || activeTab !== 'related') return;
+    // Rule 3: already playing this related seed and list already fetched -> keep frozen
+    if (activeContextRelatedSeed === targetSeedId && fetchedRelatedSeedRef.current === targetSeedId) return;
+    // Rule 4: offline -> preserve already fetched list for same seed so offlineIndex filters reactively
+    if (isOfflineRelated) {
+      if (fetchedRelatedSeedRef.current !== targetSeedId) {
+        setRelatedSongs([]);
+        setRelatedLoading(false);
+        fetchedRelatedSeedRef.current = null;
+        setActiveRelatedSeedId(targetSeedId);
+      }
+      return;
+    }
+    // Rule 5: online and seed not yet fetched -> fetch catalog radio
+    if (fetchedRelatedSeedRef.current === targetSeedId) return;
     const ctrl = new AbortController();
+    setActiveRelatedSeedId(targetSeedId);
+    if (!activeContextRelatedSeed) {
+      setActiveRelatedSeedTitle(currentEntry?.title || '');
+    }
     setRelatedLoading(true);
-    void getCatalogRadio('youtube_music', radioSongId, {
+    void getCatalogRadio('youtube_music', targetSeedId, {
       locale: language,
       market: effectiveMarket,
       limit: 15,
       signal: ctrl.signal,
     })
       .then((res) => {
-        if (!ctrl.signal.aborted) setRelatedSongs(res.data.items || []);
+        if (!ctrl.signal.aborted) {
+          setRelatedSongs(res.data.items || []);
+          fetchedRelatedSeedRef.current = targetSeedId;
+        }
       })
       .catch(() => {
-        if (!ctrl.signal.aborted) setRelatedSongs([]);
+        if (!ctrl.signal.aborted) {
+          setRelatedSongs([]);
+          fetchedRelatedSeedRef.current = null;
+        }
       })
       .finally(() => {
         if (!ctrl.signal.aborted) setRelatedLoading(false);
       });
     return () => ctrl.abort();
-  }, [open, isRemote, activeTab, radioSongId, language, effectiveMarket, offlineModeManual]);
+  }, [
+    open,
+    isRemote,
+    activeTab,
+    radioSongId,
+    activeContextRelatedSeed,
+    isOfflineRelated,
+    currentEntry?.title,
+    language,
+    effectiveMarket,
+  ]);
+
+  const songToEntry = (s: Song) =>
+    withFreshEntryId({
+      kind: 'song',
+      ref: s.ref,
+      recording_id: `rec:${s.ref.provider}:${s.ref.id}`,
+      release_id: s.album?.id ?? null,
+      album_ref: s.album,
+      title: s.title,
+      version_tag: s.version_tag,
+      artist_display: s.artists.map((a) => a.name).join(', '),
+      album_title: null,
+      art: s.art ?? null,
+      duration_ms: s.duration_ms,
+      explicit: s.explicit,
+      media_kind: s.media_kind,
+      video_id: s.video_id ?? null,
+      video_duration_ms: s.video_duration_ms ?? null,
+    });
+
+  const playableRelatedEntries = useMemo(() => {
+    const seen = new Set<string>();
+    const entries: ReturnType<typeof songToEntry>[] = [];
+    for (const song of relatedSongs) {
+      const entry = songToEntry(song);
+      const recId = entry.recording_id;
+      if (!recId) continue;
+      if (activeRelatedSeedRecordingId && recId === activeRelatedSeedRecordingId) continue;
+      if (seen.has(recId)) continue;
+      if (isOfflineRelated && !offlineIndex[recId]) continue;
+      seen.add(recId);
+      entries.push(entry);
+    }
+    return entries;
+  }, [relatedSongs, activeRelatedSeedRecordingId, isOfflineRelated, offlineIndex]);
 
   useEffect(() => {
     if (!open) return;
@@ -866,24 +990,78 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
         />
       );
     }
-    const songToEntry = (s: Song) =>
-      withFreshEntryId({
-        kind: 'song',
-        ref: s.ref,
-        recording_id: `rec:${s.ref.provider}:${s.ref.id}`,
-        release_id: s.album?.id ?? null,
-        album_ref: s.album,
-        title: s.title,
-        version_tag: s.version_tag,
-        artist_display: s.artists.map((a) => a.name).join(', '),
-        album_title: null,
-        art: s.art ?? null,
-        duration_ms: s.duration_ms,
-        explicit: s.explicit,
-        media_kind: s.media_kind,
-        video_id: s.video_id ?? null,
-        video_duration_ms: s.video_duration_ms ?? null,
-      });
+    const seedIdForPlayback = activeRelatedSeedId ?? activeContextRelatedSeed ?? radioSongId;
+    const seedTitleForPlayback = activeRelatedSeedTitle || displayTitle;
+    const buildRelatedContextSource = (seedId: string) => ({
+      kind: 'radio' as const,
+      scope: 'remote' as const,
+      id: `related:${seedId}`,
+      title: pt.relatedQueueContextTitle.replace('{title}', seedTitleForPlayback || pt.tabRelated),
+    });
+
+    const isRelatedPlaying = isThisRelatedActive && status === 'playing';
+    const isRelatedPaused = isThisRelatedActive && status === 'paused';
+    const relatedBtnLabel = isRelatedPlaying
+      ? pt.relatedPauseShort
+      : isRelatedPaused
+        ? pt.relatedResumeShort
+        : pt.relatedPlayShort;
+    const relatedBtnAria = pt.relatedPlayAria.replace('{title}', seedTitleForPlayback || pt.tabRelated);
+    const relatedBtnTooltip = pt.relatedPlayTooltip.replace('{title}', seedTitleForPlayback || pt.tabRelated);
+
+    const handlePlayRelated = () => {
+      const now = Date.now();
+      if (now - lastRelatedTapAtRef.current < 250) return;
+      lastRelatedTapAtRef.current = now;
+      if (safeModeLocked || isRemote) return;
+      if (isThisRelatedActive) {
+        if (status === 'playing') {
+          setPlaying(false);
+          triggerHaptic('tick');
+          return;
+        }
+        if (status === 'paused') {
+          setPlaying(true);
+          triggerHaptic('confirm');
+          return;
+        }
+      }
+      if (!seedIdForPlayback || playableRelatedEntries.length === 0) return;
+      if (repeat === 'one') {
+        setRepeat('off');
+      }
+      const startIndex =
+        shuffle && playableRelatedEntries.length > 1
+          ? Math.floor(Math.random() * playableRelatedEntries.length)
+          : 0;
+      // Synchronous call (0 await) — preserves iOS Safari userActivation (INV-005 / MusicAudioEngine.tsx:2030)
+      playEntries(playableRelatedEntries, startIndex, buildRelatedContextSource(seedIdForPlayback));
+      triggerHaptic('confirm');
+      if (onShowUndoToast && userQueue.length > 0) {
+        const baseMsg =
+          playableRelatedEntries.length === 1
+            ? pt.relatedPlayToastSingle.replace('{title}', seedTitleForPlayback)
+            : pt.relatedPlayToast
+                .replace('{count}', String(playableRelatedEntries.length))
+                .replace('{title}', seedTitleForPlayback);
+        const hint = pt.relatedPlayUserQueueHint.replace('{count}', String(userQueue.length));
+        onShowUndoToast(`${baseMsg} · ${hint}`, () => {});
+      }
+    };
+
+    const handlePlayRelatedTrack = (targetRecordingId: string) => {
+      const now = Date.now();
+      if (now - lastRelatedTapAtRef.current < 250) return;
+      lastRelatedTapAtRef.current = now;
+      if (safeModeLocked || isRemote) return;
+      if (!seedIdForPlayback || playableRelatedEntries.length === 0) return;
+      const startIndex = playableRelatedEntries.findIndex((e) => e.recording_id === targetRecordingId);
+      if (startIndex < 0) return;
+      playEntries(playableRelatedEntries, startIndex, buildRelatedContextSource(seedIdForPlayback));
+      triggerHaptic('tick');
+    };
+
+    const showRelatedSection = Boolean((radioSongId || activeContextRelatedSeed) && !isRemote);
 
     return (
       <div className="space-y-4 p-2">
@@ -899,64 +1077,104 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
           )}
         </div>
 
-        {relatedLoading ? (
-          <div className="py-6 flex items-center justify-center gap-2 text-xs text-[var(--tl-text-secondary,#94a3b8)]">
-            <Loader2 size={15} className="animate-spin" />
-            <span>{t.loading}</span>
-          </div>
-        ) : relatedSongs.length > 0 ? (
+        {showRelatedSection ? (
           <div className="space-y-1.5">
-            <h4 className="px-1 text-xs font-bold uppercase tracking-wider text-[var(--tl-text-secondary,#94a3b8)]">
-              {pt.tabRelated}
-            </h4>
-            {relatedSongs.map((song, idx) => (
-              <div
-                key={`${song.ref.provider}:${song.ref.id}`}
-                className="flex items-center gap-2.5 px-2 py-1.5 rounded-xl hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))] group transition-colors"
-              >
-                <button
-                  type="button"
-                  onClick={() => {
-                    const entries = relatedSongs.map(songToEntry);
-                    playEntries(entries, idx, {
-                      kind: 'radio',
-                      scope: 'remote',
-                      id: radioSongId || currentEntry!.entry_id,
-                      title: `${displayTitle} · Radio`,
-                    });
-                  }}
-                  className="flex-1 min-w-0 flex items-center gap-2.5 text-left"
-                >
-                  <div className="w-10 h-10 rounded-lg overflow-hidden shrink-0 bg-[var(--tl-bg,#0b0f19)] flex items-center justify-center">
-                    <MusicSafeImage
-                      src={song.art?.path ? song.art.path : null}
-                      alt={song.title}
-                      className="w-full h-full object-cover"
-                      fallback={(
-                        <Disc3 size={16} className="text-[var(--tl-text-secondary,#94a3b8)]" />
-                      )}
-                    />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <p className="text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)] truncate">
-                      {song.title}
-                    </p>
-                    <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)] truncate">
-                      {song.artists.map((a) => a.name).join(', ')}
-                    </p>
-                  </div>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => addToUserQueue(songToEntry(song))}
-                  aria-label={t.discovery.menu.addToQueue}
-                  title={t.discovery.menu.addToQueue}
-                  className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] shrink-0"
-                >
-                  <ListPlus size={15} />
-                </button>
+            <div className="flex items-center justify-between gap-2 min-h-[44px] px-1">
+              <div className="flex items-baseline gap-1.5 min-w-0 flex-1">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-[var(--tl-text-secondary,#94a3b8)] truncate">
+                  {pt.tabRelated}
+                </h4>
+                {!relatedLoading && playableRelatedEntries.length > 0 && (
+                  <span className="text-xs font-medium tabular-nums text-[var(--tl-text-secondary,#94a3b8)] opacity-70 shrink-0">
+                    · {playableRelatedEntries.length}
+                  </span>
+                )}
               </div>
-            ))}
+              <MusicPlayButton
+                iconSize={14}
+                label={relatedBtnLabel}
+                busy={relatedLoading}
+                disabled={
+                  safeModeLocked ||
+                  isRemote ||
+                  relatedLoading ||
+                  (!isThisRelatedActive && playableRelatedEntries.length === 0)
+                }
+                aria-pressed={isRelatedPlaying}
+                aria-label={relatedBtnAria}
+                title={
+                  !relatedLoading && playableRelatedEntries.length === 0
+                    ? (isOfflineRelated ? pt.relatedPlayOfflineEmpty : pt.relatedPlayEmpty)
+                    : relatedBtnTooltip
+                }
+                onClick={handlePlayRelated}
+                className="music-related-play-btn min-h-[44px] min-w-[44px] py-1 touch-manipulation"
+                shellClassName={`h-9 px-3.5 text-xs font-semibold ${
+                  !relatedLoading && (playableRelatedEntries.length === 0 || safeModeLocked || isRemote)
+                    ? 'opacity-45'
+                    : ''
+                }`.trim()}
+              />
+            </div>
+
+            {relatedLoading ? (
+              <div className="py-6 flex items-center justify-center gap-2 text-xs text-[var(--tl-text-secondary,#94a3b8)]">
+                <Loader2 size={15} className="animate-spin" />
+                <span>{t.loading}</span>
+              </div>
+            ) : playableRelatedEntries.length > 0 ? (
+              playableRelatedEntries.map((entry) => {
+                const isCurrentRow = isThisRelatedActive && currentEntry?.recording_id === entry.recording_id;
+                return (
+                  <div
+                    key={entry.recording_id || entry.entry_id}
+                    className={`flex items-center gap-2.5 px-2 py-1.5 rounded-xl transition-colors group ${
+                      isCurrentRow
+                        ? 'bg-[var(--tl-accent-soft,rgba(56,189,248,0.14))]'
+                        : 'hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))]'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => entry.recording_id && handlePlayRelatedTrack(entry.recording_id)}
+                      className="flex-1 min-w-0 flex items-center gap-2.5 text-left"
+                    >
+                      <div className="w-10 h-10 rounded-lg overflow-hidden shrink-0 bg-[var(--tl-bg,#0b0f19)] flex items-center justify-center">
+                        <MusicSafeImage
+                          src={entry.art?.path ? entry.art.path : null}
+                          alt={entry.title}
+                          className="w-full h-full object-cover"
+                          fallback={(
+                            <Disc3 size={16} className="text-[var(--tl-text-secondary,#94a3b8)]" />
+                          )}
+                        />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)] truncate">
+                          {entry.title}
+                        </p>
+                        <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)] truncate">
+                          {entry.artist_display}
+                        </p>
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => addToUserQueue(withFreshEntryId({ ...entry }))}
+                      aria-label={t.discovery.menu.addToQueue}
+                      title={t.discovery.menu.addToQueue}
+                      className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] shrink-0"
+                    >
+                      <ListPlus size={15} />
+                    </button>
+                  </div>
+                );
+              })
+            ) : (
+              <p className="py-4 px-2 text-xs text-[var(--tl-text-secondary,#94a3b8)]">
+                {isOfflineRelated ? pt.relatedPlayOfflineEmpty : pt.relatedPlayEmpty}
+              </p>
+            )}
           </div>
         ) : null}
       </div>
