@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import collections
 from datetime import datetime, timezone
+import faulthandler
 import json
 import logging
 from logging.handlers import RotatingFileHandler
@@ -15,7 +16,7 @@ import os
 from pathlib import Path
 import re
 import threading
-from typing import Any, AsyncIterator, Iterable, Optional
+from typing import Any, AsyncIterator, Iterable, Optional, TextIO
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -45,7 +46,7 @@ DEFAULT_LOG_FORMAT = "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "testclient"})
 NO_STORE_HEADERS = {"Cache-Control": "no-store"}
 
-_STRUCTURED_TAG_RE = re.compile(r"\[(NOTIF-WATCH|WATCH-FETCH|STREAM-ERR|DATE-CACHE)\]")
+_STRUCTURED_TAG_RE = re.compile(r"\[(NOTIF-WATCH|WATCH-FETCH|STREAM-ERR|DATE-CACHE|LOOP-STALL|CRASH-LOG)\]")
 
 _COOKIE_HEADER_RE = re.compile(
     r"""(?i)(['"]?(?:set-cookie|cookie)['"]?\s*[:=]\s*)"""
@@ -392,8 +393,103 @@ class RingBufferLogHandler(logging.Handler):
         }
 
 
+CRASH_LOG_MAX_BYTES = 5 * 1024 * 1024
+
+_crash_fh: Optional[TextIO] = None
+_crash_log_path: Optional[Path] = None
+_crash_fh_lock = threading.Lock()  # Leaf lock: never call logger.* while holding this lock.
+
+
 def get_default_log_path() -> Path:
     return get_app_base_dir() / "data" / "logs" / "imagex_server.log"
+
+
+def get_default_crash_log_path() -> Path:
+    return get_app_base_dir() / "data" / "logs" / "imagex_crash.log"
+
+
+def setup_crash_logging(
+    crash_path: Optional[Path] = None,
+    *,
+    max_bytes: int = CRASH_LOG_MAX_BYTES,
+) -> Optional[Path]:
+    """Open/rotate imagex_crash.log and enable faulthandler across all threads.
+
+    Logs OSError strictly outside _crash_fh_lock to preserve the leaf-lock invariant.
+    """
+    global _crash_fh, _crash_log_path
+    target = crash_path or get_default_crash_log_path()
+    open_err: Optional[OSError] = None
+
+    with _crash_fh_lock:
+        if _crash_fh is not None and not _crash_fh.closed:
+            return _crash_log_path
+        fh: Optional[TextIO] = None
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if target.exists() and target.stat().st_size > max_bytes:
+                backup = target.with_name(target.name + ".1")
+                os.replace(target, backup)
+            fh = open(target, "a", encoding="utf-8")
+            faulthandler.enable(file=fh, all_threads=True)
+            _crash_fh = fh
+            _crash_log_path = target
+            return _crash_log_path
+        except OSError as exc:
+            if fh is not None and not fh.closed:
+                try:
+                    fh.close()
+                except OSError:
+                    pass
+            open_err = exc
+
+    if open_err is not None:
+        logging.getLogger(__name__).warning(
+            "[CRASH-LOG] failed_to_open_or_rotate err=%s", open_err
+        )
+    return None
+
+
+def dump_crash_traceback(*, header: Optional[str] = None) -> bool:
+    """Dump all-thread tracebacks to the active crash log file."""
+    with _crash_fh_lock:
+        if _crash_fh is None or _crash_fh.closed:
+            return False
+        try:
+            ts = datetime.now(timezone.utc).isoformat()
+            if header:
+                _crash_fh.write(f"\n=== [CRASH-LOG] {ts} {header} ===\n")
+            else:
+                _crash_fh.write(f"\n=== [CRASH-LOG] {ts} ===\n")
+            faulthandler.dump_traceback(file=_crash_fh, all_threads=True)
+            _crash_fh.flush()
+            return True
+        except (OSError, ValueError):
+            return False
+
+
+def close_crash_log() -> None:
+    """Disable faulthandler and flush/close the crash log handle."""
+    global _crash_fh, _crash_log_path
+    with _crash_fh_lock:
+        try:
+            faulthandler.disable()
+        except Exception:
+            pass
+        fh = _crash_fh
+        _crash_fh = None
+        _crash_log_path = None
+        if fh is not None:
+            try:
+                if not fh.closed:
+                    fh.flush()
+            except (OSError, ValueError):
+                pass
+            try:
+                if not fh.closed:
+                    fh.close()
+            except (OSError, ValueError):
+                pass
 
 
 def create_rotating_file_handler(
@@ -472,6 +568,8 @@ def setup_server_logging(
             except Exception:
                 logger.warning("Failed to register Safe Mode log sync hook")
 
+    crash_path = target_path.with_name("imagex_crash.log") if log_path is not None else None
+    setup_crash_logging(crash_path)
     return ring
 
 

@@ -23,6 +23,7 @@ import {
   WifiOff,
 } from 'lucide-react';
 import type { Song } from '../../../../types/musicCatalog';
+import { isNavigableArtistName } from '../../../../services/musicArtistLinks';
 import { MusicBottomSheet } from './MusicBottomSheet';
 import { MusicCoverMosaic } from './MusicCoverMosaic';
 
@@ -161,7 +162,7 @@ export const MusicTrackMenu: React.FC<MusicTrackMenuProps> = ({
     });
   }
 
-  if (onGoToArtist && song.artists.some((a) => a.artist)) {
+  if (onGoToArtist && (song.artists.some((a) => a.artist || isNavigableArtistName(a.name)) || song.featuring.some((a) => a.artist || isNavigableArtistName(a.name)))) {
     rows.push({
       id: 'go-artist',
       label: labels.goToArtist,

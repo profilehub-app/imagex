@@ -22,6 +22,7 @@ import {
 } from './videoPlayerCore';
 import { isWatchPageOnlyUrl, isUnresolvedPageUrl } from '../../profile-hub/timeline/timelineModel';
 import { parsePlaybackDiagnostic, type PlaybackDiagnostic } from './playbackDiagnostics';
+import { fetchVideoStreamQualities } from './qualitiesFetchClient';
 import {
   releaseOfflineBlobUrl,
   retainOfflineBlobUrl,
@@ -945,55 +946,15 @@ export function useUniversalVideoEngine(
         signal: controller.signal,
         fetcher: async () => {
           const activeCustomFetcher = callbacksRef.current.onFetchQualities;
-          let data;
-          try {
-            data = activeCustomFetcher
-              ? await activeCustomFetcher(targetUrl, canonicalReferer, controller.signal)
-              : await (async () => {
-                if (typeof fetch !== 'function') return null;
-                const cacheBust = force ? `&nocache=1&_t=${Date.now()}` : '';
-                const timeoutId = typeof globalThis.setTimeout === 'function'
-                  ? globalThis.setTimeout(() => controller.abort(), 15000)
-                  : null;
-                let res: Response;
-                try {
-                  res = await fetch(
-                    `/api/video-stream-qualities?url=${encodeURIComponent(
-                      targetUrl
-                    )}&referer=${encodeURIComponent(canonicalReferer || '')}${cacheBust}`,
-                    { signal: controller.signal }
-                  );
-                } finally {
-                  if (timeoutId !== null && typeof globalThis.clearTimeout === 'function') {
-                    globalThis.clearTimeout(timeoutId);
-                  }
-                }
-                const headerDiag = (res.headers?.get?.('x-imagex-diagnostic') || '').trim().toLowerCase();
-                if (res.status === 410 || headerDiag === 'source_unavailable') {
-                  return {
-                    qualities: [],
-                    diagnostic: { stage: 'resolution', code: 'source_unavailable', httpStatus: res.status },
-                  };
-                }
-                if (!res.ok) {
-                  if (res.status === 403 && (res.headers?.get?.('content-type') || '').includes('text/plain')) {
-                    const bodyText = await res.text().catch(() => '');
-                    if (bodyText.toLowerCase().includes('cloudflare')) {
-                      return { diagnostic: { stage: 'resolution', code: 'session_expired' } };
-                    }
-                  }
-                  return { diagnostic: { stage: 'resolution', code: 'request_failed', httpStatus: res.status } };
-                }
-                try {
-                  return await res.json();
-                } catch {
-                  return { diagnostic: { stage: 'resolution', code: 'unknown' } };
-                }
-              })();
-          } catch {
-            if (controller.signal.aborted) return null;
-            return { qualities: [], diagnostic: { stage: 'resolution', code: 'network_error' } };
-          }
+          const data = await fetchVideoStreamQualities({
+            targetUrl,
+            referer: canonicalReferer,
+            force,
+            callerSignal: controller.signal,
+            customFetcher: activeCustomFetcher
+              ? (u, ref, sig) => activeCustomFetcher(u, ref, sig)
+              : undefined,
+          });
 
           if (!data) return null;
           const norm = normalizeQualityCandidates(

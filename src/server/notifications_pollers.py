@@ -9,6 +9,7 @@ import logging
 import os
 import random
 import re
+import threading
 import time
 from typing import Any, Awaitable, Callable
 from urllib.parse import urlsplit
@@ -1976,34 +1977,64 @@ def _build_podcast_provider(service: NotificationsService) -> Any:
 
 
 class NotificationsScheduler:
-    """Lifecycle-managed asyncio background scheduler for local notification pollers."""
+    """Lifecycle-managed asyncio background scheduler running on dedicated imagex-bg-loop."""
 
     def __init__(self, service: NotificationsService, current_version: str):
         self.service = service
         self.current_version = current_version
+        self._state_lock = threading.Lock()
         self._tasks: list[asyncio.Task[Any]] = []
-        self._stop_event = asyncio.Event()
-        self._wakeup_event = asyncio.Event()
+        self._creator_inner_task: asyncio.Task[Any] | None = None
+        self._stop_event: asyncio.Event | None = None
+        self._wakeup_event: asyncio.Event | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
+        self._started: bool = False
+        self._stopping: bool = False
+        self._safety_epoch: int = 0
+        self._start_epoch: int = 0
+        self._start_future: Any = None
+        self._start_loop: asyncio.AbstractEventLoop | None = None
 
     def trigger_wakeup(self, _reason: str = "") -> None:
         """Thread-safe wakeup signal so enabling a bell triggers an immediate check."""
-        loop = self._loop
-        if loop is not None and loop.is_running():
+        with self._state_lock:
+            loop = self._loop
+            ev = self._wakeup_event
+        if loop is not None and not loop.is_closed() and ev is not None:
             try:
-                loop.call_soon_threadsafe(self._wakeup_event.set)
-                return
+                loop.call_soon_threadsafe(ev.set)
             except RuntimeError:
                 pass
-        self._wakeup_event.set()
+
+    def cancel_creator_watch_on_safe_mode(self) -> None:
+        """Abort any in-flight creator watch cycle on bg_loop when Safe Mode is enabled."""
+        with self._state_lock:
+            self._safety_epoch += 1
+            epoch = self._safety_epoch
+            loop = self._loop
+        if loop is not None and not loop.is_closed():
+            def _cancel_on_bg(expected_epoch: int = epoch) -> None:
+                with self._state_lock:
+                    if expected_epoch != self._safety_epoch:
+                        return
+                    inner = self._creator_inner_task
+                if inner is not None and not inner.done():
+                    inner.cancel()
+
+            try:
+                loop.call_soon_threadsafe(_cancel_on_bg)
+            except RuntimeError:
+                pass
 
     def start(self) -> None:
-        if self._tasks:
-            return
-        try:
-            self._loop = asyncio.get_running_loop()
-        except RuntimeError:
-            self._loop = None
+        with self._state_lock:
+            if self._started:
+                return
+            self._started = True
+            self._stopping = False
+            self._start_epoch += 1
+            start_epoch = self._start_epoch
+
         try:
             self.service.ensure_welcome_announcement_notice()
         except Exception as exc:
@@ -2014,38 +2045,173 @@ class NotificationsScheduler:
             except Exception as exc:
                 logger.debug("Wakeup callback registration skipped: %s", exc)
 
-        self._stop_event.clear()
-        self._wakeup_event.clear()
-        self._tasks = [
-            asyncio.create_task(self._run_announcements_and_updates(), name="imagex-notif-meta"),
-            asyncio.create_task(self._run_creator_watch(), name="imagex-notif-creators"),
-        ]
-        if poll_music_watches is not None:
-            self._tasks.append(
-                asyncio.create_task(self._run_music_watch(), name="imagex-notif-music")
+        try:
+            from .event_loop_watchdog import get_event_loop_watchdog
+            from .runtime_lanes import start_background_event_loop
+
+            bg_loop = start_background_event_loop()
+            wd = get_event_loop_watchdog()
+            if wd is not None:
+                wd.register_loop("bg", bg_loop)
+            fut = asyncio.run_coroutine_threadsafe(
+                self._start_on_bg_loop(start_epoch), bg_loop
             )
+        except Exception:
+            with self._state_lock:
+                if self._start_epoch == start_epoch:
+                    self._started = False
+            raise
+
+        def _on_start_done(done_fut: Any) -> None:
+            try:
+                exc = done_fut.exception()
+            except Exception:
+                return
+            if exc is not None:
+                logger.warning("NotificationsScheduler bg start failed: %s", exc)
+
+        fut.add_done_callback(_on_start_done)
+        with self._state_lock:
+            if self._start_epoch == start_epoch:
+                self._start_future = fut
+                self._start_loop = bg_loop
+
+    async def _supervise_creator_watch(self) -> None:
+        """Run creator watch loop; if cancelled by Safe Mode epoch bump, stay alive for later unlock."""
+        stop_ev = self._stop_event
+        while stop_ev is not None and not stop_ev.is_set():
+            inner = asyncio.create_task(self._run_creator_watch(), name="imagex-notif-creators-inner")
+            with self._state_lock:
+                self._creator_inner_task = inner
+            try:
+                await inner
+                return
+            except asyncio.CancelledError:
+                if stop_ev.is_set() or self._stop_event is not stop_ev:
+                    if not inner.done():
+                        inner.cancel()
+                    raise
+                # Cancelled due to Safe Mode activation: yield briefly and resume sleeping loop.
+                if await self._sleep_or_wake(2.0):
+                    return
+            finally:
+                with self._state_lock:
+                    if self._creator_inner_task is inner:
+                        self._creator_inner_task = None
+
+    async def _start_on_bg_loop(self, expected_epoch: int | None = None) -> None:
+        loop = asyncio.get_running_loop()
+        with self._state_lock:
+            if self._stopping or (expected_epoch is not None and expected_epoch != self._start_epoch):
+                return
+            self._loop = loop
+            self._stop_event = asyncio.Event()
+            self._wakeup_event = asyncio.Event()
+            tasks = [
+                asyncio.create_task(self._run_announcements_and_updates(), name="imagex-notif-meta"),
+                asyncio.create_task(self._supervise_creator_watch(), name="imagex-notif-creators"),
+            ]
+            if poll_music_watches is not None:
+                tasks.append(
+                    asyncio.create_task(self._run_music_watch(), name="imagex-notif-music")
+                )
+            self._tasks = tasks
+
+    async def _stop_on_bg_loop(self) -> None:
+        with self._state_lock:
+            stop_event = self._stop_event
+            wakeup_event = self._wakeup_event
+            tasks = list(self._tasks)
+            inner = self._creator_inner_task
+            self._tasks = []
+            self._creator_inner_task = None
+
+        if stop_event is not None:
+            stop_event.set()
+        if wakeup_event is not None:
+            wakeup_event.set()
+        if inner is not None and not inner.done():
+            inner.cancel()
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+        with self._state_lock:
+            self._loop = None
+            self._stop_event = None
+            self._wakeup_event = None
+            self._started = False
+            self._start_future = None
+            self._start_loop = None
 
     async def stop(self) -> None:
-        self._stop_event.set()
-        self._wakeup_event.set()
-        for task in self._tasks:
-            task.cancel()
-        if self._tasks:
-            await asyncio.gather(*self._tasks, return_exceptions=True)
-        self._tasks.clear()
+        from .event_loop_watchdog import get_event_loop_watchdog
+
+        with self._state_lock:
+            self._stopping = True
+            self._start_epoch += 1
+            start_fut = self._start_future
+            target_loop = self._loop or self._start_loop
+            was_started = self._started
+            self._start_future = None
+            self._start_loop = None
+
+        if start_fut is not None and not start_fut.done():
+            try:
+                await asyncio.wait_for(asyncio.wrap_future(start_fut), timeout=2.0)
+            except (TimeoutError, asyncio.TimeoutError, asyncio.CancelledError, Exception):
+                try:
+                    start_fut.cancel()
+                except Exception:
+                    pass
+
+        with self._state_lock:
+            if target_loop is None:
+                target_loop = self._loop
+
+        current_loop = asyncio.get_running_loop()
+        if target_loop is not None and target_loop is not current_loop:
+            if not target_loop.is_closed():
+                try:
+                    stop_fut = asyncio.run_coroutine_threadsafe(
+                        self._stop_on_bg_loop(), target_loop
+                    )
+                    await asyncio.wait_for(asyncio.wrap_future(stop_fut), timeout=5.0)
+                except (TimeoutError, asyncio.TimeoutError, RuntimeError):
+                    pass
+        elif was_started:
+            await self._stop_on_bg_loop()
+
+        with self._state_lock:
+            self._started = False
+            self._loop = None
+            self._stop_event = None
+            self._wakeup_event = None
+
+        wd = get_event_loop_watchdog()
+        if wd is not None:
+            wd.unregister_loop("bg")
 
     async def _sleep_or_stop(self, seconds: float) -> bool:
+        stop_ev = self._stop_event
+        if stop_ev is None:
+            return True
         try:
-            await asyncio.wait_for(self._stop_event.wait(), timeout=max(1.0, seconds))
+            await asyncio.wait_for(stop_ev.wait(), timeout=max(1.0, seconds))
             return True
         except asyncio.TimeoutError:
             return False
 
-
     async def _sleep_or_wake(self, seconds: float) -> bool:
         """Sleep up to `seconds`, returning True if stopped, False if timed out or woken."""
-        stop_wait = asyncio.create_task(self._stop_event.wait())
-        wake_wait = asyncio.create_task(self._wakeup_event.wait())
+        stop_ev = self._stop_event
+        wake_ev = self._wakeup_event
+        if stop_ev is None or wake_ev is None:
+            return True
+        stop_wait = asyncio.create_task(stop_ev.wait())
+        wake_wait = asyncio.create_task(wake_ev.wait())
         try:
             done, pending = await asyncio.wait(
                 {stop_wait, wake_wait},
@@ -2060,10 +2226,10 @@ class NotificationsScheduler:
             stop_wait.cancel()
             wake_wait.cancel()
             raise
-        if self._stop_event.is_set():
+        if stop_ev.is_set():
             return True
-        if self._wakeup_event.is_set():
-            self._wakeup_event.clear()
+        if wake_ev.is_set():
+            wake_ev.clear()
         return False
 
 
@@ -2075,7 +2241,10 @@ class NotificationsScheduler:
         except Exception as exc:
             logger.debug("Welcome notice failed: %s", exc)
 
-        while not self._stop_event.is_set():
+        stop_ev = self._stop_event
+        if stop_ev is None or stop_ev.is_set():
+            return
+        while not stop_ev.is_set():
             try:
                 await poll_announcements(self.service, self.current_version)
             except Exception as exc:
@@ -2141,9 +2310,12 @@ class NotificationsScheduler:
         return max(15.0, min(300.0, earliest_delta))
 
     async def _run_creator_watch(self) -> None:
+        stop_ev = self._stop_event
+        if stop_ev is None or stop_ev.is_set():
+            return
         if await self._sleep_or_wake(_STARTUP_DELAY_SECONDS + 3.0):
             return
-        while not self._stop_event.is_set():
+        while not stop_ev.is_set():
             cfg = self.service.get_config(safe_mode_enabled=False)
             if cfg.get("creatorWatchEnabled", False):
                 try:
@@ -2157,10 +2329,13 @@ class NotificationsScheduler:
     async def _run_music_watch(self) -> None:
         if poll_music_watches is None:
             return
+        stop_ev = self._stop_event
+        if stop_ev is None or stop_ev.is_set():
+            return
         if await self._sleep_or_wake(_STARTUP_DELAY_SECONDS + 8.0):
             return
         podcast_provider = _build_podcast_provider(self.service)
-        while not self._stop_event.is_set():
+        while not stop_ev.is_set():
             cfg = self.service.get_config(safe_mode_enabled=False)
             if cfg.get("musicPodcastsEnabled", False) or cfg.get("musicReleasesEnabled", False):
                 try:

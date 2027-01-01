@@ -11,7 +11,14 @@
 
 import { MusicPlayButton } from '../hub/parts/MusicActionButton';
 import { MusicSafeImage } from '../hub/parts/MusicSafeImage';
+import { MusicArtistLinks } from '../hub/parts/MusicArtistLinks';
+import { MusicArtistPickerSheet } from '../hub/parts/MusicArtistPickerSheet';
 import { useMusicPlayerCover } from '../../../hooks/useMusicEditionCover';
+import {
+  resolveEntryArtistCredits,
+  type ArtistCreditItem,
+} from '../../../services/musicArtistLinks';
+import { selectIsMusicLockedBySafeMode, useContentSafetyStore } from '../../../store/useContentSafetyStore';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Disc3,
@@ -66,6 +73,8 @@ export const MusicLyricsView: React.FC<MusicLyricsViewProps> = ({
   const previousTrack = useMusicPlayerStore((s) => s.previousTrack);
 
   const recordings = useMusicStore((s) => s.recordings);
+  const savedArtists = useMusicStore((s) => s.savedArtists);
+  const safeModeLocked = useContentSafetyStore(selectIsMusicLockedBySafeMode);
   const lyricsCache = useMusicStore((s) => s.lyricsCache);
   const cacheLyrics = useMusicStore((s) => s.cacheLyrics);
   const immersiveSpectrum = useMusicPreferencesStore((s) => s.immersiveSpectrum);
@@ -74,6 +83,11 @@ export const MusicLyricsView: React.FC<MusicLyricsViewProps> = ({
   const [loading, setLoading] = useState(false);
   const [manualScroll, setManualScroll] = useState(false);
   const [showCredits, setShowCredits] = useState(false);
+  const [pickerArtists, setPickerArtists] = useState<ArtistCreditItem[] | null>(null);
+
+  useEffect(() => {
+    if (!open || safeModeLocked) setPickerArtists(null);
+  }, [open, safeModeLocked]);
 
   const scrollBoxRef = useRef<HTMLDivElement | null>(null);
   const lineRefs = useRef<Array<HTMLButtonElement | null>>([]);
@@ -183,6 +197,11 @@ export const MusicLyricsView: React.FC<MusicLyricsViewProps> = ({
     return () => window.removeEventListener('keydown', onKey);
   }, [immersive, open, onClose]);
 
+  const entryArtistCredits = useMemo(
+    () => resolveEntryArtistCredits(currentEntry, recordings, savedArtists),
+    [currentEntry, recordings, savedArtists],
+  );
+
   if (!open || !currentEntry) return null;
 
   const isPlaying = status === 'playing';
@@ -192,6 +211,8 @@ export const MusicLyricsView: React.FC<MusicLyricsViewProps> = ({
       lineRefs.current[activeIdx]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
   };
+
+  const artistLinksDisabled = safeModeLocked || currentEntry.kind !== 'song';
 
   const lyricsBody = (
     <div className="relative flex-1 min-h-0 flex flex-col">
@@ -237,15 +258,28 @@ export const MusicLyricsView: React.FC<MusicLyricsViewProps> = ({
               {t.player.creditsCard}
             </p>
             <p className="font-bold text-white">{currentEntry.title}</p>
-            <p className="text-slate-300">
-              <span className="text-slate-400">{t.player.roleMainArtist}: </span>
-              {currentEntry.artist_display || '—'}
-            </p>
-            {rec?.featuring_artists && rec.featuring_artists.length > 0 && (
-              <p className="text-slate-300">
-                <span className="text-slate-400">{t.player.roleFeaturing}: </span>
-                {rec.featuring_artists.join(', ')}
-              </p>
+            <div className="text-slate-300 flex flex-wrap items-center gap-x-1 gap-y-0.5">
+              <span className="text-slate-400 shrink-0">{t.player.roleMainArtist}:</span>
+              <MusicArtistLinks
+                credits={entryArtistCredits.main.length > 0 ? entryArtistCredits.main : entryArtistCredits.all}
+                fallbackText={currentEntry.artist_display || '—'}
+                mode="inline"
+                disabled={artistLinksDisabled}
+                className="text-slate-200"
+                onBeforeNavigate={immersive ? onClose : undefined}
+              />
+            </div>
+            {entryArtistCredits.featuring.length > 0 && (
+              <div className="text-slate-300 flex flex-wrap items-center gap-x-1 gap-y-0.5">
+                <span className="text-slate-400 shrink-0">{t.player.roleFeaturing}:</span>
+                <MusicArtistLinks
+                  credits={entryArtistCredits.featuring}
+                  mode="inline"
+                  disabled={artistLinksDisabled}
+                  className="text-slate-200"
+                  onBeforeNavigate={immersive ? onClose : undefined}
+                />
+              </div>
             )}
             {rec?.isrc && (
               <p className="text-xs font-mono text-slate-400">ISRC: {rec.isrc}</p>
@@ -319,7 +353,15 @@ export const MusicLyricsView: React.FC<MusicLyricsViewProps> = ({
   );
 
   if (!immersive) {
-    return <div className="h-full flex flex-col min-h-0">{lyricsBody}</div>;
+    return (
+      <div className="h-full flex flex-col min-h-0">
+        {lyricsBody}
+        <MusicArtistPickerSheet
+          artists={safeModeLocked ? null : pickerArtists}
+          onClose={() => setPickerArtists(null)}
+        />
+      </div>
+    );
   }
 
   return (
@@ -347,7 +389,15 @@ export const MusicLyricsView: React.FC<MusicLyricsViewProps> = ({
           </div>
           <div className="min-w-0">
             <p className="text-sm font-extrabold truncate">{currentEntry.title}</p>
-            <p className="text-xs text-slate-300 truncate">{currentEntry.artist_display}</p>
+            <MusicArtistLinks
+              credits={entryArtistCredits.all}
+              fallbackText={currentEntry.artist_display}
+              mode="compact-row"
+              disabled={artistLinksDisabled}
+              className="text-xs text-slate-300"
+              onOpenPicker={setPickerArtists}
+              onBeforeNavigate={onClose}
+            />
           </div>
         </div>
         <button
@@ -406,6 +456,12 @@ export const MusicLyricsView: React.FC<MusicLyricsViewProps> = ({
           <SkipForward size={22} />
         </button>
       </footer>
+
+      <MusicArtistPickerSheet
+        artists={safeModeLocked ? null : pickerArtists}
+        onClose={() => setPickerArtists(null)}
+        onBeforeNavigate={onClose}
+      />
     </div>
   );
 };

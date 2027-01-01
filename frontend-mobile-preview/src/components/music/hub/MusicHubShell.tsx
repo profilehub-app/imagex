@@ -58,6 +58,12 @@ import { MusicBottomSheet } from './parts/MusicBottomSheet';
 import { MusicScreenState } from './parts/MusicScreenState';
 import { PullToRefreshPill, usePullToRefresh } from '../../common/usePullToRefresh';
 import { MusicTrackMenu, type MusicPlaylistTrackActions } from './parts/MusicTrackMenu';
+import { MusicArtistPickerSheet } from './parts/MusicArtistPickerSheet';
+import {
+  navigateToMusicArtist,
+  resolveSongArtistCredits,
+  type ArtistCreditItem,
+} from '../../../services/musicArtistLinks';
 import { MusicAddToPlaylistModal } from './parts/MusicAddToPlaylistModal';
 import { MusicContextPanel } from './parts/MusicContextPanel';
 import { MusicHome } from './screens/MusicHome';
@@ -138,6 +144,7 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
   const recordings = useMusicStore((s) => s.recordings);
   const releases = useMusicStore((s) => s.releases);
   const savedAlbums = useMusicStore((s) => s.savedAlbums);
+  const savedArtists = useMusicStore((s) => s.savedArtists);
   const likedTracks = useMusicStore((s) => s.likedTracks);
   const playlists = useMusicStore((s) => s.playlists);
   const offlineIndex = useMusicStore((s) => s.offlineIndex);
@@ -260,6 +267,7 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
     setAtmosphericColor({ route: atmosphericRoute, hex });
   }, [atmosphericRoute]);
   const [trackMenu, setTrackMenu] = useState<{ song: Song; playlistActions?: MusicPlaylistTrackActions } | null>(null);
+  const [artistPicker, setArtistPicker] = useState<{ credits: ArtistCreditItem[]; provider: string } | null>(null);
   const menuSong = trackMenu?.song ?? null;
   const openSongMenu = (song: Song, playlistActions?: MusicPlaylistTrackActions) => setTrackMenu({ song, playlistActions });
   const [addToPlaylistRecIds, setAddToPlaylistRecIds] = useState<string[]>([]);
@@ -284,11 +292,14 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
       const detail = (e as CustomEvent<{ immersive?: boolean }>).detail;
       if (detail?.immersive) setImmersiveLyricsOpen((v) => !v);
     };
+    const onCloseImmersiveLyrics = () => setImmersiveLyricsOpen(false);
     window.addEventListener('imagex:music-open-eq', onOpenEq);
     window.addEventListener('imagex:music-open-lyrics', onOpenLyrics);
+    window.addEventListener('imagex:music-close-immersive-lyrics', onCloseImmersiveLyrics);
     return () => {
       window.removeEventListener('imagex:music-open-eq', onOpenEq);
       window.removeEventListener('imagex:music-open-lyrics', onOpenLyrics);
+      window.removeEventListener('imagex:music-close-immersive-lyrics', onCloseImmersiveLyrics);
     };
   }, []);
 
@@ -748,6 +759,8 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
       title: s.title,
       version_tag: s.version_tag,
       artist_display: artistDisplay,
+      artists: s.artists,
+      featuring: s.featuring,
       album_title: null,
       art: s.art ?? null,
       cover_blob_key: off?.cover_blob_key ?? null,
@@ -1474,13 +1487,16 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
           void ensureRecordingId(s).then((recId) => setAddToPlaylistRecIds([recId]));
         }}
         onGoToArtist={(s) => {
-          const first = s.artists.find((a) => a.artist);
-          if (first?.artist) {
-            handleNavigate({
-              screen: 'artist',
-              provider: first.artist.provider,
-              id: first.artist.id,
+          const provider = s.ref.provider !== 'device' ? s.ref.provider : 'youtube_music';
+          const credits = resolveSongArtistCredits(s.artists, s.featuring, savedArtists, provider).all;
+          if (credits.length === 1) {
+            navigateToMusicArtist(credits[0], {
+              savedArtists,
+              defaultProvider: provider,
+              onNavigate: handleNavigate,
             });
+          } else if (credits.length > 1) {
+            setArtistPicker({ credits, provider });
           }
         }}
         onGoToAlbum={(s) => {
@@ -1660,6 +1676,14 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
         open={Boolean(shareTarget) && !safeModeLocked}
         target={shareTarget}
         onClose={() => setShareTarget(null)}
+      />
+
+      {/* Multi-Artist Picker from Track Menu */}
+      <MusicArtistPickerSheet
+        artists={safeModeLocked ? null : artistPicker?.credits ?? null}
+        defaultProvider={artistPicker?.provider || 'youtube_music'}
+        onClose={() => setArtistPicker(null)}
+        onNavigate={handleNavigate}
       />
 
       {/* Subtle blended bottom offline strip (desktop / tablet / short landscape) */}

@@ -1086,6 +1086,8 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
         title: rec?.title || id,
         version_tag: rec?.version_tag ?? null,
         artist_display: artistDisp,
+        artists: artists.map((name) => ({ name, artist: null })),
+        featuring: (rec?.featuring_artists || []).map((name) => ({ name, artist: null })),
         album_title: rel?.album_title ?? null,
         art: resolvedArt,
         cover_blob_key: off?.cover_blob_key ?? null,

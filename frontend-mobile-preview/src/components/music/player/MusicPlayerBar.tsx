@@ -13,6 +13,11 @@
  */
 
 import { MusicPlayButton, MusicLikeButton } from '../hub/parts/MusicActionButton';
+import { MusicArtistLinks } from '../hub/parts/MusicArtistLinks';
+import {
+  parseArtistDisplayFallback,
+  resolveEntryArtistCredits,
+} from '../../../services/musicArtistLinks';
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   SPRING_PRESETS,
@@ -138,6 +143,7 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
 
   const likedTracks = useMusicStore((s) => s.likedTracks);
   const recordings = useMusicStore((s) => s.recordings);
+  const savedArtists = useMusicStore((s) => s.savedArtists);
   const offlineIndex = useMusicStore((s) => s.offlineIndex);
   const podcastEpisodes = useMusicStore((s) => s.podcastEpisodes);
   const toggleLike = useMusicStore((s) => s.toggleLike);
@@ -689,6 +695,14 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
         : remoteWaitingText
     : currentEntry!.artist_display;
 
+  const dockArtistCredits = isRemote
+    ? (controlledDevice?.current_title && controlledDevice.current_artist
+        ? parseArtistDisplayFallback(controlledDevice.current_artist).all
+        : [])
+    : resolveEntryArtistCredits(currentEntry, recordings, savedArtists).all;
+  const dockArtistLinksDisabled =
+    localOnly || safeModeEnabled || isSpoken || (isRemote && !controlledDevice?.current_title);
+
   const coverCandidates = isRemote
     ? dedupeCoverCandidates([controlledDevice?.cover_url || null])
     : dedupeCoverCandidates([localCover]);
@@ -1206,7 +1220,14 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
                 {displayTitle}
               </button>
               <div className="flex items-center gap-1.5 text-xs text-[var(--tl-text-secondary,#94a3b8)] truncate mt-0.5">
-                <span className="truncate">{displayArtist}</span>
+                <MusicArtistLinks
+                  credits={dockArtistCredits}
+                  fallbackText={displayArtist}
+                  mode="inline"
+                  hitSize="dock"
+                  disabled={dockArtistLinksDisabled}
+                  className="min-w-0 flex-1"
+                />
                 <span className="music-dock-badge inline-flex items-center gap-1 shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium bg-[var(--tl-surface-hover,rgba(148,163,184,0.16))] text-[var(--tl-text-primary,#f1f5f9)]">
                   {isRemote ? (
                     <>

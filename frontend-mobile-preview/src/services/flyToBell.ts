@@ -18,6 +18,7 @@ import { soundEffects } from './soundEffects';
 import { triggerHaptic } from './haptics';
 import { useAppStore } from '../store/useAppStore';
 import { useMusicPlayerStore } from '../store/useMusicPlayerStore';
+import { findVisibleNotificationBell } from './notificationArrival';
 
 type FlyOrigin = Element | DOMRect | { x: number; y: number } | null | undefined;
 
@@ -49,18 +50,7 @@ function isMotionDisabled(): boolean {
 }
 
 function findVisibleBellButton(): HTMLElement | null {
-  if (typeof document === 'undefined') return null;
-  const candidates = document.querySelectorAll<HTMLElement>('[data-notification-bell="true"]');
-  for (const el of candidates) {
-    const rect = el.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) continue;
-    const style = window.getComputedStyle(el);
-    if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) {
-      continue;
-    }
-    return el;
-  }
-  return null;
+  return findVisibleNotificationBell();
 }
 
 function resolveOriginPoint(origin: FlyOrigin): { x: number; y: number } {

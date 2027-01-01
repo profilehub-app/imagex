@@ -370,14 +370,17 @@ async def run_audit():
                       .map(i => i.getAttribute('src') || i.alt || 'img');
                     const overflow = document.documentElement.scrollWidth - window.innerWidth;
                     const topBarRight = Array.from(
-                      document.querySelectorAll('.tl-top-bar > div:last-child > button')
+                      document.querySelectorAll('.tl-top-bar-inner > div:last-child > button')
                     );
+                    const bellBtn = document.querySelector('[data-timeline-topbar="true"] [data-notification-bell="true"]');
                     const heights = topBarRight.map(el => el.getBoundingClientRect().height);
                     const maxDelta = heights.length > 1 ? Math.max(...heights) - Math.min(...heights) : 0;
                     return {
                       brokenCount: broken.length,
                       broken,
                       overflow,
+                      bellPresent: Boolean(bellBtn),
+                      topBarButtonCount: topBarRight.length,
                       heights,
                       maxDelta,
                     };
@@ -385,7 +388,15 @@ async def run_audit():
             )
             assert layout_metrics["brokenCount"] == 0, f"Broken images found: {layout_metrics['broken']}"
             assert layout_metrics["overflow"] <= 1, f"Horizontal overflow on desktop: {layout_metrics['overflow']}px"
+            assert layout_metrics["bellPresent"], "Notification bell button missing from TimelineTopBar"
+            assert layout_metrics["topBarButtonCount"] >= 3, f"Expected >= 3 buttons in TimelineTopBar right cluster: {layout_metrics}"
             assert layout_metrics["maxDelta"] == 0, f"TopBar sibling button height delta must be 0px: {layout_metrics}"
+
+            # 1a. Notification bell opens global NotificationDrawer and Escape closes it
+            await page.locator('[data-timeline-topbar="true"] [data-notification-bell="true"]').click()
+            await page.locator('[data-testid="notification-drawer-watched-shortcut"]').wait_for(state="visible", timeout=5000)
+            await page.keyboard.press("Escape")
+            await page.locator('[data-testid="notification-drawer-watched-shortcut"]').wait_for(state="hidden", timeout=5000)
 
             # 1b. Full-Viewport Flagship Layout & Cinema Grid Geometry (1440px -> >= 3 cols)
             redesign_metrics = await page.evaluate(

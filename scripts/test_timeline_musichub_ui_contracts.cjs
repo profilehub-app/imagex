@@ -188,13 +188,20 @@ test('TimelineNavigationRail renders 4 destinations, dedupes sources, separates 
   assert.ok(collapsed.includes('data-collapsed="true"'), 'Collapsed attribute missing');
 });
 
-test('TimelineTopBar renders history buttons, pill search, overflow menu, and h-9 parity', () => {
+test('TimelineTopBar renders history buttons, pill search, notification bell, overflow menu, and h-9 parity', () => {
   const html = renderTopBar();
   assert.ok(html.includes('data-timeline-history-back="true"'), 'History back button missing');
   assert.ok(html.includes('data-timeline-history-forward="true"'), 'History forward button missing');
   assert.ok(html.includes('data-timeline-home-btn="true"'), 'Home button missing');
   assert.ok(html.includes('data-omni-search-input="true"'), 'Search input missing');
+  assert.ok(html.includes('data-notification-bell="true"'), 'Notification bell button missing');
   assert.ok(html.includes('data-timeline-topbar-overflow="true"'), 'Overflow menu trigger missing');
+  const safeIdx = html.indexOf('data-safe-mode-toggle="true"');
+  const bellIdx = html.indexOf('data-notification-bell="true"');
+  const overflowIdx = html.indexOf('data-timeline-topbar-overflow="true"');
+  assert.ok(safeIdx !== -1 && bellIdx > safeIdx && overflowIdx > bellIdx, 'Right cluster must follow SafeMode -> Bell -> Overflow order');
+  const bellTag = html.slice(html.lastIndexOf('<button', bellIdx), html.indexOf('>', bellIdx) + 1);
+  assert.ok(bellTag.includes('h-9') && bellTag.includes('w-9'), 'Notification bell must enforce h-9 w-9 parity');
   assert.ok(html.includes('h-9'), 'Action buttons must enforce h-9 parity');
 });
 
@@ -264,6 +271,9 @@ test('ProfileTimelineView enforces source filter vs portal separation and 100% b
     'layoutGrid',
     'layoutFeed',
     'featuredCreators',
+    'notifications',
+    'notificationsUnreadOne',
+    'notificationsUnreadMany',
   ]) {
     assert.ok(pt[key] && en[key], `Missing bilingual key profileTimeline.${key}`);
   }

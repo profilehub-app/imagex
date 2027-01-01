@@ -276,7 +276,12 @@ async def _ensure_remuxed_m4a(
             if len(raw) != total_size:
                 _mark_non_remuxable(url, _REMUX_ERROR_COOLDOWN_S)
                 return None, (prefix or None)
-            remuxed = await asyncio.to_thread(remux_dash_mp4_to_progressive_m4a, bytes(raw))
+            from ..runtime_lanes import get_music_pool
+            remuxed = await asyncio.get_running_loop().run_in_executor(
+                get_music_pool(),
+                remux_dash_mp4_to_progressive_m4a,
+                bytes(raw),
+            )
             if remuxed is None:
                 _mark_non_remuxable(url)
                 return None, (prefix or None)

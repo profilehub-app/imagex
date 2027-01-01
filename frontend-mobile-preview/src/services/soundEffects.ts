@@ -2,6 +2,13 @@
 let audioCtx: AudioContext | null = null;
 let lastNotifySoundAt = 0;
 
+const NOTIFY_SOUND_THROTTLE_MS = 350;
+
+function clampVolumeScale(scale: number): number {
+  if (!Number.isFinite(scale)) return 1;
+  return Math.max(0, Math.min(1, scale));
+}
+
 function getAudioContext(): AudioContext | null {
   if (typeof window === 'undefined') return null;
   if (!audioCtx) {
@@ -239,47 +246,73 @@ export const soundEffects = {
   },
 
   // Crisp ascending chime for success notifications (downloads, saves, completions)
-  notifySuccess(enabled = true) {
-    if (!enabled) return;
+  notifySuccess(enabled = true, volumeScale = 1) {
+    const scale = clampVolumeScale(volumeScale);
+    if (!enabled || scale <= 0) return;
     try {
       const ctx = getAudioContext();
       if (!ctx) return;
-      scheduleTone(ctx, { type: 'sine', startFreq: 587.33, duration: 0.16, volume: 0.12, delay: 0 });      // D5
-      scheduleTone(ctx, { type: 'sine', startFreq: 880.0, duration: 0.24, volume: 0.13, delay: 0.075 });   // A5
-      scheduleTone(ctx, { type: 'triangle', startFreq: 1174.66, duration: 0.26, volume: 0.06, delay: 0.13 }); // D6 shimmer
+      const play = scale < 1 ? scheduleWarmTone : null;
+      if (play) {
+        play(ctx, { type: 'sine', freq: 587.33, duration: 0.16, volume: 0.12 * scale, delay: 0, cutoff: 1900 });
+        play(ctx, { type: 'sine', freq: 880.0, duration: 0.24, volume: 0.13 * scale, delay: 0.075, cutoff: 2100 });
+        play(ctx, { type: 'triangle', freq: 1174.66, duration: 0.26, volume: 0.06 * scale, delay: 0.13, cutoff: 1700 });
+      } else {
+        scheduleTone(ctx, { type: 'sine', startFreq: 587.33, duration: 0.16, volume: 0.12, delay: 0 });      // D5
+        scheduleTone(ctx, { type: 'sine', startFreq: 880.0, duration: 0.24, volume: 0.13, delay: 0.075 });   // A5
+        scheduleTone(ctx, { type: 'triangle', startFreq: 1174.66, duration: 0.26, volume: 0.06, delay: 0.13 }); // D6 shimmer
+      }
     } catch (_) {}
   },
 
   // Soft modern pop for informational notifications
-  notifyInfo(enabled = true) {
-    if (!enabled) return;
+  notifyInfo(enabled = true, volumeScale = 1) {
+    const scale = clampVolumeScale(volumeScale);
+    if (!enabled || scale <= 0) return;
     try {
       const ctx = getAudioContext();
       if (!ctx) return;
-      scheduleTone(ctx, { type: 'sine', startFreq: 523.25, endFreq: 659.25, duration: 0.11, volume: 0.09, delay: 0 });
-      scheduleTone(ctx, { type: 'sine', startFreq: 783.99, duration: 0.14, volume: 0.07, delay: 0.06 });
+      if (scale < 1) {
+        scheduleWarmTone(ctx, { type: 'sine', freq: 523.25, endFreq: 659.25, duration: 0.11, volume: 0.09 * scale, delay: 0, cutoff: 1850 });
+        scheduleWarmTone(ctx, { type: 'sine', freq: 783.99, duration: 0.14, volume: 0.07 * scale, delay: 0.06, cutoff: 1950 });
+      } else {
+        scheduleTone(ctx, { type: 'sine', startFreq: 523.25, endFreq: 659.25, duration: 0.11, volume: 0.09, delay: 0 });
+        scheduleTone(ctx, { type: 'sine', startFreq: 783.99, duration: 0.14, volume: 0.07, delay: 0.06 });
+      }
     } catch (_) {}
   },
 
   // Gentle double-tone alert for warnings
-  notifyWarning(enabled = true) {
-    if (!enabled) return;
+  notifyWarning(enabled = true, volumeScale = 1) {
+    const scale = clampVolumeScale(volumeScale);
+    if (!enabled || scale <= 0) return;
     try {
       const ctx = getAudioContext();
       if (!ctx) return;
-      scheduleTone(ctx, { type: 'triangle', startFreq: 520, duration: 0.11, volume: 0.1, delay: 0 });
-      scheduleTone(ctx, { type: 'triangle', startFreq: 440, duration: 0.16, volume: 0.1, delay: 0.12 });
+      if (scale < 1) {
+        scheduleWarmTone(ctx, { type: 'triangle', freq: 520, duration: 0.11, volume: 0.1 * scale, delay: 0, cutoff: 1700 });
+        scheduleWarmTone(ctx, { type: 'triangle', freq: 440, duration: 0.16, volume: 0.1 * scale, delay: 0.12, cutoff: 1600 });
+      } else {
+        scheduleTone(ctx, { type: 'triangle', startFreq: 520, duration: 0.11, volume: 0.1, delay: 0 });
+        scheduleTone(ctx, { type: 'triangle', startFreq: 440, duration: 0.16, volume: 0.1, delay: 0.12 });
+      }
     } catch (_) {}
   },
 
   // Distinct muted low double-thud for errors
-  notifyError(enabled = true) {
-    if (!enabled) return;
+  notifyError(enabled = true, volumeScale = 1) {
+    const scale = clampVolumeScale(volumeScale);
+    if (!enabled || scale <= 0) return;
     try {
       const ctx = getAudioContext();
       if (!ctx) return;
-      scheduleTone(ctx, { type: 'triangle', startFreq: 260, endFreq: 190, duration: 0.13, volume: 0.12, delay: 0 });
-      scheduleTone(ctx, { type: 'triangle', startFreq: 200, endFreq: 140, duration: 0.18, volume: 0.12, delay: 0.13 });
+      if (scale < 1) {
+        scheduleWarmTone(ctx, { type: 'triangle', freq: 260, endFreq: 190, duration: 0.13, volume: 0.12 * scale, delay: 0, cutoff: 1200 });
+        scheduleWarmTone(ctx, { type: 'triangle', freq: 200, endFreq: 140, duration: 0.18, volume: 0.12 * scale, delay: 0.13, cutoff: 1100 });
+      } else {
+        scheduleTone(ctx, { type: 'triangle', startFreq: 260, endFreq: 190, duration: 0.13, volume: 0.12, delay: 0 });
+        scheduleTone(ctx, { type: 'triangle', startFreq: 200, endFreq: 140, duration: 0.18, volume: 0.12, delay: 0.13 });
+      }
     } catch (_) {}
   },
 
@@ -351,20 +384,26 @@ export const soundEffects = {
     } catch (_) {}
   },
 
-  // Unified notification sound dispatcher with burst throttling
-  notify(type: 'success' | 'warning' | 'info' | 'error', enabled = true) {
-    if (!enabled) return;
+  // Unified notification sound dispatcher with burst throttling (350ms) and clamped volumeScale
+  notify(
+    type: 'success' | 'warning' | 'info' | 'error',
+    enabled = true,
+    volumeScale = 1,
+    opts?: { bypassThrottle?: boolean },
+  ) {
+    const scale = clampVolumeScale(volumeScale);
+    if (!enabled || scale <= 0) return;
     const now = Date.now();
-    if (now - lastNotifySoundAt < 120) return;
+    if (!opts?.bypassThrottle && now - lastNotifySoundAt < NOTIFY_SOUND_THROTTLE_MS) return;
     lastNotifySoundAt = now;
     if (type === 'success') {
-      this.notifySuccess(true);
+      this.notifySuccess(true, scale);
     } else if (type === 'error') {
-      this.notifyError(true);
+      this.notifyError(true, scale);
     } else if (type === 'warning') {
-      this.notifyWarning(true);
+      this.notifyWarning(true, scale);
     } else {
-      this.notifyInfo(true);
+      this.notifyInfo(true, scale);
     }
   }
 };

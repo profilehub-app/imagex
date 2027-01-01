@@ -4,11 +4,14 @@ import React, { useCallback, useEffect, useLayoutEffect, useState, useRef } from
 import { AlertTriangle } from 'lucide-react';
 import { useAppStore } from './store/useAppStore';
 import { selectIsMusicLockedBySafeMode, useContentSafetyStore } from './store/useContentSafetyStore';
+import { useMusicPlayerStore } from './store/useMusicPlayerStore';
 import { soundEffects } from './services/soundEffects';
 import {
   registerActivityLanguageGetter,
   registerBackgroundNotificationSink,
 } from './services/backgroundActivityStore';
+import { registerMusicPlaybackStatusGetter } from './services/notificationArrival';
+import { sanitizeOverlaySettings } from './services/notificationPrivacy';
 import { useScrollRestoration } from './hooks/useScrollRestoration';
 import { useProfileHubStore } from './store/useProfileHubStore';
 import { useProfileTimelineStore } from './store/useProfileTimelineStore';
@@ -341,6 +344,10 @@ const AppShell: React.FC<AppShellProps> = ({
     registerActivityLanguageGetter(() =>
       useAppStore.getState().settings?.language === 'en-US' ? 'en-US' : 'pt-BR',
     );
+    registerMusicPlaybackStatusGetter(() => {
+      const musicStatus = useMusicPlayerStore.getState().status;
+      return musicStatus === 'playing' || musicStatus === 'buffering' || musicStatus === 'resolving';
+    });
     registerBackgroundNotificationSink((event) => {
       useAppStore.getState().addNotification({
         type: event.type,
@@ -354,8 +361,33 @@ const AppShell: React.FC<AppShellProps> = ({
         silent: event.silent,
       });
     });
+    const onSettingsStorage = (e: StorageEvent) => {
+      if (e.key !== 'imagex_settings' || !e.newValue) return;
+      try {
+        const parsed = JSON.parse(e.newValue);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+        const sanitized = sanitizeOverlaySettings(parsed);
+        const rawObj = parsed as Record<string, unknown>;
+        useAppStore.setState((prev) => {
+          const nextSettings = {
+            ...prev.settings,
+            ...sanitized,
+            ...(typeof rawObj.soundEnabled === 'boolean' ? { soundEnabled: rawObj.soundEnabled } : {}),
+          };
+          if (sanitized.inAppOverlayMode === 'off') {
+            return { settings: nextSettings, activeToasts: [], previewToast: null };
+          }
+          return { settings: nextSettings };
+        });
+      } catch {
+        // Ignore malformed cross-tab storage payloads
+      }
+    };
+    window.addEventListener('storage', onSettingsStorage);
     return () => {
+      window.removeEventListener('storage', onSettingsStorage);
       registerActivityLanguageGetter(null);
+      registerMusicPlaybackStatusGetter(null);
       registerBackgroundNotificationSink(null);
     };
   }, []);

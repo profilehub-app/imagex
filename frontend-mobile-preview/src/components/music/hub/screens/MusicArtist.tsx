@@ -36,6 +36,11 @@ import {
   resolveRecordingCoverCandidates,
   resolveReleaseCoverCandidates,
 } from '../../../../services/musicCoverArt';
+import {
+  findTrustedSavedRemoteArtistId,
+  isOpaqueRemoteArtistId,
+  normalizeArtistMatchText,
+} from '../../../../services/musicArtistLinks';
 import { MusicHero } from '../parts/MusicHero';
 import { MusicActionButton, MusicPlayButton } from '../parts/MusicActionButton';
 import { MusicActionMenu, MusicActionMenuItem } from '../parts/MusicActionMenu';
@@ -57,17 +62,10 @@ export interface MusicArtistProps {
   onLanAuthRequired?: () => void;
 }
 
-function isOpaqueRemoteArtistId(id: string): boolean {
-  return /^UC[A-Za-z0-9_-]{4,}$/.test(id.trim());
-}
+export { findTrustedSavedRemoteArtistId };
 
 function normalizeMatchText(value: string): string {
-  return value
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .replace(/\s+/g, ' ')
-    .trim();
+  return normalizeArtistMatchText(value);
 }
 
 function normalizeAlbumRefId(id: string): string {
@@ -78,26 +76,6 @@ function albumTitleYearKey(album: Album): string {
   const normTitle = normalizeMatchText(album.title);
   const yearPart = album.year != null ? String(album.year) : '';
   return `${normTitle}|${yearPart}`;
-}
-
-export function findTrustedSavedRemoteArtistId(
-  savedArtists: Record<string, { artist_key: string; name: string }>,
-  provider: string,
-  query: string,
-): string | null {
-  const target = normalizeMatchText(query);
-  if (!target) return null;
-  const keyPrefix = `${provider}:`;
-  const matchedIds = new Set<string>();
-  for (const entry of Object.values(savedArtists || {})) {
-    if (!entry?.artist_key?.startsWith(keyPrefix)) continue;
-    const rawId = entry.artist_key.slice(keyPrefix.length).trim();
-    if (!isOpaqueRemoteArtistId(rawId)) continue;
-    if (normalizeMatchText(entry.name || '') === target) {
-      matchedIds.add(rawId);
-    }
-  }
-  return matchedIds.size === 1 ? Array.from(matchedIds)[0] : null;
 }
 
 export function pickBestRemoteArtistId(items: Item[], query: string): string | null {
@@ -115,6 +93,18 @@ export function pickBestRemoteArtistId(items: Item[], query: string): string | n
     ),
   );
   return uniqueExactIds.length === 1 ? uniqueExactIds[0] : null;
+}
+
+function hasAmbiguousRemoteArtistMatch(items: Item[], query: string): boolean {
+  const target = normalizeMatchText(query);
+  if (!target) return false;
+  const exactIds = new Set(
+    items
+      .filter((item): item is Artist => isArtist(item) && isOpaqueRemoteArtistId(item.ref.id))
+      .filter((c) => normalizeMatchText(c.title) === target)
+      .map((c) => c.ref.id),
+  );
+  return exactIds.size > 1;
 }
 
 export function mergeArtistDetail(prev: ArtistDetail | null, next: ArtistDetail): ArtistDetail {
@@ -197,6 +187,7 @@ export const MusicArtist: React.FC<MusicArtistProps> = ({
 
   const [remoteDetail, setRemoteDetail] = useState<ArtistDetail | null>(null);
   const [loading, setLoading] = useState(false);
+  const [resolutionIssue, setResolutionIssue] = useState<'none' | 'ambiguous' | 'not_found'>('none');
   const requestSeqRef = useRef(0);
   const onLanAuthRequiredRef = useRef(onLanAuthRequired);
   onLanAuthRequiredRef.current = onLanAuthRequired;
@@ -206,6 +197,7 @@ export const MusicArtist: React.FC<MusicArtistProps> = ({
   useEffect(() => {
     const reqSeq = ++requestSeqRef.current;
     setRemoteDetail(null);
+    setResolutionIssue('none');
 
     if (offlineOnly || !artistId.trim()) {
       setLoading(false);
@@ -239,6 +231,10 @@ export const MusicArtist: React.FC<MusicArtistProps> = ({
               });
               if (isStale()) return;
               resolvedArtistId = pickBestRemoteArtistId(searchRes.data.items, artistId);
+              if (!resolvedArtistId && hasAmbiguousRemoteArtistMatch(searchRes.data.items, artistId)) {
+                setResolutionIssue('ambiguous');
+                break;
+              }
               const hasRetryableIssue = Boolean(searchRes.issues?.some((issue) => issue.retryable));
               if (!resolvedArtistId && (searchRes.partial || hasRetryableIssue)) {
                 shouldRetry = true;
@@ -264,7 +260,12 @@ export const MusicArtist: React.FC<MusicArtistProps> = ({
 
         }
 
-        if (!resolvedArtistId || isStale()) return;
+        if (!resolvedArtistId || isStale()) {
+          if (!isStale()) {
+            setResolutionIssue((prev) => (prev === 'ambiguous' ? prev : 'not_found'));
+          }
+          return;
+        }
         const firstRes = await getCatalogArtist(provider, resolvedArtistId, {
           locale: language,
           market,
@@ -460,13 +461,35 @@ export const MusicArtist: React.FC<MusicArtistProps> = ({
   }
 
   if (!remoteDetail && localAlbums.length === 0 && topSongs.length === 0) {
+    if (offlineOnly) {
+      return (
+        <MusicScreenState
+          variant="offline"
+          title={t.states.offlineTitle}
+          description={t.states.offlineDesc}
+          actionLabel={t.back}
+          onAction={onBack}
+        />
+      );
+    }
+    const searchQuery = artistId.trim();
     return (
       <MusicScreenState
         variant="not_found"
         title={t.states.notFoundTitle}
-        description={t.states.notFoundDesc}
-        actionLabel={t.back}
-        onAction={onBack}
+        description={
+          resolutionIssue === 'ambiguous'
+            ? t.player.artistAmbiguousHint
+            : t.states.notFoundDesc
+        }
+        actionLabel={searchQuery ? t.player.searchArtistFallback : t.back}
+        onAction={
+          searchQuery
+            ? () => onNavigate({ screen: 'search', q: searchQuery, filter: 'artists' })
+            : onBack
+        }
+        secondaryActionLabel={searchQuery ? t.back : undefined}
+        onSecondaryAction={searchQuery ? onBack : undefined}
       />
     );
   }

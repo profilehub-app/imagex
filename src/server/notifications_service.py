@@ -401,6 +401,7 @@ class NotificationsService:
             "ts": datetime.now(timezone.utc).isoformat(),
         }
 
+        dead_subscribers: list[tuple[asyncio.AbstractEventLoop | None, asyncio.Queue[dict[str, Any]]]] = []
         for loop, queue in subscribers:
             def _deliver(target_q: asyncio.Queue[dict[str, Any]] = queue, msg: dict[str, Any] = envelope) -> None:
                 if target_q.full():
@@ -413,13 +414,23 @@ class NotificationsService:
                 except asyncio.QueueFull:
                     pass
 
-            if loop is not None and not loop.is_closed():
+            if loop is not None:
+                if loop.is_closed():
+                    dead_subscribers.append((loop, queue))
+                    continue
                 try:
                     loop.call_soon_threadsafe(_deliver)
                 except RuntimeError:
-                    pass
+                    dead_subscribers.append((loop, queue))
             else:
                 _deliver()
+
+        if dead_subscribers:
+            dead_queues = {q for _, q in dead_subscribers}
+            with self._lock:
+                self._sse_subscribers = [
+                    (loop, q) for (loop, q) in self._sse_subscribers if q not in dead_queues
+                ]
 
     def register_wakeup_callback(self, cb: Callable[..., Any]) -> None:
         """Register a scheduler wakeup hook invoked when watch config or targets change."""

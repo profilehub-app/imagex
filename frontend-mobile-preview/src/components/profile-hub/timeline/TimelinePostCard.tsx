@@ -6,6 +6,7 @@ import {
   isLocalBlobOrDataUrl,
   isOfflineLocalSource,
 } from '../../video-player/engine/videoPlayerCore';
+import { fetchVideoStreamQualities } from '../../video-player/engine/qualitiesFetchClient';
 import { getOfflineVideoBlobs } from '../../../services/videoOfflineDb';
 import {
   Heart,
@@ -645,73 +646,57 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
       const controller = new AbortController();
       const requestGeneration = playbackGenerationRef.current;
       const promise = (async (): Promise<FreshTimelineStreams | null> => {
-        const timeoutId = typeof globalThis.setTimeout === 'function'
-          ? globalThis.setTimeout(() => controller.abort(), 15000)
-          : null;
         try {
-          const res = await fetch(
-            `/api/video-stream-qualities?url=${encodeURIComponent(targetUrl)}&referer=${encodeURIComponent(
-              canonicalReferer || ''
-            )}${force ? `&_t=${Date.now()}` : ''}`, { signal: controller.signal }
+          const data = await fetchVideoStreamQualities<TimelineVideoQuality>({
+            targetUrl,
+            referer: canonicalReferer,
+            force,
+            callerSignal: controller.signal,
+          });
+          if (!data) return null;
+          if (!mountedRef.current || controller.signal.aborted || requestGeneration !== playbackGenerationRef.current) return null;
+          const norm = normalizeTimelineQualities(
+            data.qualities,
+            data.target_page || canonicalReferer
           );
-          if (timeoutId !== null && typeof globalThis.clearTimeout === 'function') {
-            globalThis.clearTimeout(timeoutId);
-          }
-          const headerDiag = (res.headers?.get?.('x-imagex-diagnostic') || '').trim().toLowerCase();
-          if (res.status === 410 || headerDiag === 'source_unavailable') {
-            return { qualities: [], diagnostic: { stage: 'resolution', code: 'source_unavailable', httpStatus: res.status } };
-          }
-          if (!res.ok) {
-          if (res.status === 403 && (res.headers?.get?.('content-type') || '').includes('text/plain')) {
-            const bodyText = await res.text().catch(() => '');
-            if (bodyText.toLowerCase().includes('cloudflare')) {
-              return { qualities: [], diagnostic: { stage: 'resolution', code: 'session_expired' } };
-            }
-          }
-          return { qualities: [], diagnostic: { stage: 'resolution', code: 'request_failed', httpStatus: res.status } };
-        }
-        let data: any;
-        try {
-          data = await res.json();
-        } catch {
-          return controller.signal.aborted ? null : { qualities: [], diagnostic: { stage: 'resolution', code: 'unknown' } };
-        }
-        if (!mountedRef.current || controller.signal.aborted || requestGeneration !== playbackGenerationRef.current) return null;
-        const norm = normalizeTimelineQualities(
-          data?.qualities,
-          data?.target_page || canonicalReferer
-        );
-        const mHls =
-          typeof data?.master_hls_url === 'string' && data.master_hls_url
-            ? data.master_hls_url
-            : undefined;
-        const progressiveStream = typeof data?.progressive_stream_url === 'string' && data.progressive_stream_url
-          ? data.progressive_stream_url : undefined;
+          const mHls =
+            typeof data.master_hls_url === 'string' && data.master_hls_url
+              ? data.master_hls_url
+              : undefined;
+          const progressiveStream = typeof data.progressive_stream_url === 'string' && data.progressive_stream_url
+            ? data.progressive_stream_url : undefined;
 
-        if (norm.length > 0 || mHls || progressiveStream) {
-          qualitiesFetchedRef.current = true;
-          setHasFetchedQualities(true);
+          if (norm.length > 0 || mHls || progressiveStream) {
+            qualitiesFetchedRef.current = true;
+            setHasFetchedQualities(true);
+          }
+          if (norm.length > 0) {
+            setQualities(norm);
+          }
+          if (mHls) {
+            setMasterHlsUrl(mHls);
+          }
+          if (!watchPresentation) updatePostStream(post.id, {
+            qualities: norm.length > 0 ? norm : undefined,
+            masterHlsUrl: mHls,
+            videoUrl: norm[0]?.streamUrl || mHls || progressiveStream || post.videoUrl,
+          });
+          return {
+            qualities: norm,
+            masterHls: mHls,
+            progressiveStream,
+            diagnostic:
+              parsePlaybackDiagnostic(data.diagnostic) ||
+              (!norm.length && !mHls && !progressiveStream
+                ? { stage: 'resolution', code: data.is_hls ? 'hls_error' : (data.error ? 'extraction_failed' : 'no_formats') }
+                : null),
+          };
+        } catch {
+          return controller.signal.aborted ? null : { qualities: [], diagnostic: { stage: 'resolution', code: 'network_error' } };
+        } finally {
+          if (qualitiesRequestRef.current?.controller === controller) qualitiesRequestRef.current = null;
         }
-        if (norm.length > 0) {
-          setQualities(norm);
-        }
-        if (mHls) {
-          setMasterHlsUrl(mHls);
-        }
-        if (!watchPresentation) updatePostStream(post.id, {
-          qualities: norm.length > 0 ? norm : undefined,
-          masterHlsUrl: mHls,
-          videoUrl: norm[0]?.streamUrl || mHls || progressiveStream || post.videoUrl,
-        });
-        return { qualities: norm, masterHls: mHls, progressiveStream, diagnostic: parsePlaybackDiagnostic(data?.diagnostic) || (!norm.length && !mHls && !progressiveStream ? { stage: 'resolution', code: data?.is_hls ? 'hls_error' : (data?.error ? 'extraction_failed' : 'no_formats') } : null) };
-      } catch {
-        return controller.signal.aborted ? null : { qualities: [], diagnostic: { stage: 'resolution', code: 'network_error' } };
-      } finally {
-        if (timeoutId !== null && typeof globalThis.clearTimeout === 'function') {
-          globalThis.clearTimeout(timeoutId);
-        }
-        if (qualitiesRequestRef.current?.controller === controller) qualitiesRequestRef.current = null;
-      } })();
+      })();
       qualitiesRequestRef.current = { controller, generation: requestGeneration, promise };
       return promise;
     },
@@ -754,7 +739,11 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
             effectiveStream = fresh.progressiveStream;
           }
         }
-        if (!fresh?.masterHls && !fresh?.qualities.length && !fresh?.progressiveStream) { markPlaybackFailed(fresh?.diagnostic); return; }
+        if (fresh === null) return;
+        if (!fresh.masterHls && !fresh.qualities.length && !fresh.progressiveStream) {
+          markPlaybackFailed(fresh.diagnostic ?? { stage: 'resolution', code: 'no_formats' });
+          return;
+        }
       } else if (!isLocalOfflineMedia && !restorePaused && !qualitiesFetchedRef.current) {
         // Background fetch of full quality options without blocking playback
         void fetchFreshQualities(false);

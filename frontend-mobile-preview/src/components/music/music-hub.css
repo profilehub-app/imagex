@@ -1002,6 +1002,38 @@ html[data-keyboard-open='true'] .music-hub-mobile-nav {
   transition-timing-function: ease-out;
 }
 
+/* Inline clickable artist links (0.0° calm posture, 0px layout delta, WCAG focus ring) */
+.music-artist-link {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  border-radius: 4px;
+  cursor: pointer;
+  text-decoration: none;
+  text-underline-offset: 2px;
+  -webkit-tap-highlight-color: transparent;
+  transition: color 140ms ease-out, text-decoration-color 140ms ease-out;
+}
+
+@media (hover: hover) {
+  .music-artist-link:hover {
+    color: var(--tl-text-primary, #f1f5f9);
+    text-decoration: underline;
+    text-decoration-color: currentColor;
+  }
+}
+
+.music-artist-link:focus-visible {
+  outline: 2px solid var(--music-accent-strong, var(--tl-accent, #38bdf8));
+  outline-offset: 2px;
+}
+
+.music-artist-link:active {
+  color: var(--tl-text-primary, #f1f5f9);
+}
+
 /* Tier 2 — Stationary Hitbox + Sculpted 3D Relief + 22° Projective Press */
 .music-btn-3d {
   position: relative;
@@ -1507,7 +1539,7 @@ html[data-keyboard-open='true'] .music-hub-mobile-nav {
 }
 
 /* The outer button keeps its layout and pointer target in either motion mode. */
-[data-music-motion='off'] :is(.music-tier1, .music-btn-shell, .music-btn-icon-upright, .music-fx-layer, .music-morph-layer, .music-action-spinner, .music-switch-thumb, .music-screen-enter, .music-sort-popover[popover], .music-sheet-panel, .music-eq-bar, .heart-pop, .music-dl-pop, .music-dl-shake) {
+[data-music-motion='off'] :is(.music-artist-link, .music-tier1, .music-btn-shell, .music-btn-icon-upright, .music-fx-layer, .music-morph-layer, .music-action-spinner, .music-switch-thumb, .music-screen-enter, .music-sort-popover[popover], .music-sheet-panel, .music-eq-bar, .heart-pop, .music-dl-pop, .music-dl-shake) {
   animation: none !important;
   transition: none !important;
 }

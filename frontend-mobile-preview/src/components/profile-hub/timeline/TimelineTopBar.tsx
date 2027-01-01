@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -12,6 +12,10 @@ import {
   X,
 } from 'lucide-react';
 import { SafeModeToggleButton } from '../../common/SafeModeToggleButton';
+import { NotificationBellButton } from '../../common/NotificationBellButton';
+import { useAppStore } from '../../../store/useAppStore';
+import { selectIsMusicLockedBySafeMode, useContentSafetyStore } from '../../../store/useContentSafetyStore';
+import { isNotificationVisibleInSafeMode } from '../../../services/safeModeRuntime';
 import { translations } from '../../../i18n/translations';
 
 export interface TimelineTopBarProps {
@@ -56,6 +60,23 @@ export const TimelineTopBar: React.FC<TimelineTopBarProps> = ({
   onManageSources,
 }) => {
   const tl = translations[isEn ? 'en-US' : 'pt-BR'].profileTimeline;
+  const setNotificationDrawerOpen = useAppStore((s) => s.setNotificationDrawerOpen);
+  const notifications = useAppStore((s) => s.notifications);
+  const albums = useAppStore((s) => s.albums);
+  const safeModeEnabled = useContentSafetyStore((s) => s.enabled);
+  const musicSafeLocked = useContentSafetyStore(selectIsMusicLockedBySafeMode);
+  const unreadCount = useMemo(() => {
+    if (!safeModeEnabled) return notifications.filter((n) => !n.isRead).length;
+    return notifications.filter(
+      (n) => !n.isRead && isNotificationVisibleInSafeMode(n, albums, musicSafeLocked),
+    ).length;
+  }, [notifications, albums, safeModeEnabled, musicSafeLocked]);
+  const bellAriaLabel =
+    unreadCount > 0
+      ? unreadCount === 1
+        ? tl.notificationsUnreadOne
+        : tl.notificationsUnreadMany.replace('{count}', String(unreadCount))
+      : tl.notifications;
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
@@ -176,6 +197,15 @@ export const TimelineTopBar: React.FC<TimelineTopBarProps> = ({
           </button>
         )}
         <SafeModeToggleButton variant="toolbar" className="h-9 min-h-9" />
+        <NotificationBellButton
+          onClick={() => setNotificationDrawerOpen(true)}
+          unreadCount={unreadCount}
+          title={tl.notifications}
+          ariaLabel={bellAriaLabel}
+          iconSize={16}
+          className="tl-tier1 relative inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-transparent bg-[var(--tl-surface-elevated)] text-[var(--tl-text-secondary)] hover:border-[var(--tl-border-strong)] hover:text-[var(--tl-text-primary)] transition-colors cursor-pointer"
+          unreadDotClassName="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[var(--tl-accent)] ring-2 ring-[var(--tl-surface)]"
+        />
         <button
           ref={triggerRef}
           type="button"

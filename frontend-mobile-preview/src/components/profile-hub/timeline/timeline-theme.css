@@ -4924,9 +4924,96 @@ html[data-keyboard-open='true'] .tl-mobile-bottom-nav {
   .notif-bell-impact-icon,
   .notif-bell-impact-ring,
   .notif-bell-badge-pop,
+  .notif-bell-arrival-swing,
+  .notif-bell-arrival-halo,
+  .notif-bell-arrival-dot-pop,
   .notif-eq-bar,
   .notif-card-wave-bar {
     animation: none !important;
+  }
+}
+
+/* Subtle Notification Arrival Cues (distinct from offline fly-to-bell impact) */
+@keyframes notifBellArrivalSwing {
+  0% { transform: rotate(0deg) scale(1); }
+  16% { transform: rotate(-12deg) scale(1.08); }
+  36% { transform: rotate(10deg) scale(1.06); }
+  56% { transform: rotate(-6deg) scale(1.03); }
+  78% { transform: rotate(2.5deg) scale(1); }
+  100% { transform: rotate(0deg) scale(1); }
+}
+
+@keyframes notifBellArrivalSwingAlert {
+  0% { transform: rotate(0deg) scale(1); }
+  16% { transform: rotate(-15deg) scale(1.1); }
+  36% { transform: rotate(12deg) scale(1.08); }
+  56% { transform: rotate(-7deg) scale(1.04); }
+  78% { transform: rotate(3deg) scale(1); }
+  100% { transform: rotate(0deg) scale(1); }
+}
+
+@keyframes notifBellArrivalHaloScale {
+  0% { transform: scale(0.88); }
+  100% { transform: scale(1.62); }
+}
+
+@keyframes notifBellArrivalHaloFade {
+  0% { opacity: 0.68; }
+  100% { opacity: 0; }
+}
+
+@keyframes notifBellArrivalDotPop {
+  0% { transform: scale(1); }
+  28% { transform: scale(1.38); }
+  58% { transform: scale(0.94); }
+  100% { transform: scale(1); }
+}
+
+.notif-bell-arrival-swing {
+  transform-origin: center 14%;
+  will-change: transform;
+}
+
+.notif-bell-arrival-halo {
+  position: absolute;
+  inset: -2px;
+  border-radius: 9999px;
+  border: 1.5px solid var(--notif-arrival-color, var(--tl-accent, #2563eb));
+  pointer-events: none;
+  will-change: transform, opacity;
+  opacity: 0;
+}
+
+.notif-bell-arrival-pending {
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--notif-arrival-color, var(--tl-accent, #2563eb)) 58%, transparent);
+}
+
+[data-arrival-glow='true'] {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--notif-arrival-color, var(--tl-accent, #2563eb)) 28%, transparent);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .notif-bell-arrival-swing {
+    animation: notifBellArrivalSwing 0.56s cubic-bezier(0.22, 1, 0.36, 1) 1 both;
+  }
+
+  .notif-bell-arrival-swing[data-arrival-tone='error'] {
+    animation-name: notifBellArrivalSwingAlert;
+  }
+
+  .notif-bell-arrival-halo {
+    animation:
+      notifBellArrivalHaloScale 0.62s cubic-bezier(0.22, 1, 0.36, 1) 1 both,
+      notifBellArrivalHaloFade 0.62s ease-out 1 both;
+  }
+
+  .notif-bell-arrival-halo[data-wave='2'] {
+    animation-delay: 0.26s;
+  }
+
+  .notif-bell-arrival-dot-pop {
+    animation: notifBellArrivalDotPop 0.44s cubic-bezier(0.34, 1.56, 0.64, 1) 1 both;
+    will-change: transform;
   }
 }
 
@@ -4934,11 +5021,17 @@ html[data-keyboard-open='true'] .tl-mobile-bottom-nav {
 [data-disable-animations='true'] .notif-bell-impact-icon,
 [data-disable-animations='true'] .notif-bell-impact-ring,
 [data-disable-animations='true'] .notif-bell-badge-pop,
+[data-disable-animations='true'] .notif-bell-arrival-swing,
+[data-disable-animations='true'] .notif-bell-arrival-halo,
+[data-disable-animations='true'] .notif-bell-arrival-dot-pop,
 [data-disable-animations='true'] .notif-eq-bar,
 [data-disable-animations='true'] .notif-card-wave-bar,
 html[data-music-motion='off'] .notif-bell-impact-icon,
 html[data-music-motion='off'] .notif-bell-impact-ring,
-html[data-music-motion='off'] .notif-bell-badge-pop {
+html[data-music-motion='off'] .notif-bell-badge-pop,
+html[data-music-motion='off'] .notif-bell-arrival-swing,
+html[data-music-motion='off'] .notif-bell-arrival-halo,
+html[data-music-motion='off'] .notif-bell-arrival-dot-pop {
   animation: none !important;
 }
 

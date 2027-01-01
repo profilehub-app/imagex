@@ -33,6 +33,7 @@ import { NotificationActivitySection } from './NotificationActivitySection';
 import { useBackgroundActivities } from '../../hooks/useBackgroundActivities';
 import { useProfileTimelineStore } from '../../store/useProfileTimelineStore';
 import { isNotificationVisibleInSafeMode } from '../../services/safeModeRuntime';
+import { registerOverlayBack } from '../../services/overlayBackStack';
 import { validatePublicHttpsUrl } from '../../services/communityConfig';
 import { resolveApiUrl } from '../../services/apiBase';
 import { backendApi } from '../../services/realApi';
@@ -465,7 +466,11 @@ export const NotificationDrawerPanel: React.FC<NotificationDrawerPanelProps> = (
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    const unregisterBack = registerOverlayBack(onClose);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      unregisterBack();
+    };
   }, [open, onClose]);
 
   if (!open) return null;

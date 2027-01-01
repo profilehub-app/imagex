@@ -86,12 +86,25 @@ export function fromHlsError(value: unknown): PlaybackDiagnostic | null {
   return { stage: 'playback', code: 'hls_error' };
 }
 
+const HTTP_STATUS_DIAGNOSTIC_CODES = new Set<PlaybackDiagnosticCode>([
+  'request_failed',
+  'network_error',
+  'rate_limited',
+  'source_unavailable',
+  'session_expired',
+]);
+
 export function playbackDiagnosticMessage(diagnostic: PlaybackDiagnostic | null, language: Language): string {
   const messages = translations[language].player.playbackDiagnostics;
   const code = diagnostic?.code || 'unknown';
   if (code === 'unknown') return messages[diagnostic?.stage || 'playback'];
   const message = messages[code];
-  return diagnostic?.httpStatus && code === 'request_failed'
+  const hasValidHttpStatus =
+    typeof diagnostic?.httpStatus === 'number' &&
+    Number.isInteger(diagnostic.httpStatus) &&
+    diagnostic.httpStatus >= 400 &&
+    diagnostic.httpStatus <= 599;
+  return hasValidHttpStatus && HTTP_STATUS_DIAGNOSTIC_CODES.has(code)
     ? `${message} ${messages.http_status.replace('{status}', String(diagnostic.httpStatus))}`
     : message;
 }

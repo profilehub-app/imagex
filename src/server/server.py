@@ -142,7 +142,13 @@ from .os_file_hider import (
     resolve_existing_os_path,
 )
 
-from .server_log_buffer import create_logs_router, setup_server_logging
+from .server_log_buffer import close_crash_log, create_logs_router, setup_server_logging
+from .event_loop_watchdog import start_event_loop_watchdog, stop_event_loop_watchdog
+from .runtime_lanes import (
+    close_loop_http_clients,
+    shutdown_runtime_lanes,
+    stop_background_event_loop,
+)
 
 logger = logging.getLogger("agent_server")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -279,15 +285,20 @@ async def on_app_startup():
             logger.info("[Startup] Legacy Profile Hub migration: %s", migration_result)
     except Exception:
         logger.exception("[Startup] Legacy Profile Hub migration failed")
-    _install_windows_proactor_disconnect_guard(asyncio.get_running_loop())
+    main_loop = asyncio.get_running_loop()
+    _install_windows_proactor_disconnect_guard(main_loop)
+    try:
+        start_event_loop_watchdog(main_loop)
+    except Exception as e_wd:
+        logger.warning(f"Could not start event loop watchdog: {e_wd}")
     try:
         import anyio.to_thread
         anyio.to_thread.current_default_thread_limiter().total_tokens = 64
     except Exception as e_lim:
         logger.warning(f"Could not raise anyio thread limiter: {e_lim}")
     browser_runtime.prepare()
-    # Load existing albums, jobs and start thumbnail healing at server startup
-    _load_albums_from_disk()
+    # Load existing albums off the event loop, jobs and start thumbnail healing at server startup
+    await _ensure_albums_loaded_async()
     t_albums = time.monotonic()
     _load_jobs_from_disk(clear_zombies=True)
     t_jobs = time.monotonic()
@@ -358,23 +369,54 @@ async def on_app_startup():
 
 @app.on_event("shutdown")
 async def on_app_shutdown():
+    # Step 1: Stop event-loop watchdog before closing loops/handles
     try:
-        _safety_maintenance_coalescer.shutdown(timeout=2.0)
-    except Exception:
-        pass
-    try:
-        from .music_sources.youtube_session import shutdown_youtube_session
-        await shutdown_youtube_session()
-    except Exception:
-        pass
-    try:
-        from .timeline_video_save import cancel_offline_prepare_tasks
-        cancel_offline_prepare_tasks(nsfw_only=False)
-    except Exception:
-        pass
+        stop_event_loop_watchdog()
+    except Exception as exc:
+        logger.warning("on_app_shutdown step1 stop_event_loop_watchdog failed: %s", exc)
+
+    # Step 2: Stop notifications scheduler, YouTube session, offline tasks, and background event loop
     try:
         if _notifications_scheduler is not None:
             await _notifications_scheduler.stop()
+    except Exception as exc:
+        logger.warning("on_app_shutdown step2 _notifications_scheduler.stop failed: %s", exc)
+    try:
+        from .music_sources.youtube_session import shutdown_youtube_session
+        await shutdown_youtube_session()
+    except Exception as exc:
+        logger.warning("on_app_shutdown step2 shutdown_youtube_session failed: %s", exc)
+    try:
+        from .timeline_video_save import cancel_offline_prepare_tasks
+        cancel_offline_prepare_tasks(nsfw_only=False)
+    except Exception as exc:
+        logger.warning("on_app_shutdown step2 cancel_offline_prepare_tasks failed: %s", exc)
+    try:
+        await asyncio.to_thread(stop_background_event_loop)
+    except Exception as exc:
+        logger.warning("on_app_shutdown step2 stop_background_event_loop failed: %s", exc)
+
+    # Step 3: Close registered HTTP clients on the main event loop
+    try:
+        await close_loop_http_clients(asyncio.get_running_loop(), timeout=3.0)
+    except Exception as exc:
+        logger.warning("on_app_shutdown step3 close_loop_http_clients failed: %s", exc)
+
+    # Step 4: Safety maintenance coalescer
+    try:
+        _safety_maintenance_coalescer.shutdown(timeout=2.0)
+    except Exception as exc:
+        logger.warning("on_app_shutdown step4 _safety_maintenance_coalescer.shutdown failed: %s", exc)
+
+    # Step 5: Drain active disk writes (up to 3s) and shut down runtime lane pools
+    try:
+        shutdown_runtime_lanes(disk_wait_timeout=3.0)
+    except Exception as exc:
+        logger.warning("on_app_shutdown step5 shutdown_runtime_lanes failed: %s", exc)
+
+    # Step 6: Disable faulthandler / close crash log, then close session log handler
+    try:
+        close_crash_log()
     except Exception:
         pass
     try:
@@ -1215,6 +1257,10 @@ def _save_album_to_disk(album_id: str, album: Album):
                 is_nsfw=_is_job_url_nsfw(getattr(album, "source_page", "") or _active_jobs[album_id].get("url", "")),
                 tag=f"job-done-{album_id}",
             )
+        if persisted:
+            with _albums_disk_lock:
+                _completed_albums[album_id] = album
+                _publish_albums_snapshot_locked(changed_ids=[album_id])
     except Exception as e:
         logger.warning(f"Failed to persist album to disk: {e}")
     finally:
@@ -1402,8 +1448,81 @@ async def auto_migrate_palettes_in_background():
         logger.warning(f"Background palette auto-migration notice: {e}")
 
 
+import copy as _copy
+from types import MappingProxyType as _MappingProxyType
+from typing import Iterable as _Iterable
+import weakref as _weakref
+
 _albums_disk_lock = threading.RLock()
 _last_albums_dir_mtime: float = 0.0
+_albums_mutation_gen: int = 0
+_albums_disk_invalidation_gen: int = 0
+_albums_loaded_once: bool = False
+_albums_disk_dirty: bool = True
+_albums_snapshot: _MappingProxyType = _MappingProxyType({})
+_albums_reload_locks: _weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = _weakref.WeakKeyDictionary()
+_albums_reload_locks_guard = threading.Lock()
+
+
+def _publish_albums_snapshot_locked(*, changed_ids: Optional[_Iterable[str]] = None) -> None:
+    """Publish a read-only copy-on-write snapshot of _completed_albums (caller holds _albums_disk_lock)."""
+    global _albums_mutation_gen, _albums_snapshot
+    _albums_mutation_gen += 1
+    if changed_ids is None or not _albums_snapshot:
+        new_map = {aid: _copy.deepcopy(alb) for aid, alb in _completed_albums.items()}
+    else:
+        new_map = dict(_albums_snapshot)
+        for aid in changed_ids:
+            if aid in _completed_albums:
+                new_map[aid] = _copy.deepcopy(_completed_albums[aid])
+            else:
+                new_map.pop(aid, None)
+        for stale_aid in list(new_map.keys()):
+            if stale_aid not in _completed_albums:
+                new_map.pop(stale_aid, None)
+    _albums_snapshot = _MappingProxyType(new_map)
+
+
+def get_albums_snapshot() -> _MappingProxyType:
+    """Lock-free O(1) read of the current immutable albums snapshot."""
+    return _albums_snapshot
+
+
+def mark_albums_disk_dirty() -> None:
+    """Mark disk albums state dirty for the next async single-flight reload."""
+    global _albums_disk_dirty, _albums_disk_invalidation_gen, _last_albums_dir_mtime
+    with _albums_disk_lock:
+        _albums_disk_invalidation_gen += 1
+        _albums_disk_dirty = True
+        _last_albums_dir_mtime = 0.0
+
+
+def _get_albums_reload_lock(loop: asyncio.AbstractEventLoop) -> asyncio.Lock:
+    with _albums_reload_locks_guard:
+        lock = _albums_reload_locks.get(loop)
+        if lock is None:
+            lock = asyncio.Lock()
+            _albums_reload_locks[loop] = lock
+        return lock
+
+
+async def _ensure_albums_loaded_async() -> None:
+    """Non-blocking single-flight album loader running disk I/O in disk_io_pool."""
+    global _albums_disk_dirty
+    if _albums_loaded_once and not _albums_disk_dirty:
+        return
+    loop = asyncio.get_running_loop()
+    reload_lock = _get_albums_reload_lock(loop)
+    async with reload_lock:
+        if _albums_loaded_once and not _albums_disk_dirty:
+            return
+        with _albums_disk_lock:
+            invalidation_before = _albums_disk_invalidation_gen
+        from .runtime_lanes import get_disk_io_pool
+        await loop.run_in_executor(get_disk_io_pool(), _load_albums_from_disk)
+        with _albums_disk_lock:
+            _albums_disk_dirty = _albums_disk_invalidation_gen > invalidation_before
+
 
 def _load_albums_from_disk():
     """Loads previously saved albums from data/albums/ on startup.
@@ -1415,15 +1534,21 @@ def _load_albums_from_disk():
 
 def _load_albums_from_disk_locked():
     """Inner implementation of _load_albums_from_disk; caller must hold _albums_disk_lock."""
-    global _hf_restore_done, _last_albums_dir_mtime, _summaries_dirty, _disk_album_mtimes
+    global _hf_restore_done, _last_albums_dir_mtime, _summaries_dirty, _disk_album_mtimes, _albums_loaded_once, _albums_disk_dirty
     from src.core.startup_policy import startup_maintenance_enabled
     maintenance = startup_maintenance_enabled()
     if not os.path.exists(ALBUMS_DIR):
+        _albums_loaded_once = True
+        _albums_disk_dirty = False
         return
 
     try:
         dir_mtime = os.path.getmtime(ALBUMS_DIR)
-        if _completed_albums and dir_mtime == _last_albums_dir_mtime and not _summaries_dirty:
+        if _completed_albums and dir_mtime == _last_albums_dir_mtime and not _summaries_dirty and not _albums_disk_dirty:
+            _albums_loaded_once = True
+            _albums_disk_dirty = False
+            if not _albums_snapshot:
+                _publish_albums_snapshot_locked()
             return
         _last_albums_dir_mtime = dir_mtime
     except Exception:
@@ -1575,11 +1700,15 @@ def _load_albums_from_disk_locked():
 
     deleted = set(_disk_album_mtimes.keys()) - current_files
     for df in deleted:
-        aid = df[:-5]
+        aid = df[1:-5] if df.startswith(".") else df[:-5]
         _completed_albums.pop(aid, None)
         _disk_album_mtimes.pop(df, None)
         changed = True
 
+    _albums_loaded_once = True
+    _albums_disk_dirty = False
+    if changed or not _albums_snapshot:
+        _publish_albums_snapshot_locked()
     if changed:
         _mark_album_summaries_dirty()
 
@@ -4279,7 +4408,9 @@ def _extract_video_info_from_url_or_albums(stream_url: str, referer: Optional[st
                     alb_data = json.load(fp)
                 alb = Album.model_validate(alb_data)
                 if _search_in_album(aid, alb):
-                    _completed_albums[aid] = alb
+                    with _albums_disk_lock:
+                        _completed_albums[aid] = alb
+                        _publish_albums_snapshot_locked(changed_ids=[aid])
                     break
             except Exception:
                 continue
@@ -6583,6 +6714,23 @@ async def _resolve_embed_player_xhr_streams(
     }
 
 
+STREAM_QUALITIES_DEADLINE_S = 22.0
+_STREAM_ERR_QUERY_RE = re.compile(r"((?:https?://[^\s?]+)|(?:/api/[^\s?]+))\?[^\s\"'<>]+")
+
+
+def _format_stream_err_note(msg: Any) -> str:
+    """Scrub secrets, strip URL query strings, and truncate a diagnostic note to 200 chars."""
+    text = str(msg)
+    try:
+        from .server_log_buffer import scrub_secrets
+        text = scrub_secrets(text)
+    except Exception:
+        pass
+    text = _STREAM_ERR_QUERY_RE.sub(r"\1", text)
+    text = " ".join(text.split())
+    return text[:200]
+
+
 @app.get("/api/video-stream-qualities")
 async def get_video_stream_qualities(
     url: str = Query(..., description="Target video stream URL or page URL"),
@@ -6591,9 +6739,22 @@ async def get_video_stream_qualities(
 ):
     """
     Returns all available video resolutions/qualities for a given stream or target page.
-    Supports HLS streams, YouTube, tube sites, and generic web streams.
-    Enables manual quality selection (1080p, 720p, 480p, etc.) and adaptive bitrate streaming.
+    Supports HLS streams and generic web streams with strict deadline budgeting,
+    cancellation-safe single-flight coalescing, and structured [STREAM-ERR] logging.
     """
+    import collections as _collections
+
+    started_mono = time.monotonic()
+
+    def remaining_budget() -> float:
+        return max(0.0, STREAM_QUALITIES_DEADLINE_S - (time.monotonic() - started_mono))
+
+    def _elapsed_ms() -> int:
+        return int((time.monotonic() - started_mono) * 1000)
+
+    active_stage = "init"
+    stage_notes: _collections.deque[str] = _collections.deque(maxlen=12)
+
     cors_headers = {
         "Access-Control-Allow-Origin": "*",
         "Access-Control-Allow-Methods": "GET, OPTIONS",
@@ -6630,6 +6791,35 @@ async def get_video_stream_qualities(
         elif clean_url.startswith("http://") or clean_url.startswith("https://"):
             target_page = clean_url
 
+    safe_host = (
+        "[redacted]"
+        if safety.is_enabled()
+        else (urllib.parse.urlsplit(target_page or clean_url).hostname or "unknown").lower()
+    )
+
+    def _notes_summary() -> str:
+        return " | ".join(stage_notes) if stage_notes else "-"
+
+    def _log_stream_err(outcome: str) -> None:
+        logger.warning(
+            "[STREAM-ERR] outcome=%s stage=%s host=%s elapsed_ms=%d notes=%s",
+            outcome,
+            active_stage,
+            safe_host,
+            _elapsed_ms(),
+            _notes_summary(),
+        )
+
+    def _timeout_response(msg: str = "stream_qualities_timeout") -> Dict[str, Any]:
+        return {
+            "is_hls": False,
+            "target_page": target_page,
+            "qualities": [],
+            "current_height": deduced_height,
+            "error": msg,
+            "diagnostic": {"stage": "resolution", "code": "resolution_timeout"},
+        }
+
     # If stream is already HLS without a non-HLS source page to re-extract from,
     # Hls.js in the browser inspects the master playlist levels directly.
     is_hls_input = _is_hls_url(clean_url) or _is_hls_url(referer)
@@ -6651,9 +6841,16 @@ async def get_video_stream_qualities(
         )
 
     if not target_page:
+        stage_notes.append(_format_stream_err_note("target_page could not be resolved"))
+        _log_stream_err("no_target_page")
         return Response(
-            content=json.dumps({"is_hls": False, "target_page": None, "qualities": [], "current_height": deduced_height,
-                                "diagnostic": {"stage": "resolution", "code": "request_failed"}}),
+            content=json.dumps({
+                "is_hls": False,
+                "target_page": None,
+                "qualities": [],
+                "current_height": deduced_height,
+                "diagnostic": {"stage": "resolution", "code": "request_failed"},
+            }),
             media_type="application/json",
             headers=cors_headers,
         )
@@ -6692,31 +6889,84 @@ async def get_video_stream_qualities(
 
     inflight_map = globals().get("_qualities_inflight")
     inflight_key = f"{cache_key}|force={int(force_refresh)}"
-    own_future = None
+    own_future: Optional[asyncio.Future] = None
+    waiter_rejoins = 0
+
     if isinstance(inflight_map, dict):
-        existing_future = inflight_map.get(inflight_key)
-        if existing_future is not None and not existing_future.done():
+        while True:
+            # Atomic check-and-register invariant: NO await between get() and assignment.
+            existing_future = inflight_map.get(inflight_key)
+            if existing_future is None or existing_future.done():
+                own_future = asyncio.get_running_loop().create_future()
+                inflight_map[inflight_key] = own_future
+                break
+
+            active_stage = "inflight_wait"
             try:
-                shared_payload = await asyncio.shield(existing_future)
-            except Exception:
-                shared_payload = None
-            if isinstance(shared_payload, dict):
-                safety.assert_url_allowed(target_page, allow_safe_asset_rescue=True)
+                envelope = await asyncio.wait_for(
+                    asyncio.shield(existing_future),
+                    timeout=max(0.1, remaining_budget()),
+                )
+            except asyncio.CancelledError:
+                current = asyncio.current_task()
+                if current is not None and getattr(current, "cancelling", lambda: 0)() > 0:
+                    stage_notes.append("waiter task cancelled")
+                    _log_stream_err("client_cancelled")
+                    raise
+                if remaining_budget() >= 2.0 and waiter_rejoins < 1:
+                    waiter_rejoins += 1
+                    stage_notes.append("leader cancelled; rejoining single-flight")
+                    continue
+                stage_notes.append("leader cancelled; rejoin limit or budget exhausted")
+                _log_stream_err("waiter_timeout")
                 return Response(
-                    content=json.dumps(shared_payload),
+                    content=json.dumps(_timeout_response("stream_qualities_waiter_timeout")),
                     media_type="application/json",
                     headers=cors_headers,
                 )
-        own_future = asyncio.get_running_loop().create_future()
-        inflight_map[inflight_key] = own_future
+            except (TimeoutError, asyncio.TimeoutError):
+                stage_notes.append("timed out waiting for inflight leader")
+                _log_stream_err("waiter_timeout")
+                return Response(
+                    content=json.dumps(_timeout_response("stream_qualities_waiter_timeout")),
+                    media_type="application/json",
+                    headers=cors_headers,
+                )
 
-    response_payload = None
+            if isinstance(envelope, dict):
+                kind = envelope.get("_kind")
+                if kind == "safe_mode_blocked":
+                    raise envelope["exc"]
+                if kind == "ok":
+                    safety.assert_url_allowed(target_page, allow_safe_asset_rescue=True)
+                    return Response(
+                        content=json.dumps(envelope["payload"]),
+                        media_type="application/json",
+                        headers=cors_headers,
+                    )
+
+            if remaining_budget() >= 2.0 and waiter_rejoins < 1:
+                waiter_rejoins += 1
+                stage_notes.append("invalid inflight envelope; rejoining single-flight")
+                continue
+            stage_notes.append("invalid inflight envelope; budget exhausted")
+            _log_stream_err("waiter_timeout")
+            return Response(
+                content=json.dumps(_timeout_response("stream_qualities_waiter_timeout")),
+                media_type="application/json",
+                headers=cors_headers,
+            )
+
+    response_payload: Optional[Dict[str, Any]] = None
+    inflight_envelope: Optional[Dict[str, Any]] = None
     raw_hdrs = None
+
+    from src.server.runtime_lanes import get_video_pool
     from src.server.video_playback_diagnostics import (
         SourceVideoUnavailableError,
         classify_source_failure,
-        resolution_failure,
     )
+
     _portal_fast_attempted = False
     _initials_fast_attempted = False
     _embed_xhr_attempted = False
@@ -6730,24 +6980,33 @@ async def get_video_stream_qualities(
             and matches_embed_player_provider(target_page)[0]
         )
 
-        # Fast-Path Direct Extractors FIRST (before invoking heavy yt-dlp):
-        # 1) Configured VideoPortalDescriptor portals with stream_fallback (0ms no-op for non-matching URLs).
-        # Skip auto-discovered generic regex fallback for providers with dedicated direct/embed extractors
-        # so Pornhub (pix-* 403/470) and Eporner (gvideo 403) are not hijacked.
+        # Fast-Path Direct Extractors FIRST (sum max = 10.0s, reserving >= 12.0s for yt-dlp + fallbacks):
+        # 1) Configured portal descriptor stream fallback (stage_cap=3.0s, min_needed=1.0s).
+        # Skip auto-discovered generic regex fallback for providers with dedicated direct/embed extractors.
         portal_fast = None
-        if not (_is_auto_conn and (_is_direct_provider or _is_embed_provider)):
+        if not (_is_auto_conn and (_is_direct_provider or _is_embed_provider)) and remaining_budget() >= 1.0:
+            active_stage = "portal_fast"
+            _portal_fast_attempted = True
+            stage_cap = min(3.0, remaining_budget())
             try:
-                _portal_fast_attempted = True
-                portal_cand = await _resolve_video_portal_stream_fallback(
-                    target_page, timeout=5.0, bypass_cache=force_refresh
+                portal_cand = await asyncio.wait_for(
+                    _resolve_video_portal_stream_fallback(
+                        target_page, timeout=stage_cap, bypass_cache=force_refresh
+                    ),
+                    timeout=stage_cap,
                 )
                 if portal_cand is not None and (portal_cand.get("master_hls_url") or portal_cand.get("qualities")):
                     safety.assert_url_allowed(target_page, allow_safe_asset_rescue=True)
                     portal_fast = portal_cand
             except (SafeModeBlockedError, SourceVideoUnavailableError):
                 raise
+            except (TimeoutError, asyncio.TimeoutError):
+                stage_notes.append(_format_stream_err_note(f"portal_fast timeout ({stage_cap:.2f}s)"))
+                logger.debug("Fast portal stream extractor timed out for %s", safe_host)
             except Exception as _fast_err:
-                logger.debug(f"Fast portal stream extractor skipped/failed for {target_page}: {_fast_err}")
+                note = _format_stream_err_note(f"portal_fast err: {_fast_err}")
+                stage_notes.append(note)
+                logger.debug("Fast portal stream extractor skipped/failed for %s: %s", safe_host, note)
 
         def _payload_best_codec_rank(payload: Optional[dict]) -> int:
             if not isinstance(payload, dict):
@@ -6813,13 +7072,18 @@ async def get_video_stream_qualities(
             )
         )
 
-        # 2) xplayerSettings / window.initials direct extractor (prefers H.264 HLS & MP4)
+        # 2) Direct page-embedded player state extractor (prefers H.264 HLS & MP4; stage_cap=3.0s, min_needed=1.0s)
         initials_fast = None
-        if _should_try_initials and not _is_direct_provider:
+        if _should_try_initials and not _is_direct_provider and remaining_budget() >= 1.0:
+            active_stage = "window_initials"
+            _initials_fast_attempted = True
+            stage_cap = min(3.0, remaining_budget())
             try:
-                _initials_fast_attempted = True
-                init_cand = await _resolve_window_initials_stream_fast(
-                    target_page, timeout=5.0, bypass_cache=force_refresh
+                init_cand = await asyncio.wait_for(
+                    _resolve_window_initials_stream_fast(
+                        target_page, timeout=stage_cap, bypass_cache=force_refresh
+                    ),
+                    timeout=stage_cap,
                 )
                 if init_cand is not None and (init_cand.get("master_hls_url") or init_cand.get("qualities")):
                     safety.assert_url_allowed(target_page, allow_safe_asset_rescue=True)
@@ -6829,8 +7093,13 @@ async def get_video_stream_qualities(
             except SourceVideoUnavailableError:
                 if portal_fast is None:
                     raise
+            except (TimeoutError, asyncio.TimeoutError):
+                stage_notes.append(_format_stream_err_note(f"window_initials timeout ({stage_cap:.2f}s)"))
+                logger.debug("Fast initials extractor timed out for %s", safe_host)
             except Exception as _init_err:
-                logger.debug(f"Fast window.initials extractor skipped/failed for {target_page}: {_init_err}")
+                note = _format_stream_err_note(f"window_initials err: {_init_err}")
+                stage_notes.append(note)
+                logger.debug("Fast initials extractor skipped/failed for %s: %s", safe_host, note)
 
         if initials_fast is not None and portal_fast is not None:
             init_rank = _payload_best_codec_rank(initials_fast)
@@ -6857,14 +7126,15 @@ async def get_video_stream_qualities(
             _qualities_cache[cache_key] = (now, portal_fast)
             response_payload = portal_fast
 
-        # 3) Embed-player XHR fast-path BEFORE yt-dlp (returns adaptive H.264 HLS in ~1-2s,
-        # avoiding large progressive moov-at-EOF MP4s that stall mobile Safari/Tailscale)
+        # 3) Embed-player XHR fast-path BEFORE yt-dlp (stage_cap=4.0s, min_needed=1.5s)
         if response_payload is None and callable(globals().get("matches_embed_player_provider")):
             matched_embed_fast, embed_vid_fast, _ = matches_embed_player_provider(target_page)
-            if matched_embed_fast and embed_vid_fast:
+            if matched_embed_fast and embed_vid_fast and remaining_budget() >= 1.5:
                 embed_xhr_fn = globals().get("_resolve_embed_player_xhr_streams")
                 if callable(embed_xhr_fn):
+                    active_stage = "embed_xhr"
                     _embed_xhr_attempted = True
+                    stage_cap = min(4.0, remaining_budget())
                     try:
                         raw_hdrs = _get_video_download_headers(target_page, target_page)
                         _supports_bypass = False
@@ -6875,9 +7145,10 @@ async def get_video_stream_qualities(
                             except Exception:
                                 _supports_bypass = False
                         if _supports_bypass:
-                            embed_fast = await embed_xhr_fn(target_page, raw_hdrs, timeout=9.0, bypass_cache=True)
+                            embed_coro = embed_xhr_fn(target_page, raw_hdrs, timeout=stage_cap, bypass_cache=True)
                         else:
-                            embed_fast = await embed_xhr_fn(target_page, raw_hdrs, timeout=9.0)
+                            embed_coro = embed_xhr_fn(target_page, raw_hdrs, timeout=stage_cap)
+                        embed_fast = await asyncio.wait_for(embed_coro, timeout=stage_cap)
                         if isinstance(embed_fast, dict) and (embed_fast.get("master_hls_url") or embed_fast.get("qualities")):
                             safety.assert_url_allowed(target_page, allow_safe_asset_rescue=True)
                             if embed_fast.get("master_hls_url"):
@@ -6888,15 +7159,22 @@ async def get_video_stream_qualities(
                                 response_payload = embed_payload
                     except (SafeModeBlockedError, SourceVideoUnavailableError):
                         raise
+                    except (TimeoutError, asyncio.TimeoutError):
+                        stage_notes.append(_format_stream_err_note(f"embed_xhr timeout ({stage_cap:.2f}s)"))
+                        logger.debug("Fast embed-player XHR extractor timed out for %s", safe_host)
                     except Exception as _emb_fast_err:
-                        logger.debug(f"Fast embed-player XHR extractor skipped/failed for {target_page}: {_emb_fast_err}")
+                        note = _format_stream_err_note(f"embed_xhr err: {_emb_fast_err}")
+                        stage_notes.append(note)
+                        logger.debug("Fast embed-player XHR extractor skipped/failed for %s: %s", safe_host, note)
 
         if response_payload is None:
+            if remaining_budget() < 2.0:
+                raise TimeoutError("stream_qualities_budget_exhausted")
+
             import yt_dlp
             raw_hdrs = _get_video_download_headers(target_page, target_page)
             cookie_str = raw_hdrs.get("Cookie") or raw_hdrs.get("cookie")
-            ydl_opts = _build_ytdlp_opts(raw_hdrs, socket_timeout=10.0, retries=2, extractor_retries=2)
-            is_yt = "youtube.com" in target_page.lower() or "youtu.be" in target_page.lower()
+            ydl_opts: Dict[str, Any] = {}
 
             def _extract():
                 with yt_dlp.YoutubeDL(ydl_opts) as ydl:
@@ -6905,11 +7183,71 @@ async def get_video_stream_qualities(
                     return ydl.extract_info(target_page, download=False)
 
             sem_fn = globals().get("_get_stream_extract_semaphore")
+            loop = asyncio.get_running_loop()
             if callable(sem_fn):
-                async with sem_fn():
-                    raw_info = await asyncio.to_thread(_extract)
+                sem = sem_fn()
+                acquired = False
+                released_via_callback = False
+                try:
+                    active_stage = "ytdlp_sem"
+                    await asyncio.wait_for(sem.acquire(), timeout=min(2.0, remaining_budget()))
+                    acquired = True
+                    rem_after_sem = remaining_budget()
+                    if rem_after_sem < 2.0:
+                        raise TimeoutError("stream_qualities_budget_exhausted")
+                    active_stage = "ytdlp"
+                    ytdlp_cap = min(8.0, rem_after_sem)
+                    ydl_opts = _build_ytdlp_opts(
+                        raw_hdrs,
+                        socket_timeout=min(5.0, ytdlp_cap),
+                        retries=1,
+                        extractor_retries=1,
+                    )
+                    thread_task = asyncio.ensure_future(loop.run_in_executor(get_video_pool(), _extract))
+
+                    def _safe_release(_fut: Any) -> None:
+                        if not _fut.cancelled():
+                            try:
+                                _ = _fut.exception()
+                            except Exception:
+                                pass
+                        if not loop.is_closed():
+                            sem.release()
+
+                    thread_task.add_done_callback(_safe_release)
+                    released_via_callback = True
+                    done, _ = await asyncio.wait({thread_task}, timeout=ytdlp_cap)
+                    if not done:
+                        raise TimeoutError("stream_qualities_ytdlp_timeout")
+                    raw_info = thread_task.result()
+                finally:
+                    if acquired and not released_via_callback:
+                        sem.release()
             else:
-                raw_info = await asyncio.to_thread(_extract)
+                active_stage = "ytdlp"
+                ytdlp_cap = min(8.0, remaining_budget())
+                ydl_opts = _build_ytdlp_opts(
+                    raw_hdrs,
+                    socket_timeout=min(5.0, ytdlp_cap),
+                    retries=1,
+                    extractor_retries=1,
+                )
+                thread_task = asyncio.ensure_future(loop.run_in_executor(get_video_pool(), _extract))
+
+                def _consume_orphan_exc(_fut: Any) -> None:
+                    if not _fut.cancelled():
+                        try:
+                            _ = _fut.exception()
+                        except Exception:
+                            pass
+
+                thread_task.add_done_callback(_consume_orphan_exc)
+                done, _ = await asyncio.wait({thread_task}, timeout=ytdlp_cap)
+                if not done:
+                    raise TimeoutError("stream_qualities_ytdlp_timeout")
+                raw_info = thread_task.result()
+
+            active_stage = "format_select"
             info = normalize_ytdlp_video_info(raw_info, target_page)
             safety.assert_ytdlp_info_allowed(info or {}, url=target_page)
             formats = [f for f in info.get("formats", []) if f.get("url") or f.get("manifest_url")]
@@ -6966,12 +7304,18 @@ async def get_video_stream_qualities(
                 not master_hls_url
                 and not _embed_xhr_attempted
                 and (is_embed_provider_fallback or not valid_video_formats or not has_clean_h264_mp4)
+                and remaining_budget() >= 1.0
             ):
                 embed_xhr_fn = globals().get("_resolve_embed_player_xhr_streams")
                 if callable(embed_xhr_fn):
+                    active_stage = "post_embed_xhr"
                     _embed_xhr_attempted = True
+                    stage_cap = min(2.0, remaining_budget())
                     try:
-                        _cached_embed_data = await embed_xhr_fn(target_page, raw_hdrs, timeout=10.0)
+                        _cached_embed_data = await asyncio.wait_for(
+                            embed_xhr_fn(target_page, raw_hdrs, timeout=stage_cap),
+                            timeout=stage_cap,
+                        )
                         if isinstance(_cached_embed_data, dict):
                             safety.assert_url_allowed(target_page, allow_safe_asset_rescue=True)
                             safety.assert_ytdlp_info_allowed(info or {}, url=target_page)
@@ -6980,8 +7324,10 @@ async def get_video_stream_qualities(
                                 safety.assert_url_allowed(master_hls_url, allow_safe_asset_rescue=True)
                     except (SafeModeBlockedError, SourceVideoUnavailableError):
                         raise
-                    except Exception:
-                        pass
+                    except Exception as _post_emb_err:
+                        note = _format_stream_err_note(f"post_embed_xhr err: {_post_emb_err}")
+                        stage_notes.append(note)
+                        logger.debug("post_embed_xhr skipped/failed for %s: %s", safe_host, note)
 
             # Group formats by short-side resolution (so vertical 9:16 videos like 1440x2560, 1080x1920, 720x1280
             # map to 1440, 1080, 720 instead of 2560, 1920, 1280), preferring audio, native progressive, and H.264/non-AV1
@@ -7066,9 +7412,13 @@ async def get_video_stream_qualities(
 
             proxied_master_hls = f"/api/proxy-video-stream?url={urllib.parse.quote(master_hls_url)}{ref_param}" if master_hls_url else None
             progressive_stream_url = None
-            if not qualities_list and not proxied_master_hls:
+            if not qualities_list and not proxied_master_hls and remaining_budget() >= 1.0:
+                active_stage = "progressive_probe"
                 from .progressive_probe import probe_progressive_mp4
                 for fmt in formats:
+                    if remaining_budget() < 1.0:
+                        stage_notes.append("progressive_probe budget exhausted")
+                        break
                     candidate = str(fmt.get("url") or "")
                     parts = urllib.parse.urlsplit(candidate)
                     protocol = str(fmt.get("protocol") or "").lower()
@@ -7080,14 +7430,25 @@ async def get_video_stream_qualities(
                         continue
                     safety.assert_url_allowed(candidate, allow_safe_asset_rescue=True)
                     codec = str(fmt.get("vcodec") or "").lower()
-                    if codec in ("", "unknown") and not await probe_progressive_mp4(candidate, target_page):
-                        continue
+                    if codec in ("", "unknown"):
+                        probe_cap = min(2.0, remaining_budget())
+                        try:
+                            probed_ok = await asyncio.wait_for(
+                                probe_progressive_mp4(candidate, target_page),
+                                timeout=probe_cap,
+                            )
+                        except (TimeoutError, asyncio.TimeoutError):
+                            stage_notes.append(_format_stream_err_note(f"progressive_probe timeout ({probe_cap:.2f}s)"))
+                            probed_ok = False
+                        if not probed_ok:
+                            continue
                     # Re-evaluate after the await so a newly enabled policy can veto the result.
                     safety.assert_url_allowed(target_page, allow_safe_asset_rescue=True)
                     safety.assert_url_allowed(candidate, allow_safe_asset_rescue=True)
                     safety.assert_ytdlp_info_allowed(info or {}, url=target_page)
                     progressive_stream_url = f"/api/proxy-video-stream?url={urllib.parse.quote(candidate)}{ref_param}"
                     break
+
             result = {
                 "is_hls": bool(master_hls_url),
                 "master_hls_url": proxied_master_hls,
@@ -7099,8 +7460,20 @@ async def get_video_stream_qualities(
                 result["progressive_stream_url"] = progressive_stream_url
             if not qualities_list and not proxied_master_hls and not progressive_stream_url:
                 portal_fallback = None
-                if not _portal_fast_attempted:
-                    portal_fallback = await _resolve_video_portal_stream_fallback(target_page, bypass_cache=force_refresh)
+                if not _portal_fast_attempted and remaining_budget() >= 1.0:
+                    active_stage = "fallback_portal"
+                    fb_cap = min(2.0, remaining_budget())
+                    try:
+                        portal_fallback = await asyncio.wait_for(
+                            _resolve_video_portal_stream_fallback(
+                                target_page, timeout=fb_cap, bypass_cache=force_refresh
+                            ),
+                            timeout=fb_cap,
+                        )
+                    except (SafeModeBlockedError, SourceVideoUnavailableError):
+                        raise
+                    except Exception as _fb_err:
+                        stage_notes.append(_format_stream_err_note(f"fallback_portal err: {_fb_err}"))
                 if portal_fallback is not None:
                     safety.assert_url_allowed(target_page, allow_safe_asset_rescue=True)
                     safety.assert_ytdlp_info_allowed(info or {}, url=target_page)
@@ -7109,10 +7482,20 @@ async def get_video_stream_qualities(
                 else:
                     embed_fallback = None
                     _embed_data = _cached_embed_data
-                    if not _embed_xhr_attempted:
+                    if not _embed_xhr_attempted and remaining_budget() >= 1.0:
                         embed_xhr_fn = globals().get("_resolve_embed_player_xhr_streams")
                         if callable(embed_xhr_fn):
-                            _embed_data = await embed_xhr_fn(target_page, raw_hdrs, timeout=6.0)
+                            active_stage = "fallback_embed_xhr"
+                            fb_cap = min(2.0, remaining_budget())
+                            try:
+                                _embed_data = await asyncio.wait_for(
+                                    embed_xhr_fn(target_page, raw_hdrs, timeout=fb_cap),
+                                    timeout=fb_cap,
+                                )
+                            except (SafeModeBlockedError, SourceVideoUnavailableError):
+                                raise
+                            except Exception as _fb_emb_err:
+                                stage_notes.append(_format_stream_err_note(f"fallback_embed_xhr err: {_fb_emb_err}"))
                     if isinstance(_embed_data, dict):
                         safety.assert_url_allowed(target_page, allow_safe_asset_rescue=True)
                         safety.assert_ytdlp_info_allowed(info or {}, url=target_page)
@@ -7123,15 +7506,23 @@ async def get_video_stream_qualities(
                     else:
                         result["diagnostic"] = {"stage": "resolution", "code": "no_formats"}
                         response_payload = result
+                        stage_notes.append("no playable formats after extractors")
+                        _log_stream_err("no_formats")
             else:
                 _qualities_cache[cache_key] = (now, result)
                 response_payload = result
-    except SafeModeBlockedError:
+    except SafeModeBlockedError as sb_exc:
+        inflight_envelope = {"_kind": "safe_mode_blocked", "exc": sb_exc}
         # An explicit policy veto must never be treated as an extraction failure.
+        raise
+    except asyncio.CancelledError:
+        stage_notes.append("client disconnected or task cancelled")
+        _log_stream_err("client_cancelled")
         raise
     except SourceVideoUnavailableError as unavail_exc:
         err_msg = unavail_exc.reason or str(unavail_exc)
-        logger.warning(f"Source video permanently unavailable for {target_page}: {err_msg}")
+        stage_notes.append(_format_stream_err_note(err_msg))
+        _log_stream_err("source_unavailable")
         _vs_unavail = globals().get("video_service")
         if _vs_unavail is not None and hasattr(_vs_unavail, "mark_stream_status_by_source"):
             try:
@@ -7147,55 +7538,83 @@ async def get_video_stream_qualities(
             "stream_status": "deleted_on_source",
             "diagnostic": {"stage": "resolution", "code": "source_unavailable"},
         }
+    except (TimeoutError, asyncio.TimeoutError) as to_exc:
+        outcome_tag = "sem_timeout" if active_stage == "ytdlp_sem" else "resolution_timeout"
+        stage_notes.append(_format_stream_err_note(str(to_exc) or outcome_tag))
+        _log_stream_err(outcome_tag)
+        response_payload = _timeout_response(str(to_exc) or outcome_tag)
     except Exception as exc:
         _fallback_unavail: Optional[SourceVideoUnavailableError] = None
-        if target_page and not _portal_fast_attempted:
+        stage_notes.append(_format_stream_err_note(f"{active_stage}: {exc}"))
+        if target_page and not _portal_fast_attempted and remaining_budget() >= 1.0:
+            active_stage = "exc_fallback_portal"
+            fb_cap = min(2.0, remaining_budget())
             try:
-                portal_fallback = await _resolve_video_portal_stream_fallback(target_page, bypass_cache=force_refresh)
+                portal_fallback = await asyncio.wait_for(
+                    _resolve_video_portal_stream_fallback(
+                        target_page, timeout=fb_cap, bypass_cache=force_refresh
+                    ),
+                    timeout=fb_cap,
+                )
                 if portal_fallback is not None:
                     safety.assert_url_allowed(target_page, allow_safe_asset_rescue=True)
                     _qualities_cache[cache_key] = (now, portal_fallback)
                     response_payload = portal_fallback
-            except SafeModeBlockedError:
+            except SafeModeBlockedError as sb_exc:
+                inflight_envelope = {"_kind": "safe_mode_blocked", "exc": sb_exc}
                 raise
             except SourceVideoUnavailableError as _u_err:
                 _fallback_unavail = _u_err
-            except Exception:
-                pass
-        if response_payload is None and _fallback_unavail is None and target_page and not _embed_xhr_attempted:
+            except Exception as _fb_err:
+                stage_notes.append(_format_stream_err_note(f"exc_fallback_portal err: {_fb_err}"))
+        if response_payload is None and _fallback_unavail is None and target_page and not _embed_xhr_attempted and remaining_budget() >= 1.0:
             embed_xhr_fn = globals().get("_resolve_embed_player_xhr_streams")
             if callable(embed_xhr_fn):
+                active_stage = "exc_fallback_embed_xhr"
+                fb_cap = min(2.0, remaining_budget())
                 try:
-                    _embed_data = await embed_xhr_fn(target_page, raw_hdrs, timeout=6.0)
+                    _embed_data = await asyncio.wait_for(
+                        embed_xhr_fn(target_page, raw_hdrs, timeout=fb_cap),
+                        timeout=fb_cap,
+                    )
                     if isinstance(_embed_data, dict):
                         safety.assert_url_allowed(target_page, allow_safe_asset_rescue=True)
                         embed_fallback = _build_embed_xhr_qualities_payload(target_page, _embed_data)
                         if embed_fallback is not None and (embed_fallback.get("master_hls_url") or embed_fallback.get("qualities")):
                             _qualities_cache[cache_key] = (now, embed_fallback)
                             response_payload = embed_fallback
-                except SafeModeBlockedError:
+                except SafeModeBlockedError as sb_exc:
+                    inflight_envelope = {"_kind": "safe_mode_blocked", "exc": sb_exc}
                     raise
                 except SourceVideoUnavailableError as _u_err:
                     _fallback_unavail = _u_err
-                except Exception:
-                    pass
-        if response_payload is None and _fallback_unavail is None and target_page and not _initials_fast_attempted and ("/shorts/" in target_page or "/videos/" in target_page):
+                except Exception as _fb_emb_err:
+                    stage_notes.append(_format_stream_err_note(f"exc_fallback_embed_xhr err: {_fb_emb_err}"))
+        if response_payload is None and _fallback_unavail is None and target_page and not _initials_fast_attempted and ("/shorts/" in target_page or "/videos/" in target_page) and remaining_budget() >= 1.0:
+            active_stage = "exc_fallback_initials"
+            fb_cap = min(2.0, remaining_budget())
             try:
-                res = await _resolve_window_initials_stream_fast(target_page, timeout=8.0, bypass_cache=force_refresh)
+                res = await asyncio.wait_for(
+                    _resolve_window_initials_stream_fast(
+                        target_page, timeout=fb_cap, bypass_cache=force_refresh
+                    ),
+                    timeout=fb_cap,
+                )
                 if res is not None:
                     safety.assert_url_allowed(target_page, allow_safe_asset_rescue=True)
                     _qualities_cache[cache_key] = (now, res)
                     response_payload = res
-            except SafeModeBlockedError:
+            except SafeModeBlockedError as sb_exc:
+                inflight_envelope = {"_kind": "safe_mode_blocked", "exc": sb_exc}
                 raise
             except SourceVideoUnavailableError as _u_err:
                 _fallback_unavail = _u_err
-            except Exception:
-                pass
+            except Exception as _fb_init_err:
+                stage_notes.append(_format_stream_err_note(f"exc_fallback_initials err: {_fb_init_err}"))
         if response_payload is None:
             effective_exc = _fallback_unavail if _fallback_unavail is not None else exc
             diag_full = classify_source_failure(exc=effective_exc)
-            logger.warning(f"Could not extract video qualities for {target_page}: {effective_exc}")
+            _log_stream_err(diag_full.get("code") or "exception")
             # Never cache transient extraction errors so immediate retries recover cleanly.
             response_payload = {
                 "is_hls": False,
@@ -7215,11 +7634,21 @@ async def get_video_stream_qualities(
                         pass
                 response_payload["stream_status"] = "deleted_on_source"
     finally:
-        if isinstance(response_payload, dict) and (
+        has_playable = isinstance(response_payload, dict) and bool(
             response_payload.get("master_hls_url")
             or response_payload.get("qualities")
             or response_payload.get("progressive_stream_url")
-        ):
+        )
+        if has_playable:
+            elapsed_ok_ms = _elapsed_ms()
+            if elapsed_ok_ms >= 8000:
+                logger.info(
+                    "[STREAM-ERR] outcome=slow_ok stage=%s host=%s elapsed_ms=%d notes=%s",
+                    active_stage,
+                    safe_host,
+                    elapsed_ok_ms,
+                    _notes_summary(),
+                )
             _vs_ok = globals().get("video_service")
             if _vs_ok is not None and hasattr(_vs_ok, "mark_stream_status_by_source"):
                 try:
@@ -7231,7 +7660,12 @@ async def get_video_stream_qualities(
         if isinstance(inflight_map, dict) and inflight_map.get(inflight_key) is own_future:
             inflight_map.pop(inflight_key, None)
         if own_future is not None and not own_future.done():
-            own_future.set_result(response_payload)
+            if inflight_envelope is not None:
+                own_future.set_result(inflight_envelope)
+            elif response_payload is not None:
+                own_future.set_result({"_kind": "ok", "payload": response_payload})
+            else:
+                own_future.cancel()
 
     return Response(
         content=json.dumps(response_payload),
@@ -7423,7 +7857,7 @@ async def repair_all_album_covers():
     Scans all loaded albums, auto-repairs missing/placeholder covers using genuine HD images,
     and persists them to disk.
     """
-    _load_albums_from_disk()
+    await _ensure_albums_loaded_async()
     safety = get_content_safety_service()
     safe_locked = safety.is_enabled()
     repaired_count = 0
@@ -8426,7 +8860,9 @@ async def start_analysis(req: AnalyzeRequest):
     session_id = f"sess_{int(time.time() * 1000) % 10000000}_{abs(hash(req.url)) % 10000}"
     _active_event_queues[session_id] = asyncio.Queue()
     _session_events_history[session_id] = []
-    _completed_albums.pop(session_id, None)
+    with _albums_disk_lock:
+        if _completed_albums.pop(session_id, None) is not None:
+            _publish_albums_snapshot_locked(changed_ids=[session_id])
 
     engine_type = (req.engine_type or "ai_react").strip().lower()
     mode_name = "ai_react" if engine_type == "ai_react" else "autonomous"
@@ -10806,8 +11242,6 @@ async def stream_events(session_id: str):
         job = _active_jobs.get(session_id)
         if job and safety.classify_job(job).is_nsfw:
             return True
-        if session_id not in _completed_albums:
-            _load_albums_from_disk()
         alb = _completed_albums.get(session_id)
         if alb is not None:
             alb_dict = alb.model_dump() if hasattr(alb, "model_dump") else (
@@ -10818,6 +11252,9 @@ async def stream_events(session_id: str):
                 return True
         return False
 
+    if safety.is_enabled() and session_id not in _completed_albums:
+        await _ensure_albums_loaded_async()
+
     if _session_is_nsfw():
         safety._emit_blocked_event("events_nsfw", "job")
         raise_safe_mode_blocked("events_nsfw")
@@ -10826,7 +11263,7 @@ async def stream_events(session_id: str):
     history = list(_session_events_history.get(session_id, []))
 
     if not queue:
-        _load_albums_from_disk()
+        await _ensure_albums_loaded_async()
         album = _completed_albums.get(session_id)
         if album or history:
             async def single_batch_gen():
@@ -11143,7 +11580,7 @@ async def probe_and_update_album_metadata(album: Album, session_id: str = None, 
 async def get_album(session_id: str):
     """Retrieves a completed album entity by session_id in <5ms without blocking I/O."""
     if session_id not in _completed_albums:
-        _load_albums_from_disk()
+        await _ensure_albums_loaded_async()
     if session_id not in _completed_albums:
         raise HTTPException(status_code=404, detail="Album not found")
     album = _completed_albums[session_id]
@@ -11681,14 +12118,16 @@ async def sync_album_metadata_endpoint(session_id: str):
     """
     album = _completed_albums.get(session_id)
     if not album:
-        _load_albums_from_disk()
+        await _ensure_albums_loaded_async()
         album = _completed_albums.get(session_id)
     if not album:
         fpath = os.path.join(ALBUMS_DIR, f"{session_id}.json")
         if os.path.exists(fpath):
             with open(fpath, "r", encoding="utf-8") as f:
                 album = Album.model_validate_json(f.read())
-                _completed_albums[session_id] = album
+                with _albums_disk_lock:
+                    _completed_albums[session_id] = album
+                    _publish_albums_snapshot_locked(changed_ids=[session_id])
     if not album:
         raise HTTPException(status_code=404, detail="Album not found")
     safety = get_content_safety_service()
@@ -12033,14 +12472,16 @@ async def prewarm_album_thumbnails(session_id: str, background_tasks: Background
     Executa no máximo 1 download por vez e pausa imediatamente (1.5s) se o usuário interagir.
     """
     if session_id not in _completed_albums:
-        _load_albums_from_disk()
+        await _ensure_albums_loaded_async()
     album = _completed_albums.get(session_id)
     if not album:
         fpath = os.path.join(ALBUMS_DIR, f"{session_id}.json")
         if os.path.exists(fpath):
             with open(fpath, "r", encoding="utf-8") as f:
                 album = Album.model_validate_json(f.read())
-                _completed_albums[session_id] = album
+                with _albums_disk_lock:
+                    _completed_albums[session_id] = album
+                    _publish_albums_snapshot_locked(changed_ids=[session_id])
     if not album:
         raise HTTPException(status_code=404, detail="Album not found")
     safety = get_content_safety_service()
@@ -12097,7 +12538,7 @@ async def delete_album(session_id: str):
     """Moves an album to the Trash Bin."""
     from src.server.content_safety_service import SafeModeBlockedError, get_content_safety_service
     if session_id not in _completed_albums:
-        _load_albums_from_disk()
+        await _ensure_albums_loaded_async()
     if session_id not in _completed_albums:
         raise HTTPException(status_code=404, detail="Album not found")
     album = _completed_albums[session_id]
@@ -12115,10 +12556,12 @@ async def delete_album(session_id: str):
     if not trash_item:
         raise HTTPException(status_code=500, detail="Could not move album to trash")
 
-    del _completed_albums[session_id]
+    with _albums_disk_lock:
+        _completed_albums.pop(session_id, None)
+        _disk_album_mtimes.pop(f"{session_id}.json", None)
+        _publish_albums_snapshot_locked(changed_ids=[session_id])
     global _summaries_dirty
     _mark_album_summaries_dirty()
-    _disk_album_mtimes.pop(f"{session_id}.json", None)
 
     return {"session_id": session_id, "deleted": True, "trash_item": trash_item}
 
@@ -12141,7 +12584,7 @@ async def delete_album_images(session_id: str, req: DeleteImagesRequest):
     """Removes specific images from an album, saving them to the Trash Bin."""
     from src.server.content_safety_service import SafeModeBlockedError, get_content_safety_service
     if session_id not in _completed_albums:
-        _load_albums_from_disk()
+        await _ensure_albums_loaded_async()
     if session_id not in _completed_albums:
         raise HTTPException(status_code=404, detail="Album not found")
     original_album = _completed_albums[session_id]
@@ -15259,13 +15702,15 @@ async def repair_all_palettes(
 
                     # Also update in-memory cache if album is loaded
                     album_id = data.get("album_id") or os.path.splitext(fname)[0]
-                    if album_id in _completed_albums:
-                        mem_album = _completed_albums[album_id]
-                        if data.get("cover_color_palette"):
-                            mem_album.cover_color_palette = data["cover_color_palette"]
-                        for m_img, d_img in zip(mem_album.images, images):
-                            if d_img.get("color_palette"):
-                                m_img.color_palette = d_img.get("color_palette")
+                    with _albums_disk_lock:
+                        if album_id in _completed_albums:
+                            mem_album = _completed_albums[album_id]
+                            if data.get("cover_color_palette"):
+                                mem_album.cover_color_palette = data["cover_color_palette"]
+                            for m_img, d_img in zip(mem_album.images, images):
+                                if d_img.get("color_palette"):
+                                    m_img.color_palette = d_img.get("color_palette")
+                            _publish_albums_snapshot_locked(changed_ids=[album_id])
 
             except Exception as album_err:
                 logger.warning(f"Failed repairing palettes for {fname}: {album_err}")
@@ -15519,11 +15964,10 @@ async def sync_huggingface_data():
     except Exception as e:
         results["errors"].append(f"Erro em metadata/videos_metadata.json: {str(e)}")
 
-    # 5. Forcar atualizacao do cache de albuns na memoria
-    global _last_albums_dir_mtime, _summaries_dirty
-    _last_albums_dir_mtime = 0.0
+    # 5. Forcar atualizacao do cache de albuns na memoria fora do event loop
+    mark_albums_disk_dirty()
     _mark_album_summaries_dirty()
-    _load_albums_from_disk()
+    await _ensure_albums_loaded_async()
 
     total = results["restored_albums"] + results["restored_pc_albums"] + results["restored_videos"]
     return {
@@ -16065,7 +16509,7 @@ async def sync_all_videos_to_hf():
 
 async def _resolve_album_video_smart_highlight(video_id: str, force: bool = False, desired_window: float = 35.0):
     if not _completed_albums:
-        _load_albums_from_disk()
+        await _ensure_albums_loaded_async()
 
     matched_album = None
     for s_id, alb in tuple(_completed_albums.items()):
@@ -16339,8 +16783,9 @@ async def stream_trash_video(trash_id: str, request: Request):
 async def restore_trash_items(req: TrashBatchRequest):
     """Restores selected items from the trash back to their original albums or folders."""
     restored = trash_service.restore_multiple(req.trash_ids)
-    # Reload albums and video metadata into memory
-    _load_albums_from_disk()
+    # Reload albums and video metadata into memory off the event loop
+    mark_albums_disk_dirty()
+    await _ensure_albums_loaded_async()
     return {
         "success": True,
         "restored_ids": restored,
@@ -16991,18 +17436,21 @@ def _pause_active_nsfw_jobs_and_scans() -> None:
 
 
 def _on_content_safety_change(event: dict[str, Any]) -> None:
-    global _last_albums_dir_mtime
     evt_type = str(event.get("type") or "")
     enabled = bool(event.get("enabled"))
     is_override = evt_type == "override_updated"
 
     # Always synchronous (<1ms): fail-closed cache flush (clears _safe_asset_urls).
+    # Hidden albums are already loaded into _completed_albums on boot (lines 1498-1501),
+    # so disabling Safe Mode never resets _last_albums_dir_mtime or forces a 16s disk rescan.
     _flush_all_safety_caches(preserve_connectors=is_override)
-    if not is_override:
-        with _albums_disk_lock:
-            _last_albums_dir_mtime = 0.0
     if enabled:
         _pause_active_nsfw_jobs_and_scans()
+        if _notifications_scheduler is not None and hasattr(_notifications_scheduler, "cancel_creator_watch_on_safe_mode"):
+            try:
+                _notifications_scheduler.cancel_creator_watch_on_safe_mode()
+            except Exception:
+                pass
 
     svc = get_content_safety_service()
     has_os_hidden = bool(svc.get_os_hidden_paths())
@@ -17257,7 +17705,9 @@ async def _resolve_or_extract_album_for_multi(
                         alb = Album(**data)
                         if alb.images and len(alb.images) > 0:
                             aid = fname.replace(".json", "")
-                            _completed_albums[aid] = alb
+                            with _albums_disk_lock:
+                                _completed_albums[aid] = alb
+                                _publish_albums_snapshot_locked(changed_ids=[aid])
                             if not is_subset:
                                 _multi_album_preview_cache[norm_key] = alb.model_copy(deep=True)
                             found_alb = alb.model_copy(deep=True)
@@ -18083,14 +18533,16 @@ async def refresh_album_streams_endpoint(session_id: str):
     """Renova URLs de stream expiradas de vídeos no álbum usando yt-dlp."""
     album = _completed_albums.get(session_id)
     if not album:
-        _load_albums_from_disk()
+        await _ensure_albums_loaded_async()
         album = _completed_albums.get(session_id)
     if not album:
         fpath = os.path.join(ALBUMS_DIR, f"{session_id}.json")
         if os.path.exists(fpath):
             with open(fpath, "r", encoding="utf-8") as f:
                 album = Album.model_validate_json(f.read())
-                _completed_albums[session_id] = album
+                with _albums_disk_lock:
+                    _completed_albums[session_id] = album
+                    _publish_albums_snapshot_locked(changed_ids=[session_id])
 
     if not album:
         raise HTTPException(status_code=404, detail="Album not found")
@@ -18181,14 +18633,16 @@ async def refresh_single_stream_endpoint(session_id: str, candidate_id: str):
     """Renova URL de stream expirada de um vídeo específico pelo candidate_id usando yt-dlp."""
     album = _completed_albums.get(session_id)
     if not album:
-        _load_albums_from_disk()
+        await _ensure_albums_loaded_async()
         album = _completed_albums.get(session_id)
     if not album:
         fpath = os.path.join(ALBUMS_DIR, f"{session_id}.json")
         if os.path.exists(fpath):
             with open(fpath, "r", encoding="utf-8") as f:
                 album = Album.model_validate_json(f.read())
-                _completed_albums[session_id] = album
+                with _albums_disk_lock:
+                    _completed_albums[session_id] = album
+                    _publish_albums_snapshot_locked(changed_ids=[session_id])
 
     if not album:
         raise HTTPException(status_code=404, detail="Album not found")

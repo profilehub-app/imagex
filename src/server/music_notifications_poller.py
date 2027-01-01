@@ -482,7 +482,12 @@ async def poll_music_watches(
             feed_id = str(feed["feed_id"])
             if refresh_feeds and active_podcast_provider is not None:
                 try:
-                    await asyncio.to_thread(active_podcast_provider.add_or_refresh_feed, str(feed["feed_url"]))
+                    from .runtime_lanes import get_watch_pool
+                    await asyncio.get_running_loop().run_in_executor(
+                        get_watch_pool(),
+                        active_podcast_provider.add_or_refresh_feed,
+                        str(feed["feed_url"]),
+                    )
                 except Exception as exc:
                     logger.debug("Podcast feed refresh skipped for %s: %s", feed_id, exc)
 

@@ -1768,7 +1768,10 @@ async function resolveInitialWatchStream(
     !isDirectLocalBlobOrData && Boolean(options.forceFreshOnRetry && fetchFreshQualities);
 
   if (!effectiveStream && !effectiveMasterHls && !shouldForceFreshFetch) {
-    markPlaybackFailed('stream_unavailable');
+    markPlaybackFailed(
+      'stream_unavailable',
+      sessionState.diagnostic ?? { stage: 'resolution', code: 'no_formats' }
+    );
     return {
       kind: 'done',
       result: {
@@ -1900,7 +1903,29 @@ async function resolveInitialWatchStream(
       sessionState.qualities.length === 0 &&
       isUnresolvedPageUrl(effectiveStream, sourceUrl)
     ) {
-      markPlaybackFailed('stream_unavailable');
+      if (!fresh || !isCurrent()) {
+        return {
+          kind: 'done',
+          result: {
+            status: 'stale',
+            generation,
+            playPromise: Promise.resolve(),
+            handleFailure,
+            cleanup: cleanupListeners,
+          },
+        };
+      }
+      if (
+        fresh.diagnostic &&
+        (fresh.diagnostic.code === 'source_unavailable' ||
+          sessionState.diagnostic?.code !== 'source_unavailable')
+      ) {
+        sessionState.diagnostic = fresh.diagnostic;
+      }
+      markPlaybackFailed(
+        'stream_unavailable',
+        fresh.diagnostic ?? sessionState.diagnostic ?? { stage: 'resolution', code: 'no_formats' }
+      );
       return {
         kind: 'done',
         result: {
@@ -1916,7 +1941,11 @@ async function resolveInitialWatchStream(
     void fetchFreshQualities(false, generation)
       .then((fresh) => {
         if (!fresh || !isCurrent()) return;
-        if (fresh.diagnostic?.code === 'source_unavailable') {
+        if (
+          fresh.diagnostic &&
+          (fresh.diagnostic.code === 'source_unavailable' ||
+            sessionState.diagnostic?.code !== 'source_unavailable')
+        ) {
           sessionState.diagnostic = fresh.diagnostic;
         }
         if (fresh.qualities.length > 0 && sessionState.qualities.length === 0) {
@@ -1994,7 +2023,10 @@ async function resolveInitialWatchStream(
   }
 
   if (!chosenStream) {
-    markPlaybackFailed('stream_unavailable');
+    markPlaybackFailed(
+      'stream_unavailable',
+      sessionState.diagnostic ?? { stage: 'resolution', code: 'no_formats' }
+    );
     return {
       kind: 'done',
       result: {

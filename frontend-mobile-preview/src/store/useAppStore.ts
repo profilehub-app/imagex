@@ -57,6 +57,15 @@ import {
   GlobalSliderConfig
 } from '../types';
 import { soundEffects } from '../services/soundEffects';
+import {
+  dispatchNotificationArrival,
+  isMusicPlaybackActive,
+  type NotificationArrivalTone,
+} from '../services/notificationArrival';
+import {
+  resolveNotificationSoundScale,
+  sanitizeOverlaySettings,
+} from '../services/notificationPrivacy';
 import { claimUpdateNotification, hasServerUpdateNotification, vibrateForUpdate } from '../services/updateAlerts';
 import { notificationsApi } from '../services/notificationsApi';
 import { computeNotificationTag, dispatchOsNotification } from '../services/osNotificationBridge';
@@ -123,6 +132,9 @@ const DEFAULT_SETTINGS: AppSettings = {
   taskDockAnimation: 'slide-up',
   videoPlayerAnimation: 'zoom',
   offlineVideoQuality: '1080',
+  inAppOverlayMode: 'full',
+  inAppOverlayPrivacyScope: 'sensitive',
+  notificationSoundDuringMusic: 'soft',
 };
 
 interface AppState {
@@ -141,6 +153,7 @@ interface AppState {
   inspectingMarkId: number | null;
   notifications: NotificationItem[];
   activeToasts: NotificationItem[];
+  previewToast: NotificationItem | null;
   settings: AppSettings;
   activeAiEngine: AiEngineType;
 
@@ -320,6 +333,8 @@ interface AppState {
   addNotification: (notif: Omit<NotificationItem, 'id' | 'timestamp' | 'isRead'> & { silent?: boolean }) => void;
   ingestServerNotification: (item: NotificationItem) => void;
   dismissToast: (id: string) => void;
+  triggerOverlayPreview: () => void;
+  dismissPreviewToast: () => void;
   markNotificationsAsRead: () => void;
   markNotificationRead: (id: string, isRead?: boolean) => Promise<void>;
   clearReadNotifications: () => Promise<void>;
@@ -568,6 +583,32 @@ function _persistNotificationsLocal(items: NotificationItem[]): void {
   } catch (_) {}
 }
 
+function _computeToastDurationMs(
+  item: Pick<NotificationItem, 'type' | 'filePath' | 'linkViewId' | 'watchUrl'>,
+): number {
+  if (item.type === 'error') return 7500;
+  if (item.filePath || item.linkViewId || item.watchUrl) return 7000;
+  if (item.type === 'info') return 4200;
+  return 5500;
+}
+
+const _TONE_RANK: Record<NotificationArrivalTone, number> = {
+  info: 1,
+  success: 2,
+  warning: 3,
+  error: 4,
+};
+
+function _pickHighestArrivalTone(items: ReadonlyArray<Pick<NotificationItem, 'type'>>): NotificationArrivalTone {
+  let best: NotificationArrivalTone = 'info';
+  for (const item of items) {
+    const t: NotificationArrivalTone =
+      item.type === 'error' || item.type === 'warning' || item.type === 'success' ? item.type : 'info';
+    if (_TONE_RANK[t] > _TONE_RANK[best]) best = t;
+  }
+  return best;
+}
+
 const activeSSESubscriptions = new Map<string, () => void>();
 
 export const triggerJobsPollingLoop = () => {
@@ -663,7 +704,16 @@ export const useAppStore = create<AppState>((set, get) => {
       const stored = localStorage.getItem('imagex_settings');
       const meshOptInMigrated = localStorage.getItem('imagex_v641_mesh_optin_migrated') === '1';
       if (stored) {
-        savedSettings = { ...DEFAULT_SETTINGS, ...JSON.parse(stored) };
+        const parsed = JSON.parse(stored);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          savedSettings = {
+            ...DEFAULT_SETTINGS,
+            ...(parsed as Partial<AppSettings>),
+            ...sanitizeOverlaySettings(parsed),
+          };
+        } else {
+          savedSettings = { ...DEFAULT_SETTINGS };
+        }
         let dirty = false;
         if (savedSettings.defaultAlbumFolder === 'My Fun new Collection') {
           savedSettings.defaultAlbumFolder = 'Geral';
@@ -830,6 +880,7 @@ export const useAppStore = create<AppState>((set, get) => {
     inspectingMarkId: null,
     notifications: savedNotifications,
     activeToasts: [],
+    previewToast: null,
     settings: savedSettings,
     activeAiEngine: (savedSettings.defaultAiEngine === 'ai_react' ? 'ai_react' : 'gemini_surgical_scout') as AiEngineType,
 
@@ -1285,7 +1336,6 @@ export const useAppStore = create<AppState>((set, get) => {
                 type: 'success',
                 linkViewId: 'videos'
               });
-              soundEffects.success(get().settings.soundEnabled);
             } else {
               const curLang = (get().settings?.language || 'pt-BR') as 'pt-BR' | 'en-US';
               const tStore = translations[curLang]?.store || translations['pt-BR']?.store;
@@ -1296,7 +1346,6 @@ export const useAppStore = create<AppState>((set, get) => {
                 type: 'success',
                 linkViewId: 'gallery'
               });
-              soundEffects.success(get().settings.soundEnabled);
             }
           }
         }
@@ -3209,7 +3258,8 @@ export const useAppStore = create<AppState>((set, get) => {
     },
 
     addNotification: (notif) => {
-      if (isSafeModeLocked() && !isNotificationVisibleInSafeMode(notif, get().albums)) {
+      const musicLocked = selectIsMusicLockedBySafeMode(useContentSafetyStore.getState());
+      if (isSafeModeLocked() && !isNotificationVisibleInSafeMode(notif, get().albums, musicLocked)) {
         return;
       }
       const { silent, ...rest } = notif;
@@ -3219,21 +3269,37 @@ export const useAppStore = create<AppState>((set, get) => {
         ...rest,
         id: `notif-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         timestamp,
-        isRead: false
+        isRead: false,
       };
-      if (!silent) {
-        soundEffects.notify(item.type, get().settings?.soundEnabled !== false);
-      }
+      const toastItem: NotificationItem = {
+        ...item,
+        expiresAt: Date.now() + _computeToastDurationMs(item),
+      };
+      let soundEnabled = true;
+      let soundDuringMusic = get().settings?.notificationSoundDuringMusic;
       set(state => {
+        soundEnabled = state.settings?.soundEnabled !== false;
+        soundDuringMusic = state.settings?.notificationSoundDuringMusic;
+        const overlayMode = state.settings?.inAppOverlayMode ?? 'full';
         const updated = [item, ...state.notifications].slice(0, 50);
-        const nextToasts = [item, ...state.activeToasts].slice(0, 4);
-        if (typeof window !== 'undefined') {
-          try {
-            localStorage.setItem('imagex_notifications', JSON.stringify(updated.filter(n => !n.isNsfw)));
-          } catch (_) {}
-        }
+        const nextToasts =
+          overlayMode === 'off'
+            ? state.activeToasts
+            : [toastItem, ...state.activeToasts].slice(0, 4);
+        _persistNotificationsLocal(updated);
         return { notifications: updated, activeToasts: nextToasts };
       });
+      if (!silent) {
+        const volumeScale = resolveNotificationSoundScale(soundDuringMusic, isMusicPlaybackActive());
+        soundEffects.notify(item.type, soundEnabled, volumeScale);
+        dispatchNotificationArrival({
+          tone: item.type,
+          silent: false,
+          category: item.category,
+          count: 1,
+          ts: Date.now(),
+        });
+      }
       if (!silent && typeof window !== 'undefined') {
         try {
           const tag = computeNotificationTag({
@@ -3274,8 +3340,13 @@ export const useAppStore = create<AppState>((set, get) => {
       _seenServerNotifCounts.set(item.id, Math.max(prevCount, nextCount));
       const isSilent = item.silent === true;
 
-      let shouldPlaySound = false;
+      let shouldAlert = false;
+      let soundEnabled = true;
+      let soundDuringMusic = get().settings?.notificationSoundDuringMusic;
       set(state => {
+        soundEnabled = state.settings?.soundEnabled !== false;
+        soundDuringMusic = state.settings?.notificationSoundDuringMusic;
+        const overlayMode = state.settings?.inAppOverlayMode ?? 'full';
         const existsIdx = state.notifications.findIndex(n => n.id === item.id);
         let updated: NotificationItem[];
         let mergedItem: NotificationItem;
@@ -3287,26 +3358,42 @@ export const useAppStore = create<AppState>((set, get) => {
           updated = [item, ...state.notifications].slice(0, 60);
         }
 
+        // Decouple sound + bell arrival from `activeToasts` so mode `'off'` never mutes alerts
         let nextToasts = state.activeToasts;
         if (!isSilent && !mergedItem.isRead) {
           const toastIdx = state.activeToasts.findIndex(t => t.id === mergedItem.id);
-          if (toastIdx >= 0) {
-            nextToasts = state.activeToasts.slice();
-            nextToasts[toastIdx] = mergedItem;
-            if (countIncreased) {
-              shouldPlaySound = state.settings?.soundEnabled !== false;
+          if (!alreadySeen || countIncreased) {
+            shouldAlert = true;
+          }
+          if (overlayMode !== 'off') {
+            const toastEntry: NotificationItem = {
+              ...mergedItem,
+              expiresAt: Date.now() + _computeToastDurationMs(mergedItem),
+            };
+            if (toastIdx >= 0) {
+              nextToasts = state.activeToasts.slice();
+              nextToasts[toastIdx] = countIncreased
+                ? toastEntry
+                : { ...mergedItem, expiresAt: state.activeToasts[toastIdx].expiresAt ?? toastEntry.expiresAt };
+            } else if (!alreadySeen || countIncreased) {
+              nextToasts = [toastEntry, ...state.activeToasts].slice(0, 4);
             }
-          } else if (!alreadySeen || countIncreased) {
-            nextToasts = [mergedItem, ...state.activeToasts].slice(0, 4);
-            shouldPlaySound = state.settings?.soundEnabled !== false;
           }
         }
         _persistNotificationsLocal(updated);
         return { notifications: updated, activeToasts: nextToasts };
       });
 
-      if (shouldPlaySound) {
-        soundEffects.notify(item.type, true);
+      if (shouldAlert) {
+        const volumeScale = resolveNotificationSoundScale(soundDuringMusic, isMusicPlaybackActive());
+        soundEffects.notify(item.type, soundEnabled, volumeScale);
+        dispatchNotificationArrival({
+          tone: item.type,
+          silent: false,
+          category: item.category,
+          count: 1,
+          ts: Date.now(),
+        });
       }
     },
 
@@ -3314,6 +3401,53 @@ export const useAppStore = create<AppState>((set, get) => {
       set(state => ({
         activeToasts: state.activeToasts.filter(t => t.id !== id)
       }));
+    },
+
+    triggerOverlayPreview: () => {
+      const state = get();
+      const lang: 'pt-BR' | 'en-US' = state.settings?.language === 'en-US' ? 'en-US' : 'pt-BR';
+      const tNotif = (translations[lang]?.notifications || translations['en-US'].notifications) as Record<string, string>;
+      const overlayMode = state.settings?.inAppOverlayMode ?? 'full';
+      const soundEnabled = state.settings?.soundEnabled !== false;
+      const volumeScale = resolveNotificationSoundScale(
+        state.settings?.notificationSoundDuringMusic,
+        isMusicPlaybackActive(),
+      );
+      soundEffects.prepare(soundEnabled);
+      soundEffects.notify('info', soundEnabled, volumeScale, { bypassThrottle: true });
+      dispatchNotificationArrival({
+        tone: 'info',
+        silent: false,
+        category: 'creator',
+        count: 1,
+        isPreview: true,
+        ts: Date.now(),
+      });
+      if (overlayMode === 'off') {
+        set({ previewToast: null });
+        return;
+      }
+      const now = new Date();
+      const timestamp = `${now.getHours().toString().padStart(2, '0')}:${now.getMinutes().toString().padStart(2, '0')}`;
+      set({
+        previewToast: {
+          id: `preview-${Date.now()}`,
+          title: tNotif.overlayPreviewItemTitle || (lang === 'en-US' ? 'Sample new upload' : 'Nova publicação de exemplo'),
+          message: tNotif.overlayPreviewItemTitle || (lang === 'en-US' ? 'Sample new upload' : 'Nova publicação de exemplo'),
+          timestamp,
+          type: 'info',
+          category: 'creator',
+          creatorName: tNotif.overlayPreviewCreator || (lang === 'en-US' ? 'Sample Creator' : 'Criador Exemplo'),
+          itemTitle: tNotif.overlayPreviewItemTitle || (lang === 'en-US' ? 'Sample new upload' : 'Nova publicação de exemplo'),
+          contentKind: 'video',
+          isRead: false,
+          expiresAt: Date.now() + 5000,
+        },
+      });
+    },
+
+    dismissPreviewToast: () => {
+      set({ previewToast: null });
     },
 
     markNotificationsAsRead: () => {
@@ -3416,7 +3550,13 @@ export const useAppStore = create<AppState>((set, get) => {
             .catch(() => {});
         }
 
+        let arrivalBatch: { tone: NotificationArrivalTone; count: number; category?: string } | null = null;
+        let soundEnabledAfter = true;
+        let soundDuringMusicAfter = get().settings?.notificationSoundDuringMusic;
         set(state => {
+          soundEnabledAfter = state.settings?.soundEnabled !== false;
+          soundDuringMusicAfter = state.settings?.notificationSoundDuringMusic;
+          const overlayMode = state.settings?.inAppOverlayMode ?? 'full';
           const locked = isSafeModeLocked();
           const musicLocked = selectIsMusicLockedBySafeMode(useContentSafetyStore.getState());
           const safeServerItems = feed
@@ -3440,30 +3580,52 @@ export const useAppStore = create<AppState>((set, get) => {
             }
             _serverSyncBootstrapped = true;
           } else {
-            const newlyArrived = safeServerItems
-              .filter(item => {
-                if (item.isRead || item.silent === true) return false;
-                if (!_seenServerNotifIds.has(item.id)) return true;
-                return _notifGroupCount(item) > (_seenServerNotifCounts.get(item.id) ?? 0);
-              })
-              .slice(0, 2);
+            const allNewlyArrived = safeServerItems.filter(item => {
+              if (item.isRead || item.silent === true) return false;
+              if (!_seenServerNotifIds.has(item.id)) return true;
+              return _notifGroupCount(item) > (_seenServerNotifCounts.get(item.id) ?? 0);
+            });
             for (const item of safeServerItems) {
               _seenServerNotifIds.add(item.id);
               _seenServerNotifCounts.set(item.id, Math.max(_seenServerNotifCounts.get(item.id) ?? 0, _notifGroupCount(item)));
             }
-            if (newlyArrived.length > 0) {
-              const updatedIds = new Set(newlyArrived.map(item => item.id));
-              nextToasts = [
-                ...newlyArrived,
-                ...state.activeToasts.filter(t => !updatedIds.has(t.id)),
-              ].slice(0, 4);
-              soundEffects.notify(newlyArrived[0].type, state.settings?.soundEnabled !== false);
+            if (allNewlyArrived.length > 0) {
+              arrivalBatch = {
+                tone: _pickHighestArrivalTone(allNewlyArrived),
+                count: allNewlyArrived.length,
+                category: allNewlyArrived[0].category,
+              };
+              if (overlayMode !== 'off') {
+                const nowMs = Date.now();
+                const toastBatch = allNewlyArrived.slice(0, 2).map(item => ({
+                  ...item,
+                  expiresAt: nowMs + _computeToastDurationMs(item),
+                }));
+                const updatedIds = new Set(toastBatch.map(item => item.id));
+                nextToasts = [
+                  ...toastBatch,
+                  ...state.activeToasts.filter(t => !updatedIds.has(t.id)),
+                ].slice(0, 4);
+              }
             }
           }
 
           _persistNotificationsLocal(merged);
           return { notifications: merged, activeToasts: nextToasts };
         });
+
+        if (arrivalBatch) {
+          const batch = arrivalBatch as { tone: NotificationArrivalTone; count: number; category?: string };
+          const volumeScale = resolveNotificationSoundScale(soundDuringMusicAfter, isMusicPlaybackActive());
+          soundEffects.notify(batch.tone, soundEnabledAfter, volumeScale);
+          dispatchNotificationArrival({
+            tone: batch.tone,
+            silent: false,
+            category: batch.category,
+            count: batch.count,
+            ts: Date.now(),
+          });
+        }
       } catch {
         // Offline or server still starting; keep existing local notifications cleanly.
       }
@@ -3533,7 +3695,11 @@ export const useAppStore = create<AppState>((set, get) => {
 
     updateSettings: (updates) => {
       set(state => {
-        const newSettings = { ...state.settings, ...updates };
+        const mergedRaw = { ...state.settings, ...updates };
+        const newSettings: AppSettings = {
+          ...mergedRaw,
+          ...sanitizeOverlaySettings(mergedRaw),
+        };
         try {
           localStorage.setItem('imagex_settings', JSON.stringify(newSettings));
         } catch (_) {}
@@ -3545,6 +3711,9 @@ export const useAppStore = create<AppState>((set, get) => {
           void notificationsApi.updateConfig({ language: updates.language }).catch(() => {});
         }
 
+        if (updates.inAppOverlayMode === 'off') {
+          return { settings: newSettings, activeToasts: [], previewToast: null };
+        }
         return { settings: newSettings };
       });
     },
@@ -4594,7 +4763,6 @@ export const useAppStore = create<AppState>((set, get) => {
                 : `A versão ${data.latest_version} está disponível. Abra Configurações para ver as novidades.`,
               linkViewId: 'settings',
             });
-            soundEffects.success(state.settings.soundEnabled);
             vibrateForUpdate();
           }
           if (!silent) {

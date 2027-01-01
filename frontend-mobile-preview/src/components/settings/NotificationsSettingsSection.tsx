@@ -2,11 +2,14 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
+  Bell,
+  BellOff,
   BellRing,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Clock,
+  Eye,
   EyeOff,
   History,
   Lock,
@@ -27,12 +30,18 @@ import {
   Sparkles,
   Trash2,
   Users,
+  Volume2,
   Wand2,
   XCircle,
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
 import { useContentSafetyStore } from '../../store/useContentSafetyStore';
 import { translations } from '../../i18n/translations';
+import type {
+  InAppNotificationOverlayMode,
+  InAppNotificationPrivacyScope,
+  NotificationSoundDuringMusicMode,
+} from '../../types';
 import { IconBadge } from '../common/IconBadge';
 import { OverlayHotkeySettingsCard } from './OverlayHotkeySettingsCard';
 import {
@@ -381,6 +390,8 @@ function formatTargetError(lastError: string, t: Record<string, string>, isEn: b
 
 export const NotificationsSettingsSection: React.FC = () => {
   const settings = useAppStore((s) => s.settings);
+  const updateSettings = useAppStore((s) => s.updateSettings);
+  const triggerOverlayPreview = useAppStore((s) => s.triggerOverlayPreview);
   const settingsFocusSection = useAppStore((s) => s.settingsFocusSection);
   const setSettingsFocusSection = useAppStore((s) => s.setSettingsFocusSection);
   const syncServerNotifications = useAppStore((s) => s.syncServerNotifications);
@@ -1010,6 +1021,310 @@ export const NotificationsSettingsSection: React.FC = () => {
         <Lock size={14} className="text-brand-400 shrink-0 mt-0.5" aria-hidden="true" />
         <p className="text-[11.5px] leading-relaxed text-[var(--text-secondary)]">{t.privacyNote}</p>
       </div>
+
+      {/* In-App Notification Overlay Controls (local per device, always usable offline) */}
+      {(() => {
+        const overlayMode: InAppNotificationOverlayMode = settings.inAppOverlayMode ?? 'full';
+        const overlayScope: InAppNotificationPrivacyScope = settings.inAppOverlayPrivacyScope ?? 'sensitive';
+        const soundMusicMode: NotificationSoundDuringMusicMode = settings.notificationSoundDuringMusic ?? 'soft';
+        const lockDiscreet = Boolean(config?.discreetLockScreen);
+        const appSummaryText =
+          overlayMode === 'off'
+            ? t.overlaySummaryOff
+            : overlayMode === 'discreet'
+              ? t.overlaySummaryProtected
+              : t.overlaySummaryFull;
+        const lockSummaryText = lockDiscreet ? t.overlaySummaryProtected : t.overlaySummaryFull;
+        const modeOptions: Array<{
+          id: InAppNotificationOverlayMode;
+          label: string;
+          desc: string;
+          icon: React.ReactNode;
+        }> = [
+          { id: 'full', label: t.overlayModeFull, desc: t.overlayModeFullDesc, icon: <Eye size={14} aria-hidden="true" /> },
+          { id: 'discreet', label: t.overlayModeDiscreet, desc: t.overlayModeDiscreetDesc, icon: <EyeOff size={14} aria-hidden="true" /> },
+          { id: 'off', label: t.overlayModeOff, desc: t.overlayModeOffDesc, icon: <BellOff size={14} aria-hidden="true" /> },
+        ];
+        return (
+          <div
+            data-testid="in-app-overlay-settings-card"
+            className="rounded-2xl safe-surface-card border border-border p-3.5 sm:p-4 space-y-3.5"
+          >
+            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2.5">
+              <div className="min-w-0 space-y-0.5">
+                <div className="text-xs font-bold text-[var(--text-primary)] flex items-center gap-1.5">
+                  <BellRing size={13} className="text-[var(--tl-accent-text,var(--accent-color))]" aria-hidden="true" />
+                  <span>{t.overlaySettingsTitle}</span>
+                </div>
+                <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                  {t.overlaySettingsDesc}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                <span className="inline-flex items-center gap-1 h-6 px-2 rounded-md border border-border bg-surface text-[10px] font-semibold text-[var(--text-secondary)] leading-tight">
+                  <span>{t.overlaySummaryApp}:</span>
+                  <span className="text-[var(--text-primary)]">{appSummaryText}</span>
+                </span>
+                <span className="inline-flex items-center gap-1 h-6 px-2 rounded-md border border-border bg-surface text-[10px] font-semibold text-[var(--text-secondary)] leading-tight">
+                  <span>{t.overlaySummaryLock}:</span>
+                  <span className="text-[var(--text-primary)]">{lockSummaryText}</span>
+                </span>
+              </div>
+            </div>
+
+            <div
+              role="radiogroup"
+              aria-label={t.overlaySettingsTitle}
+              className="grid grid-cols-1 min-[420px]:grid-cols-3 gap-2"
+            >
+              {modeOptions.map((opt) => {
+                const selected = overlayMode === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    data-testid={`in-app-overlay-mode-${opt.id}`}
+                    onClick={() => {
+                      soundEffects.click(settings.soundEnabled);
+                      updateSettings({ inAppOverlayMode: opt.id });
+                    }}
+                    className={`flex flex-col items-start justify-center gap-1 min-h-[44px] px-3 py-2.5 rounded-xl border text-left transition-colors cursor-pointer ${
+                      selected
+                        ? 'bg-[var(--tl-accent-soft,rgba(37,99,235,0.14))] border-[var(--tl-accent-border,rgba(37,99,235,0.38))] text-[var(--text-primary)]'
+                        : 'bg-surface border border-transparent text-[var(--text-secondary)] hover:bg-surface-elevated hover:text-[var(--text-primary)]'
+                    } ${pressCls}`.trim()}
+                  >
+                    <span className="inline-flex items-center gap-1.5 text-xs font-bold leading-tight">
+                      <span className={selected ? 'text-[var(--tl-accent-text,var(--accent-color))]' : ''}>
+                        {opt.icon}
+                      </span>
+                      <span>{opt.label}</span>
+                    </span>
+                    <span className="text-[10.5px] leading-snug text-[var(--text-muted)]">
+                      {opt.desc}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {overlayMode === 'discreet' && (
+              <div className="rounded-xl bg-surface/70 border border-border p-3 space-y-2">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-[var(--text-primary)]">
+                    {t.overlayScopeLabel}
+                  </span>
+                  <div role="radiogroup" aria-label={t.overlayScopeLabel} className="grid grid-cols-2 gap-1.5 sm:w-auto">
+                    {(['sensitive', 'all'] as const).map((sc) => {
+                      const active = overlayScope === sc;
+                      return (
+                        <button
+                          key={sc}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          data-testid={`in-app-overlay-scope-${sc}`}
+                          onClick={() => {
+                            soundEffects.click(settings.soundEnabled);
+                            updateSettings({ inAppOverlayPrivacyScope: sc });
+                          }}
+                          className={`inline-flex items-center justify-center min-h-[44px] sm:min-h-[34px] sm:h-[34px] px-3 rounded-lg border text-[11px] font-semibold leading-tight cursor-pointer transition-colors ${
+                            active
+                              ? 'bg-[var(--tl-accent-soft,rgba(37,99,235,0.16))] border-[var(--tl-accent-border,rgba(37,99,235,0.4))] text-[var(--tl-accent-text,var(--accent-color))]'
+                              : 'bg-surface-elevated border border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                          } ${pressCls}`.trim()}
+                        >
+                          {sc === 'sensitive' ? t.overlayScopeSensitive : t.overlayScopeAll}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                <p className="text-[10.5px] leading-relaxed text-[var(--text-muted)]">
+                  {overlayScope === 'sensitive' ? t.overlayScopeHintSensitive : t.overlayScopeHintAll}
+                </p>
+              </div>
+            )}
+
+            {overlayMode === 'off' && (
+              <div className="rounded-xl bg-surface/70 border border-border p-3 space-y-2.5">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="text-[11.5px] font-bold text-[var(--text-primary)] flex items-center gap-1.5">
+                      <Volume2 size={13} className="text-[var(--tl-accent-text,var(--accent-color))] shrink-0" aria-hidden="true" />
+                      <span>{t.overlayOffSoundTitle}</span>
+                    </div>
+                    <p className="text-[10.5px] leading-relaxed text-[var(--text-secondary)]">
+                      {t.overlayOffSoundDesc}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={settings.soundEnabled !== false}
+                    aria-label={t.overlayOffSoundTitle}
+                    data-testid="in-app-overlay-sound-mirror-switch"
+                    onClick={() => {
+                      const next = settings.soundEnabled === false;
+                      updateSettings({ soundEnabled: next });
+                      if (next) soundEffects.click(true);
+                    }}
+                    className="min-h-[44px] min-w-[44px] inline-flex items-center justify-end shrink-0 cursor-pointer"
+                  >
+                    <span
+                      className={`relative inline-flex h-6 w-11 items-center rounded-full border transition-colors ${
+                        settings.soundEnabled !== false
+                          ? 'bg-brand-600 border-brand-500'
+                          : 'bg-surface-elevated border-border'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-4 w-4 rounded-full bg-white shadow transition-transform ${
+                          settings.soundEnabled !== false ? 'translate-x-5' : 'translate-x-1'
+                        }`}
+                      />
+                    </span>
+                  </button>
+                </div>
+                <p className="text-[10.5px] leading-relaxed text-[var(--text-muted)]">
+                  {t.overlayOffHint}
+                </p>
+              </div>
+            )}
+
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-2.5 border-t border-border">
+              <span className="text-[11px] font-medium text-[var(--text-secondary)]">
+                {t.overlaySoundDuringMusicLabel}
+              </span>
+              <div role="radiogroup" aria-label={t.overlaySoundDuringMusicLabel} className="grid grid-cols-3 gap-1.5 sm:w-auto">
+                {([
+                  { id: 'play' as const, label: t.overlaySoundMusicPlay },
+                  { id: 'soft' as const, label: t.overlaySoundMusicSoft },
+                  { id: 'mute' as const, label: t.overlaySoundMusicMute },
+                ]).map((opt) => {
+                  const active = soundMusicMode === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      data-testid={`in-app-overlay-sound-music-${opt.id}`}
+                      onClick={() => {
+                        soundEffects.click(settings.soundEnabled);
+                        updateSettings({ notificationSoundDuringMusic: opt.id });
+                      }}
+                      className={`inline-flex items-center justify-center min-h-[44px] sm:min-h-[34px] sm:h-[34px] px-2.5 rounded-lg border text-[11px] font-semibold leading-tight cursor-pointer transition-colors ${
+                        active
+                          ? 'bg-[var(--tl-accent-soft,rgba(37,99,235,0.16))] border-[var(--tl-accent-border,rgba(37,99,235,0.4))] text-[var(--tl-accent-text,var(--accent-color))]'
+                          : 'bg-surface border border-transparent text-[var(--text-secondary)] hover:bg-surface-elevated hover:text-[var(--text-primary)]'
+                      } ${pressCls}`.trim()}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Live inline preview card (neutral sample data, zero external image requests) */}
+            <div className="rounded-xl bg-surface/60 border border-border p-3 space-y-2.5">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <span className="text-[10.5px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+                  {t.overlayPreviewLabel}
+                </span>
+                <button
+                  type="button"
+                  data-testid="in-app-overlay-test-btn"
+                  onClick={() => triggerOverlayPreview()}
+                  className={`inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-0 sm:h-9 px-3 rounded-xl border border-[var(--tl-accent-border,rgba(37,99,235,0.38))] bg-[var(--tl-accent-soft,rgba(37,99,235,0.14))] text-[11.5px] font-semibold leading-tight text-[var(--tl-accent-text,var(--accent-color))] cursor-pointer ${iconBtnCls}`.trim()}
+                >
+                  <Send size={12} aria-hidden="true" />
+                  <span>{t.overlayTestBtn}</span>
+                </button>
+              </div>
+
+              <div
+                data-testid="in-app-overlay-preview-card"
+                data-tone="info"
+                className="imagex-toast-card relative overflow-hidden rounded-xl border p-2.5 pl-3.5 flex items-center gap-2.5"
+              >
+                <span
+                  aria-hidden="true"
+                  className="absolute left-0 top-0 bottom-0 w-1"
+                  style={{ backgroundColor: 'var(--toast-accent)' }}
+                />
+                {overlayMode === 'full' ? (
+                  <>
+                    <span
+                      aria-hidden="true"
+                      className="w-8 h-8 rounded-full shrink-0 inline-flex items-center justify-center text-xs font-bold text-white"
+                      style={{ background: 'linear-gradient(135deg, var(--toast-accent), color-mix(in srgb, var(--toast-accent) 65%, #1e1b4b))' }}
+                    >
+                      C
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[10px] font-semibold truncate" style={{ color: 'var(--toast-fg-muted)' }}>
+                        {t.overlayPreviewCreator}
+                      </div>
+                      <div className="text-xs font-bold truncate" style={{ color: 'var(--toast-fg)' }}>
+                        {t.overlayPreviewItemTitle}
+                      </div>
+                    </div>
+                  </>
+                ) : overlayMode === 'discreet' ? (
+                  <>
+                    <span
+                      aria-hidden="true"
+                      className="w-8 h-8 rounded-full shrink-0 inline-flex items-center justify-center"
+                      style={{ backgroundColor: 'var(--toast-chip-bg)', color: 'var(--toast-accent-text)' }}
+                    >
+                      <EyeOff size={14} />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-bold truncate" style={{ color: 'var(--toast-fg)' }}>
+                        {t.discreetToastTitle}
+                      </div>
+                      <div className="text-[10.5px] truncate" style={{ color: 'var(--toast-fg-muted)' }}>
+                        {t.discreetToastMessage}
+                      </div>
+                    </div>
+                    <span
+                      className="inline-flex items-center justify-center h-6 px-2 rounded-md border text-[10px] font-semibold shrink-0"
+                      style={{ backgroundColor: 'var(--toast-chip-bg)', borderColor: 'var(--toast-chip-border)', color: 'var(--toast-accent-text)' }}
+                    >
+                      {t.discreetToastCta}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <span
+                      aria-hidden="true"
+                      className="w-8 h-8 rounded-full shrink-0 relative inline-flex items-center justify-center border"
+                      style={{ borderColor: 'var(--toast-accent)', color: 'var(--toast-accent-text)' }}
+                    >
+                      <Bell size={15} />
+                      <span
+                        className="absolute top-1 right-1 w-2 h-2 rounded-full"
+                        style={{ backgroundColor: 'var(--toast-accent)' }}
+                      />
+                    </span>
+                    <p className="text-[11px] leading-snug min-w-0 flex-1" style={{ color: 'var(--toast-fg-muted)' }}>
+                      {t.overlayOffHint}
+                    </p>
+                  </>
+                )}
+              </div>
+
+              <p className="text-[10.5px] leading-relaxed text-[var(--text-muted)]">
+                {t.overlayDrawerHint}
+              </p>
+            </div>
+          </div>
+        );
+      })()}
 
       {statusMessage && (
         <div role="status" className="text-[11px] font-medium text-brand-400 px-1">

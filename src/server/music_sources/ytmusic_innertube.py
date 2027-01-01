@@ -407,11 +407,17 @@ def _extract_credits_and_album_from_runs(
             fallback_names.append(text)
 
     if not credits and fallback_names:
-        name = fallback_names[0]
-        slug = _artist_slug(name)
-        if remember_artist:
-            remember_artist(slug, name)
-        credits.append(Credit(name=name, artist=ArtistRef(provider=PROVIDER_ID, id=slug)))
+        raw_fallback = ", ".join(fallback_names).strip()
+        parts = [p.strip() for p in re.split(r",\s*", raw_fallback) if p.strip()]
+        if len(parts) == 1:
+            name = parts[0]
+            slug = _artist_slug(name)
+            if remember_artist:
+                remember_artist(slug, name)
+            credits.append(Credit(name=name, artist=ArtistRef(provider=PROVIDER_ID, id=slug)))
+        else:
+            for name in parts:
+                credits.append(Credit(name=name, artist=None))
 
     return credits, album_ref, duration_ms, year, release_type
 

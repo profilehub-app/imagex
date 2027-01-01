@@ -15,6 +15,14 @@
 import { MusicActionMenu, MusicActionMenuItem } from '../hub/parts/MusicActionMenu';
 import { MusicPlayButton, MusicLikeButton } from '../hub/parts/MusicActionButton';
 import { MusicSafeImage } from '../hub/parts/MusicSafeImage';
+import { MusicArtistLinks } from '../hub/parts/MusicArtistLinks';
+import { MusicArtistPickerSheet } from '../hub/parts/MusicArtistPickerSheet';
+import {
+  navigateToMusicArtist,
+  parseArtistDisplayFallback,
+  resolveEntryArtistCredits,
+  type ArtistCreditItem,
+} from '../../../services/musicArtistLinks';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   SPRING_PRESETS,
@@ -31,6 +39,7 @@ import { selectIsMusicLockedBySafeMode, useContentSafetyStore } from '../../../s
 import {
   Car,
   ChevronDown,
+  ChevronRight,
   Disc3,
   Film,
   Gauge,
@@ -122,6 +131,7 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
 
   const likedTracks = useMusicStore((s) => s.likedTracks);
   const recordings = useMusicStore((s) => s.recordings);
+  const savedArtists = useMusicStore((s) => s.savedArtists);
   const offlineIndex = useMusicStore((s) => s.offlineIndex);
   const toggleLike = useMusicStore((s) => s.toggleLike);
 
@@ -134,6 +144,7 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
   const [activeTab, setActiveTab] = useState<'queue' | 'lyrics' | 'related'>('queue');
   const [mobileState2, setMobileState2] = useState(false);
   const [sleepMenuOpen, setSleepMenuOpen] = useState(false);
+  const [pickerArtists, setPickerArtists] = useState<ArtistCreditItem[] | null>(null);
   const [relatedSongs, setRelatedSongs] = useState<Song[]>([]);
   const [relatedLoading, setRelatedLoading] = useState(false);
   const [sheetEngaged, setSheetEngaged] = useState(open);
@@ -421,6 +432,8 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
       title: s.title,
       version_tag: s.version_tag,
       artist_display: s.artists.map((a) => a.name).join(', '),
+      artists: s.artists,
+      featuring: s.featuring,
       album_title: null,
       art: s.art ?? null,
       duration_ms: s.duration_ms,
@@ -458,8 +471,13 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
       yOffsetRef.current = null;
       pendingVelocityRef.current = undefined;
       setSheetEngaged(false);
+      setPickerArtists(null);
     }
   }, [safeModeLocked, hasTrack]);
+
+  useEffect(() => {
+    if (!open) setPickerArtists(null);
+  }, [open, currentEntry?.entry_id]);
 
   // Collapse mobile-only State 2 when resizing into desktop 2-column mode.
   useEffect(() => {
@@ -905,6 +923,13 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
           : 'Aguardando estado do dispositivo...'
     : currentEntry!.artist_display;
 
+  const currentArtistCredits = isRemote
+    ? (controlledDevice?.current_title && controlledDevice.current_artist
+        ? parseArtistDisplayFallback(controlledDevice.current_artist).all
+        : [])
+    : resolveEntryArtistCredits(currentEntry, recordings, savedArtists).all;
+  const currentArtistLinksDisabled = safeModeLocked || isSpoken || (isRemote && !controlledDevice?.current_title);
+
   const coverSrc = isRemote
     ? controlledDevice?.cover_url || null
     : localCover;
@@ -1065,13 +1090,37 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
 
     return (
       <div className="space-y-4 p-2">
-        <div className="rounded-xl p-3.5 bg-[var(--tl-surface-elevated,rgba(30,41,59,0.6))] border border-[var(--tl-border,rgba(148,163,184,0.14))] space-y-1.5">
-          <h4 className="text-xs font-bold uppercase tracking-wider text-[var(--tl-text-secondary,#94a3b8)]">
-            {pt.aboutArtistCard}
-          </h4>
-          <p className="text-sm font-bold text-[var(--tl-text-primary,#f1f5f9)]">
-            {currentEntry!.artist_display || displayTitle}
-          </p>
+        <div
+          onClick={() => {
+            if (!currentArtistLinksDisabled && currentArtistCredits.length === 1) {
+              navigateToMusicArtist(currentArtistCredits[0], {
+                savedArtists,
+                onNavigate,
+              });
+            }
+          }}
+          className={`rounded-xl p-3.5 bg-[var(--tl-surface-elevated,rgba(30,41,59,0.6))] border border-[var(--tl-border,rgba(148,163,184,0.14))] space-y-1.5 ${
+            !currentArtistLinksDisabled && currentArtistCredits.length === 1
+              ? 'cursor-pointer hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))] transition-colors'
+              : ''
+          }`.trim()}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <h4 className="text-xs font-bold uppercase tracking-wider text-[var(--tl-text-secondary,#94a3b8)]">
+              {pt.aboutArtistCard}
+            </h4>
+            {!currentArtistLinksDisabled && currentArtistCredits.length > 0 && (
+              <ChevronRight size={14} className="shrink-0 text-[var(--tl-text-secondary,#94a3b8)]" aria-hidden="true" />
+            )}
+          </div>
+          <MusicArtistLinks
+            credits={currentArtistCredits}
+            fallbackText={currentEntry!.artist_display || displayTitle}
+            mode="inline"
+            disabled={currentArtistLinksDisabled}
+            className="text-sm font-bold text-[var(--tl-text-primary,#f1f5f9)]"
+            onNavigate={onNavigate}
+          />
           {currentEntry!.album_title && (
             <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)]">{currentEntry!.album_title}</p>
           )}
@@ -1125,6 +1174,7 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
             ) : playableRelatedEntries.length > 0 ? (
               playableRelatedEntries.map((entry) => {
                 const isCurrentRow = isThisRelatedActive && currentEntry?.recording_id === entry.recording_id;
+                const entryCredits = resolveEntryArtistCredits(entry, recordings, savedArtists).all;
                 return (
                   <div
                     key={entry.recording_id || entry.entry_id}
@@ -1134,12 +1184,13 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
                         : 'hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))]'
                     }`}
                   >
-                    <button
-                      type="button"
-                      onClick={() => entry.recording_id && handlePlayRelatedTrack(entry.recording_id)}
-                      className="flex-1 min-w-0 flex items-center gap-2.5 text-left"
-                    >
-                      <div className="w-10 h-10 rounded-lg overflow-hidden shrink-0 bg-[var(--tl-bg,#0b0f19)] flex items-center justify-center">
+                    <div className="flex-1 min-w-0 flex items-center gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => entry.recording_id && handlePlayRelatedTrack(entry.recording_id)}
+                        aria-label={entry.title}
+                        className="w-10 h-10 rounded-lg overflow-hidden shrink-0 bg-[var(--tl-bg,#0b0f19)] flex items-center justify-center"
+                      >
                         <MusicSafeImage
                           src={entry.art?.path ? entry.art.path : null}
                           alt={entry.title}
@@ -1148,16 +1199,26 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
                             <Disc3 size={16} className="text-[var(--tl-text-secondary,#94a3b8)]" />
                           )}
                         />
-                      </div>
+                      </button>
                       <div className="min-w-0 flex-1">
-                        <p className="text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)] truncate">
+                        <button
+                          type="button"
+                          onClick={() => entry.recording_id && handlePlayRelatedTrack(entry.recording_id)}
+                          className="block max-w-full text-left text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)] truncate leading-normal"
+                        >
                           {entry.title}
-                        </p>
-                        <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)] truncate">
-                          {entry.artist_display}
-                        </p>
+                        </button>
+                        <MusicArtistLinks
+                          credits={entryCredits}
+                          fallbackText={entry.artist_display}
+                          mode="compact-row"
+                          disabled={safeModeLocked || entry.kind !== 'song'}
+                          className="text-xs text-[var(--tl-text-secondary,#94a3b8)]"
+                          onOpenPicker={setPickerArtists}
+                          onNavigate={onNavigate}
+                        />
                       </div>
-                    </button>
+                    </div>
                     <button
                       type="button"
                       onClick={() => addToUserQueue(withFreshEntryId({ ...entry }))}
@@ -1463,9 +1524,15 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
                   <h2 className="text-lg sm:text-xl font-extrabold text-[var(--tl-text-primary,#f1f5f9)] truncate">
                     {displayTitle}
                   </h2>
-                  <p className="text-sm text-[var(--tl-text-secondary,#94a3b8)] truncate">
-                    {displayArtist}
-                  </p>
+                  <MusicArtistLinks
+                    credits={currentArtistCredits}
+                    fallbackText={displayArtist}
+                    mode="inline"
+                    hitSize="hero"
+                    disabled={currentArtistLinksDisabled}
+                    className="text-sm text-[var(--tl-text-secondary,#94a3b8)]"
+                    onNavigate={onNavigate}
+                  />
                 </div>
                 {!isRemote && !isSpoken && (
                   <span className="music-slot-wrap">
@@ -1674,6 +1741,11 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
       </div>
 
       <MusicSleepTimerMenu open={sleepMenuOpen && !isRemote} onClose={() => setSleepMenuOpen(false)} />
+      <MusicArtistPickerSheet
+        artists={safeModeLocked ? null : pickerArtists}
+        onClose={() => setPickerArtists(null)}
+        onNavigate={onNavigate}
+      />
     </div>
   );
 };

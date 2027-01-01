@@ -23,8 +23,16 @@ import {
 } from 'lucide-react';
 import type { Song } from '../../../../types/musicCatalog';
 import { useMusicVirtualList } from '../../../../hooks/useMusicVirtualList';
+import { useMusicStore } from '../../../../store/useMusicStore';
+import { selectIsMusicLockedBySafeMode, useContentSafetyStore } from '../../../../store/useContentSafetyStore';
+import {
+  resolveSongArtistCredits,
+  type ArtistCreditItem,
+} from '../../../../services/musicArtistLinks';
 import { MusicTrackCover } from './MusicTrackCover';
 import { MusicTrackSwipeRow } from './MusicTrackSwipeRow';
+import { MusicArtistLinks } from './MusicArtistLinks';
+import { MusicArtistPickerSheet } from './MusicArtistPickerSheet';
 
 export interface TrackListRow {
   entryId: string;
@@ -74,6 +82,7 @@ export interface MusicTrackListProps {
   onPlayRow: (row: TrackListRow, allRows: TrackListRow[]) => void;
   onToggleLike?: (song: Song) => void;
   onOpenMenu?: (song: Song) => void;
+  onOpenArtist?: (credit: ArtistCreditItem, song: Song) => void;
   swipeLeftActionKind?: 'like' | 'remove' | 'playlist';
   onSwipeRightRow?: (row: TrackListRow) => void;
   onSwipeLeftRow?: (row: TrackListRow) => void;
@@ -109,13 +118,21 @@ export const MusicTrackList: React.FC<MusicTrackListProps> = ({
   onPlayRow,
   onToggleLike,
   onOpenMenu,
+  onOpenArtist,
   swipeLeftActionKind = 'like',
   onSwipeRightRow,
   onSwipeLeftRow,
 }) => {
   const listScrollRef = useRef<HTMLDivElement | null>(null);
+  const savedArtists = useMusicStore((s) => s.savedArtists);
+  const safeModeLocked = useContentSafetyStore(selectIsMusicLockedBySafeMode);
   const [focusedEntryId, setFocusedEntryId] = useState<string | null>(null);
   const [menuEntryId, setMenuEntryId] = useState<string | null>(null);
+  const [pickerState, setPickerState] = useState<{ credits: ArtistCreditItem[]; song: Song } | null>(null);
+
+  useEffect(() => {
+    if (safeModeLocked) setPickerState(null);
+  }, [safeModeLocked]);
   const [isMobileViewport, setIsMobileViewport] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth < 640 : false,
   );
@@ -364,39 +381,59 @@ export const MusicTrackList: React.FC<MusicTrackListProps> = ({
           const unavailableDescId = !song.available && !pending
             ? `track-unavail-${row.entryId.replace(/[^a-zA-Z0-9_-]/g, '_')}`
             : undefined;
+          const rowArtistCredits = resolveSongArtistCredits(
+            song.artists,
+            song.featuring,
+            savedArtists,
+            song.ref.provider !== 'device' ? song.ref.provider : 'youtube_music',
+          ).all;
+          const showArtistLine = !(density === 'compact' && !isMobileViewport) && Boolean(artistsText);
           return (
-            <button
-              type="button"
-              disabled={!playable}
-              aria-disabled={!playable || undefined}
-              aria-describedby={unavailableDescId}
-              aria-busy={waiting || undefined}
-              onPointerDown={prepare}
-              onClick={() => onPlayRow(row, rows)}
-              className="relative z-10 flex-1 min-w-0 text-left disabled:cursor-not-allowed"
-            >
-              <div className={!playable ? 'opacity-45' : undefined}>
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <span
-                    className={`text-sm font-semibold ${
-                      isMobileViewport ? 'line-clamp-2' : 'truncate'
-                    } ${isActive ? 'text-[var(--music-accent-strong)]' : 'text-[var(--tl-text-primary,#f1f5f9)]'}`}
-                  >
-                    {displayTitle}
-                  </span>
-                  {song.explicit === true && (
-                    <span className="shrink-0 w-4 h-4 rounded text-[10px] font-bold flex items-center justify-center bg-[var(--tl-surface-elevated,#1e293b)] text-[var(--tl-text-secondary,#94a3b8)]">
-                      E
+            <div className="relative z-10 flex-1 min-w-0 text-left">
+              <button
+                type="button"
+                disabled={!playable}
+                aria-disabled={!playable || undefined}
+                aria-describedby={unavailableDescId}
+                aria-busy={waiting || undefined}
+                onPointerDown={prepare}
+                onClick={() => onPlayRow(row, rows)}
+                className="block w-full text-left disabled:cursor-not-allowed"
+              >
+                <div className={!playable ? 'opacity-45' : undefined}>
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span
+                      className={`text-sm font-semibold ${
+                        isMobileViewport ? 'line-clamp-2' : 'truncate'
+                      } ${isActive ? 'text-[var(--music-accent-strong)]' : 'text-[var(--tl-text-primary,#f1f5f9)]'}`}
+                    >
+                      {displayTitle}
                     </span>
-                  )}
-                  {isOff ? (
-                    <WifiOff size={12} className="shrink-0 text-emerald-400" aria-hidden="true" />
-                  ) : null}
+                    {song.explicit === true && (
+                      <span className="shrink-0 w-4 h-4 rounded text-[10px] font-bold flex items-center justify-center bg-[var(--tl-surface-elevated,#1e293b)] text-[var(--tl-text-secondary,#94a3b8)]">
+                        E
+                      </span>
+                    )}
+                    {isOff ? (
+                      <WifiOff size={12} className="shrink-0 text-emerald-400" aria-hidden="true" />
+                    ) : null}
+                  </div>
                 </div>
-                {!(density === 'compact' && !isMobileViewport) && artistsText && (
-                  <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)] truncate">{artistsText}</p>
-                )}
-              </div>
+              </button>
+              {showArtistLine && (
+                <div className={!playable ? 'opacity-65' : undefined}>
+                  <MusicArtistLinks
+                    credits={rowArtistCredits}
+                    fallbackText={artistsText}
+                    mode="compact-row"
+                    disabled={safeModeLocked}
+                    defaultProvider={song.ref.provider !== 'device' ? song.ref.provider : 'youtube_music'}
+                    className="text-xs text-[var(--tl-text-secondary,#94a3b8)]"
+                    onOpenPicker={(credits) => setPickerState({ credits, song })}
+                    onNavigateArtist={onOpenArtist ? (credit) => onOpenArtist(credit, song) : undefined}
+                  />
+                </div>
+              )}
               {!song.available && !pending && (
                 <span
                   id={unavailableDescId}
@@ -415,7 +452,7 @@ export const MusicTrackList: React.FC<MusicTrackListProps> = ({
               {row.downloadStatus && (
                 <span className="block truncate text-[11px] font-semibold text-slate-300">{row.downloadStatus}</span>
               )}
-            </button>
+            </div>
           );
         })()}
 
@@ -548,6 +585,21 @@ export const MusicTrackList: React.FC<MusicTrackListProps> = ({
       ) : (
         <div className="space-y-0.5">{rows.map((row) => renderRow(row))}</div>
       )}
+
+      <MusicArtistPickerSheet
+        artists={safeModeLocked ? null : pickerState?.credits ?? null}
+        defaultProvider={
+          pickerState?.song.ref.provider && pickerState.song.ref.provider !== 'device'
+            ? pickerState.song.ref.provider
+            : 'youtube_music'
+        }
+        onClose={() => setPickerState(null)}
+        onNavigateArtist={
+          onOpenArtist && pickerState
+            ? (credit) => onOpenArtist(credit, pickerState.song)
+            : undefined
+        }
+      />
     </div>
   );
 };

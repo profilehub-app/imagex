@@ -111,7 +111,10 @@ def test_server_qualities_endpoint_uses_generic_stream_fallback(tmp_path, monkey
 
 
 def test_quality_metadata_veto_does_not_fall_back(monkeypatch):
+    import yt_dlp
     from src.server import server
+
+    veto_raised = False
 
     class Safety:
         def assert_url_allowed(self, *args, **kwargs):
@@ -124,18 +127,32 @@ def test_quality_metadata_veto_does_not_fall_back(monkeypatch):
             return 0
 
         def assert_ytdlp_info_allowed(self, *args, **kwargs):
+            nonlocal veto_raised
+            veto_raised = True
             raise server.SafeModeBlockedError("test_veto")
 
-    async def extract(*args):
-        return {"id": "test", "formats": []}
+    class FakeYdl:
+        def __init__(self, _opts):
+            pass
 
-    async def fallback(_):
-        pytest.fail("A safety veto must not invoke the fallback")
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def extract_info(self, _url, download=False):
+            return {"id": "test", "formats": []}
+
+    async def fallback(*_args, **_kwargs):
+        if veto_raised:
+            pytest.fail("A safety veto must not invoke the fallback")
+        return None
 
     monkeypatch.setattr(server, "get_content_safety_service", lambda: Safety())
     monkeypatch.setattr(server, "_get_video_download_headers", lambda *args: {})
     monkeypatch.setattr(server, "_resolve_video_portal_stream_fallback", fallback)
-    monkeypatch.setattr(server.asyncio, "to_thread", extract)
+    monkeypatch.setattr(yt_dlp, "YoutubeDL", FakeYdl)
     server._qualities_cache.clear()
     response = TestClient(server.app).get(
         "/api/video-stream-qualities", params={"url": "https://portal.example/watch"}
@@ -152,6 +169,7 @@ def test_quality_metadata_veto_does_not_fall_back(monkeypatch):
     ({"url": "file:///clip.mp4", "ext": "mp4"}, False),
 ])
 def test_unknown_height_progressive_contract(monkeypatch, fmt, accepted):
+    import yt_dlp
     from src.server import progressive_probe, server
 
     class Safety:
@@ -160,15 +178,19 @@ def test_unknown_height_progressive_contract(monkeypatch, fmt, accepted):
         def is_enabled(self): return False
         def get_revision(self): return 0
 
-    async def extract(*args): return {"id": "test", "formats": [fmt]}
+    class FakeYdl:
+        def __init__(self, _opts): pass
+        def __enter__(self): return self
+        def __exit__(self, *_exc): return False
+        def extract_info(self, _url, download=False): return {"id": "test", "formats": [fmt]}
 
     async def probe(*args): return True
-    async def no_fallback(*args): return None
+    async def no_fallback(*args, **kwargs): return None
     monkeypatch.setattr(server, "get_content_safety_service", lambda: Safety())
     monkeypatch.setattr(server, "_get_video_download_headers", lambda *args: {})
     monkeypatch.setattr(server, "_resolve_video_portal_stream_fallback", no_fallback)
     monkeypatch.setattr(progressive_probe, "probe_progressive_mp4", probe)
-    monkeypatch.setattr(server.asyncio, "to_thread", extract)
+    monkeypatch.setattr(yt_dlp, "YoutubeDL", FakeYdl)
     server._qualities_cache.clear()
     response = TestClient(server.app).get("/api/video-stream-qualities", params={"url": "https://portal.example/watch"})
     assert response.status_code == 200
@@ -260,6 +282,7 @@ def test_unknown_height_mp4_proxy_range_and_decode(tmp_path, monkeypatch):
 
 
 def test_progressive_resolution_rechecks_safety_after_probe(monkeypatch):
+    import yt_dlp
     from src.server import progressive_probe, server
 
     class Safety:
@@ -271,8 +294,12 @@ def test_progressive_resolution_rechecks_safety_after_probe(monkeypatch):
             if self.enabled:
                 raise server.SafeModeBlockedError("test_veto")
 
-    async def extract(*args):
-        return {"id": "test", "formats": [{"url": "https://portal.example/clip.mp4", "ext": "mp4"}]}
+    class FakeYdl:
+        def __init__(self, _opts): pass
+        def __enter__(self): return self
+        def __exit__(self, *_exc): return False
+        def extract_info(self, _url, download=False):
+            return {"id": "test", "formats": [{"url": "https://portal.example/clip.mp4", "ext": "mp4"}]}
 
     safety = Safety()
     async def probe(*args):
@@ -281,7 +308,7 @@ def test_progressive_resolution_rechecks_safety_after_probe(monkeypatch):
     monkeypatch.setattr(server, "get_content_safety_service", lambda: safety)
     monkeypatch.setattr(server, "_get_video_download_headers", lambda *args: {})
     monkeypatch.setattr(progressive_probe, "probe_progressive_mp4", probe)
-    monkeypatch.setattr(server.asyncio, "to_thread", extract)
+    monkeypatch.setattr(yt_dlp, "YoutubeDL", FakeYdl)
     server._qualities_cache.clear()
     response = TestClient(server.app).get("/api/video-stream-qualities", params={"url": "https://portal.example/watch"})
     assert response.status_code == 403

@@ -219,6 +219,8 @@ export function mapRadioSongsToAutoplayEntries(
       title: song.title,
       version_tag: song.version_tag ?? null,
       artist_display: (song.artists || []).map((a) => a.name).filter(Boolean).join(', '),
+      artists: song.artists || [],
+      featuring: song.featuring || [],
       album_title: null,
       art: song.art ?? null,
       cover_blob_key: off?.cover_blob_key ?? null,
@@ -318,6 +320,8 @@ export function buildLocalLibraryAutoplayEntries(opts: {
         : 'device';
 
     const artists = [...(rec.track_artists || []), ...(rec.featuring_artists || [])].filter(Boolean);
+    const mainCredits = (rec.track_artists || []).filter(Boolean).map((name) => ({ name, artist: null }));
+    const featCredits = (rec.featuring_artists || []).filter(Boolean).map((name) => ({ name, artist: null }));
 
     result.push({
       entry_id: makeAutoplayEntryId(),
@@ -332,6 +336,8 @@ export function buildLocalLibraryAutoplayEntries(opts: {
       title: rec.title,
       version_tag: rec.version_tag ?? null,
       artist_display: artists.join(', '),
+      artists: mainCredits,
+      featuring: featCredits,
       album_title: null,
       art: rec.cover_url ? { path: rec.cover_url, role: 'cover', width: 512, height: 512 } : null,
       cover_blob_key: off?.cover_blob_key ?? null,

@@ -198,7 +198,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({ onOpenMobileMenu }) => {
           title={t.notifications}
           ariaLabel={t.notifications}
           iconSize={20}
-          unreadDotClassName="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-rose-500 animate-pulse"
+          unreadDotClassName="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[var(--tl-accent,var(--accent-color))] ring-2 ring-[var(--bg-surface)]"
         />
       </div>
       </header>

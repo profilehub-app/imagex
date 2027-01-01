@@ -2,7 +2,7 @@
  * Canonical TypeScript contracts for Music Hub Shell, Player, Preferences, and IDB v2–v5 records.
  * Strictly aligned with docs/music-plan-3-uiux.md §4.4 & §10.1.
  */
-import type { Art, ArtOwner, CatalogOccurrence, Ref } from './musicCatalog';
+import type { Art, ArtOwner, CatalogOccurrence, Credit, Ref } from './musicCatalog';
 import type { AudioTelemetry, QualityProfile } from './musicLab';
 
 export type MusicScreenId =
@@ -92,6 +92,8 @@ export interface MusicQueueEntry {
   title: string;
   version_tag: string | null;
   artist_display: string;
+  artists?: Credit[];
+  featuring?: Credit[];
   album_title: string | null;
   art: Art | null;
   cover_blob_key?: string | null;

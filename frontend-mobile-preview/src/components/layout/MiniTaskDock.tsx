@@ -235,6 +235,11 @@ export const MiniTaskDock: React.FC = () => {
   const isPaused = focusedJob.status === 'paused';
   const isVideo = (focusedJob.mode as string) === 'video_save' || (focusedJob.mode as string) === 'video_downloader';
   const safeProgress = Math.max(0, Math.min(100, Number(focusedJob.progressPercent) || 0));
+  const redactDockTitle = settings.inAppOverlayMode === 'discreet';
+  const redactedJobLabel =
+    translations[settings.language]?.notifications?.overlayDockRedactedTitle ||
+    (isEn ? 'Task in progress' : 'Tarefa em andamento');
+  const displayJobTitle = (title: string) => (redactDockTitle ? redactedJobLabel : title);
 
   // 1. Minimized View:
   // - Mobile (Safari/Chrome on phone, < 768px): Strictly a small circular badge (~44px) showing the active count.
@@ -303,10 +308,10 @@ export const MiniTaskDock: React.FC = () => {
               {totalUnfinished > 1
                 ? `${t.runningCount.replace('{count}', String(ongoingJobs.length))}${queuedJobs.length > 0 ? ` ${t.queuedCount.replace('{count}', String(queuedJobs.length))}` : ''}`
                 : totalUnfinished === 1
-                ? focusedJob.title
+                ? displayJobTitle(focusedJob.title)
                 : completedJobs.length > 1
                 ? t.completedCount.replace('{count}', String(completedJobs.length))
-                : focusedJob.title}
+                : displayJobTitle(focusedJob.title)}
             </span>
             <ChevronUp size={14} className="text-slate-400 group-hover:text-slate-200 transition-colors shrink-0 ml-0.5" />
           </button>
@@ -383,7 +388,7 @@ export const MiniTaskDock: React.FC = () => {
                         setActiveJobById(j.id);
                       }}
                       className="flex items-center gap-1.5 min-w-0 cursor-pointer"
-                      title={j.title}
+                      title={displayJobTitle(j.title)}
                     >
                       <span
                         className={`w-1.5 h-1.5 rounded-full shrink-0 ${
@@ -398,7 +403,7 @@ export const MiniTaskDock: React.FC = () => {
                             : 'bg-brand-400 animate-pulse'
                         }`}
                       />
-                      <span className="truncate max-w-[100px] sm:max-w-[140px]">{j.title}</span>
+                      <span className="truncate max-w-[100px] sm:max-w-[140px]">{displayJobTitle(j.title)}</span>
                       <span className="font-mono text-[9px] text-slate-400">
                         {isJobComp ? '100%' : isJobFail ? (isEn ? 'Failed' : 'Falhou') : isJobCanc ? (isEn ? 'Cancelled' : 'Cancelado') : isJobQue ? t.inQueuePill : isJobPau ? t.paused : `${pillProgress}%`}
                       </span>
@@ -512,11 +517,13 @@ export const MiniTaskDock: React.FC = () => {
                 )}
               </div>
               <div className="text-xs font-semibold text-slate-200 truncate max-w-[200px] sm:max-w-md">
-                {focusedJob.title}
+                {displayJobTitle(focusedJob.title)}
               </div>
-              <div className="text-[11px] text-slate-400 truncate hidden sm:block">
-                {focusedJob.currentStage}
-              </div>
+              {!redactDockTitle && (
+                <div className="text-[11px] text-slate-400 truncate hidden sm:block">
+                  {focusedJob.currentStage}
+                </div>
+              )}
             </div>
           </div>
 

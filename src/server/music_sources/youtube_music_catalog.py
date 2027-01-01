@@ -1049,12 +1049,30 @@ class YoutubeMusicCatalogProvider:
                 if lookup_name:
                     try:
                         cand_artists = await fetch_innertube_search(
-                            ctx, lookup_name, "artists", 3, self._register_art_obj, self._remember_artist
+                            ctx, lookup_name, "artists", 5, self._register_art_obj, self._remember_artist
                         )
+                        norm_target = " ".join(
+                            "".join(
+                                ch for ch in unicodedata.normalize("NFD", lookup_name)
+                                if unicodedata.category(ch) != "Mn"
+                            ).casefold().split()
+                        )
+                        exact_ids: list[str] = []
+                        seen_ids: set[str] = set()
                         for ca in cand_artists:
-                            if isinstance(ca, Artist) and ca.ref.id.startswith("UC"):
-                                remote_browse_id = ca.ref.id
-                                break
+                            if not (isinstance(ca, Artist) and ca.ref.id.startswith("UC")):
+                                continue
+                            norm_cand = " ".join(
+                                "".join(
+                                    ch for ch in unicodedata.normalize("NFD", ca.title or "")
+                                    if unicodedata.category(ch) != "Mn"
+                                ).casefold().split()
+                            )
+                            if norm_cand == norm_target and ca.ref.id not in seen_ids:
+                                seen_ids.add(ca.ref.id)
+                                exact_ids.append(ca.ref.id)
+                        if len(exact_ids) == 1:
+                            remote_browse_id = exact_ids[0]
                     except Exception:
                         pass
             if remote_browse_id:

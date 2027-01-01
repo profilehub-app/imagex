@@ -416,6 +416,8 @@ export interface NotificationGroupedItem {
   publishedAtPrecision?: NotificationDatePrecision;
 }
 
+export type NotificationPrivacyClass = 'system_generic' | 'sensitive';
+
 export interface NotificationItem {
   id: string;
   title: string;
@@ -429,6 +431,7 @@ export interface NotificationItem {
   filePath?: string;
   actionLabel?: string;
   category?: NotificationCategory;
+  privacyClass?: NotificationPrivacyClass;
   actionUrl?: string;
   creatorUrl?: string;
   isNsfw?: boolean;
@@ -450,6 +453,7 @@ export interface NotificationItem {
   itemCount?: number;
   groupedItems?: NotificationGroupedItem[];
   silent?: boolean;
+  expiresAt?: number;
 }
 
 export interface KeybindingMap {
@@ -468,6 +472,9 @@ export type DrawerAnimation = 'slide' | 'fade' | 'none';
 export type TaskDockAnimation = 'slide-up' | 'bounce' | 'fade' | 'none';
 export type VideoPlayerAnimation = 'zoom' | 'fade' | 'slide-up' | 'none';
 export type OfflineVideoQuality = 'best' | '2160' | '1440' | '1080' | '720' | '480' | '360' | 'auto';
+export type InAppNotificationOverlayMode = 'full' | 'discreet' | 'off';
+export type InAppNotificationPrivacyScope = 'sensitive' | 'all';
+export type NotificationSoundDuringMusicMode = 'play' | 'soft' | 'mute';
 
 export interface AppSettings {
   aiModel: string;
@@ -525,6 +532,9 @@ export interface AppSettings {
   videoPlayerAnimation?: VideoPlayerAnimation;
   offlineVideoQuality?: OfflineVideoQuality;
   customAnimationDurationMs?: number;
+  inAppOverlayMode?: InAppNotificationOverlayMode;
+  inAppOverlayPrivacyScope?: InAppNotificationPrivacyScope;
+  notificationSoundDuringMusic?: NotificationSoundDuringMusicMode;
 }
 
 export interface VideoHighlight {

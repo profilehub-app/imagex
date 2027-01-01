@@ -1,12 +1,21 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowDownToLine, Loader2, Pause, Play, SkipBack, SkipForward, X } from 'lucide-react';
 import { useMusicPlayerStore } from '../../../store/useMusicPlayerStore';
+import { useMusicStore } from '../../../store/useMusicStore';
 import { useMusicPreferencesStore } from '../../../store/useMusicPreferencesStore';
+import { selectIsMusicLockedBySafeMode, useContentSafetyStore } from '../../../store/useContentSafetyStore';
 import { useMusicPlayerCover } from '../../../hooks/useMusicEditionCover';
 import { dedupeCoverCandidates } from '../../../services/musicCoverArt';
+import {
+  parseArtistDisplayFallback,
+  resolveEntryArtistCredits,
+  type ArtistCreditItem,
+} from '../../../services/musicArtistLinks';
 import { isIosWebKit, needsWebAudioDsp } from '../../../services/musicAudioGraph';
 import { triggerHaptic } from '../../../services/haptics';
 import { MusicCoverMosaic } from '../hub/parts/MusicCoverMosaic';
+import { MusicArtistLinks } from '../hub/parts/MusicArtistLinks';
+import { MusicArtistPickerSheet } from '../hub/parts/MusicArtistPickerSheet';
 import { getPlaybackTimeSec, subscribePlaybackTime } from './MusicAudioEngine';
 import { musicConnectClient, type ConnectUiState } from '../../../services/musicDeviceHandoff';
 import {
@@ -60,12 +69,20 @@ export const NotificationMusicCard: React.FC<NotificationMusicCardProps> = ({
   const setNowPlayingOpen = useMusicPlayerStore((s) => s.setNowPlayingOpen);
   const setConnectState = useMusicPlayerStore((s) => s.setConnectState);
   const dismissPlayer = useMusicPlayerStore((s) => s.dismissPlayer);
+  const recordings = useMusicStore((s) => s.recordings);
+  const savedArtists = useMusicStore((s) => s.savedArtists);
+  const safeModeLocked = useContentSafetyStore(selectIsMusicLockedBySafeMode);
 
   const [currentTimeSec, setCurrentTimeSec] = useState<number>(() => getPlaybackTimeSec());
   const [connectUi, setConnectUi] = useState<ConnectUiState>(() => musicConnectClient.getState());
   const [remoteNowMs, setRemoteNowMs] = useState<number>(() => Date.now());
   const [draggingSec, setDraggingSec] = useState<number | null>(null);
   const [pendingSeekSec, setPendingSeekSec] = useState<number | null>(null);
+  const [pickerArtists, setPickerArtists] = useState<ArtistCreditItem[] | null>(null);
+
+  useEffect(() => {
+    if (safeModeLocked) setPickerArtists(null);
+  }, [safeModeLocked]);
   const scrubberTrackRef = useRef<HTMLDivElement | null>(null);
   const activePointerIdRef = useRef<number | null>(null);
   const draggingSecRef = useRef<number | null>(null);
@@ -217,8 +234,19 @@ export const NotificationMusicCard: React.FC<NotificationMusicCardProps> = ({
       : currentEntry!.title;
 
   const displayArtist = isRemote
-    ? controlledDevice?.current_artist || remoteDeviceName || ''
+    ? controlledDevice?.current_title
+      ? controlledDevice.current_artist || remoteDeviceName || ''
+      : ''
     : currentEntry!.artist_display;
+
+  const isSpoken = !isRemote && Boolean(currentEntry && (currentEntry.kind === 'episode' || currentEntry.kind === 'chapter'));
+  const cardArtistCredits = isRemote
+    ? (controlledDevice?.current_title && controlledDevice.current_artist
+        ? parseArtistDisplayFallback(controlledDevice.current_artist).all
+        : [])
+    : resolveEntryArtistCredits(currentEntry, recordings, savedArtists).all;
+  const cardArtistDisabled =
+    safeModeLocked || isSpoken || (isRemote && !controlledDevice?.current_title);
 
   const coverCandidates = isRemote
     ? dedupeCoverCandidates([controlledDevice?.cover_url || null])
@@ -274,19 +302,24 @@ export const NotificationMusicCard: React.FC<NotificationMusicCardProps> = ({
           />
         </button>
 
-        <button
-          type="button"
-          onClick={handleOpenNowPlaying}
-          className="flex-1 min-w-0 text-left"
-          title={displayTitle}
-        >
-          <p className="text-sm font-bold text-slate-100 truncate leading-snug">
+        <div className="flex-1 min-w-0 text-left" title={displayTitle}>
+          <button
+            type="button"
+            onClick={handleOpenNowPlaying}
+            className="block w-full text-left text-sm font-bold text-slate-100 truncate leading-snug"
+          >
             {displayTitle}
-          </p>
-          <p className="text-xs text-slate-300/80 truncate leading-snug mt-0.5">
-            {displayArtist || (isEn ? 'Playing in background' : 'Tocando em segundo plano')}
-          </p>
-        </button>
+          </button>
+          <MusicArtistLinks
+            credits={cardArtistCredits}
+            fallbackText={displayArtist || (isEn ? 'Playing in background' : 'Tocando em segundo plano')}
+            mode="compact-row"
+            disabled={cardArtistDisabled}
+            className="text-xs text-slate-300/80 leading-snug mt-0.5"
+            onOpenPicker={setPickerArtists}
+            onBeforeNavigate={onCloseDrawer}
+          />
+        </div>
 
         <div
           className="notif-card-waveform shrink-0"
@@ -471,6 +504,12 @@ export const NotificationMusicCard: React.FC<NotificationMusicCardProps> = ({
         onHaptic={triggerHaptic}
         onSetVolume={(vol) => musicTransport.setVolume(vol)}
         onToggleMute={() => musicTransport.toggleMute()}
+      />
+
+      <MusicArtistPickerSheet
+        artists={safeModeLocked ? null : pickerArtists}
+        onClose={() => setPickerArtists(null)}
+        onBeforeNavigate={onCloseDrawer}
       />
     </section>
   );

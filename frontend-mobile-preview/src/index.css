@@ -2808,10 +2808,141 @@ html[data-music-motion="off"] .notif-vol-slider::-moz-range-thumb {
   .animate-toast-in,
   .animate-toast-out,
   .cute-toast-wiggle,
-  .cute-toast-progress {
+  .cute-toast-progress,
+  .imagex-toast-pill-in {
     animation: none !important;
     transition: color 0.15s ease-out, background-color 0.15s ease-out, border-color 0.15s ease-out, opacity 0.15s ease-out !important;
     will-change: auto;
+  }
+}
+
+html[data-disable-animations='true'] .animate-toast-in,
+html[data-disable-animations='true'] .animate-toast-out,
+html[data-disable-animations='true'] .cute-toast-wiggle,
+html[data-disable-animations='true'] .cute-toast-progress,
+html[data-disable-animations='true'] .imagex-toast-pill-in,
+html[data-music-motion='off'] .animate-toast-in,
+html[data-music-motion='off'] .animate-toast-out,
+html[data-music-motion='off'] .cute-toast-wiggle,
+html[data-music-motion='off'] .cute-toast-progress,
+html[data-music-motion='off'] .imagex-toast-pill-in {
+  animation: none !important;
+  transition: color 0.15s ease-out, background-color 0.15s ease-out, border-color 0.15s ease-out, opacity 0.15s ease-out !important;
+  will-change: auto;
+}
+
+/* Theme-Aware Notification Toast & Micro-Pill Surfaces (all 5 themes + Ambient Mesh) */
+.imagex-toast-card,
+.imagex-toast-pill {
+  --toast-accent: var(--tl-accent, var(--accent-color, #2563eb));
+  --toast-accent-text: var(--tl-accent-text, var(--accent-color, #60a5fa));
+  --toast-bg: color-mix(in srgb, var(--tl-surface-elevated, var(--bg-surface-elevated, #162032)) 92%, transparent);
+  --toast-border: color-mix(in srgb, var(--toast-accent) 34%, var(--tl-border-strong, var(--border-color, rgba(255, 255, 255, 0.12))));
+  --toast-shadow: 0 18px 42px -12px rgba(0, 0, 0, 0.56);
+  --toast-fg: var(--tl-text-primary, var(--text-primary, #f8fafc));
+  --toast-fg-muted: var(--tl-text-secondary, var(--text-secondary, #94a3b8));
+  --toast-fg-subtle: var(--tl-text-muted, var(--text-muted, #64748b));
+  --toast-chip-bg: color-mix(in srgb, var(--toast-accent) 16%, transparent);
+  --toast-chip-border: color-mix(in srgb, var(--toast-accent) 36%, transparent);
+  --toast-media-bg: var(--tl-surface, var(--bg-surface, #111827));
+  --toast-media-border: var(--tl-border, var(--border-color, rgba(255, 255, 255, 0.12)));
+  background-color: var(--toast-bg);
+  border-color: var(--toast-border);
+  box-shadow: var(--toast-shadow);
+  color: var(--toast-fg);
+}
+
+.imagex-toast-card[data-tone='success'],
+.imagex-toast-pill[data-tone='success'] {
+  --toast-accent: #10b981;
+  --toast-accent-text: #34d399;
+}
+
+.imagex-toast-card[data-tone='warning'],
+.imagex-toast-pill[data-tone='warning'] {
+  --toast-accent: #f59e0b;
+  --toast-accent-text: #fbbf24;
+}
+
+.imagex-toast-card[data-tone='error'],
+.imagex-toast-pill[data-tone='error'] {
+  --toast-accent: #f43f5e;
+  --toast-accent-text: #fb7185;
+}
+
+.theme-deep-oled .imagex-toast-card,
+.theme-deep-oled .imagex-toast-pill {
+  --toast-bg: color-mix(in srgb, #121212 94%, transparent);
+  --toast-shadow: 0 18px 42px -12px rgba(0, 0, 0, 0.78);
+}
+
+.theme-cyber-studio .imagex-toast-card,
+.theme-cyber-studio .imagex-toast-pill {
+  --toast-bg: color-mix(in srgb, #161230 93%, transparent);
+  --toast-shadow: 0 18px 42px -12px rgba(8, 6, 20, 0.7);
+}
+
+.theme-hub-violet .imagex-toast-card,
+.theme-hub-violet .imagex-toast-pill {
+  --toast-bg: color-mix(in srgb, #211a2a 93%, transparent);
+  --toast-shadow: 0 18px 42px -12px rgba(12, 10, 19, 0.7);
+}
+
+.theme-clean-light .imagex-toast-card,
+.theme-clean-light .imagex-toast-pill {
+  --toast-bg: color-mix(in srgb, #ffffff 95%, transparent);
+  --toast-border: color-mix(in srgb, var(--toast-accent) 28%, rgba(15, 23, 42, 0.14));
+  --toast-shadow: 0 14px 34px -10px rgba(15, 23, 42, 0.16);
+  --toast-accent-text: #1d4ed8;
+  --toast-chip-bg: color-mix(in srgb, var(--toast-accent) 11%, transparent);
+  --toast-chip-border: color-mix(in srgb, var(--toast-accent) 30%, transparent);
+}
+
+.theme-clean-light .imagex-toast-card[data-tone='success'],
+.theme-clean-light .imagex-toast-pill[data-tone='success'] {
+  --toast-accent: #047857;
+  --toast-accent-text: #047857;
+}
+
+.theme-clean-light .imagex-toast-card[data-tone='warning'],
+.theme-clean-light .imagex-toast-pill[data-tone='warning'] {
+  --toast-accent: #b45309;
+  --toast-accent-text: #b45309;
+}
+
+.theme-clean-light .imagex-toast-card[data-tone='error'],
+.theme-clean-light .imagex-toast-pill[data-tone='error'] {
+  --toast-accent: #be123c;
+  --toast-accent-text: #be123c;
+}
+
+@media (pointer: coarse) {
+  .imagex-toast-touch-target {
+    position: relative;
+  }
+  .imagex-toast-touch-target::after {
+    content: '';
+    position: absolute;
+    inset: -10px;
+  }
+}
+
+@keyframes imagexToastPillScale {
+  0% { transform: translate3d(0, -6px, 0) scale(0.92); }
+  100% { transform: translate3d(0, 0, 0) scale(1); }
+}
+
+@keyframes imagexToastPillFade {
+  0% { opacity: 0; }
+  100% { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .imagex-toast-pill-in {
+    animation:
+      imagexToastPillScale 0.28s cubic-bezier(0.34, 1.56, 0.64, 1) both,
+      imagexToastPillFade 0.16s ease-out both;
+    will-change: transform, opacity;
   }
 }
 

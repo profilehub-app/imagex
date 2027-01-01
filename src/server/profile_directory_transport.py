@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import collections
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 import ipaddress
@@ -9,6 +10,7 @@ import logging
 import random
 import socket
 import ssl
+import threading
 import time
 from typing import AsyncIterator, Literal
 import weakref
@@ -44,14 +46,20 @@ _RETRYABLE_FETCH_CODES = frozenset({
     "directory_upstream_error",
     "directory_dns_unavailable",
 })
+_failed_ips_lock = threading.Lock()
 _failed_ips: dict[tuple[str, int], float] = {}
-_inflight_source_reads: dict[tuple[int, str, str], "_SharedRead"] = {}
+_inflight_reads_lock = threading.Lock()
+_inflight_source_reads: weakref.WeakKeyDictionary[
+    asyncio.AbstractEventLoop, dict[tuple[str, str], "_SharedRead"]
+] = weakref.WeakKeyDictionary()
 
 
 def clear_source_html_cache() -> None:
     """Drop in-flight shared source reads and failed-IP demotion entries (for tests)."""
-    _inflight_source_reads.clear()
-    _failed_ips.clear()
+    with _inflight_reads_lock:
+        _inflight_source_reads.clear()
+    with _failed_ips_lock:
+        _failed_ips.clear()
 
 
 def _default_public_ssl_context() -> ssl.SSLContext:
@@ -65,28 +73,39 @@ def _default_public_ssl_context() -> ssl.SSLContext:
 
 def _mark_ip_failed(address: str, port: int) -> None:
     now = time.monotonic()
-    for key, exp in list(_failed_ips.items()):
-        if exp <= now:
-            _failed_ips.pop(key, None)
-    _failed_ips[(address, port)] = now + _FAILED_IP_TTL_SECONDS
+    with _failed_ips_lock:
+        for key, exp in list(_failed_ips.items()):
+            if exp <= now:
+                _failed_ips.pop(key, None)
+        _failed_ips[(address, port)] = now + _FAILED_IP_TTL_SECONDS
 
 
 def _clear_ip_failed(address: str, port: int) -> None:
-    _failed_ips.pop((address, port), None)
+    with _failed_ips_lock:
+        _failed_ips.pop((address, port), None)
 
 
 def _order_addresses_healthy_first(addresses: list[str], port: int) -> list[str]:
     now = time.monotonic()
     healthy: list[str] = []
     demoted: list[str] = []
+    expired_keys: list[tuple[str, int]] = []
+    with _failed_ips_lock:
+        failed_snapshot = dict(_failed_ips)
     for addr in addresses:
-        exp = _failed_ips.get((addr, port))
+        exp = failed_snapshot.get((addr, port))
         if exp and exp > now:
             demoted.append(addr)
         else:
             if exp is not None:
-                _failed_ips.pop((addr, port), None)
+                expired_keys.append((addr, port))
             healthy.append(addr)
+    if expired_keys:
+        with _failed_ips_lock:
+            for key in expired_keys:
+                exp_now = _failed_ips.get(key)
+                if exp_now is not None and exp_now <= now:
+                    _failed_ips.pop(key, None)
     return healthy + demoted
 
 
@@ -371,45 +390,55 @@ class _HostGateState:
     high_inflight: int = 0
     low_inflight: int = 0
     high_cooldown_until: float = 0.0
-    changed: asyncio.Event = field(default_factory=asyncio.Event)
+    waiters: collections.deque[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = field(
+        default_factory=collections.deque
+    )
 
 
 class HostPriorityGate:
-    """Per-event-loop, host-scoped HIGH/LOW priority gate (100% cancel-safe release)."""
+    """Cross-loop, thread-safe, host-scoped HIGH/LOW priority gate (100% cancel-safe release)."""
 
     def __init__(self, *, cooldown_seconds: float = _HIGH_COOLDOWN_SECONDS) -> None:
         self._cooldown_seconds = float(cooldown_seconds)
-        self._loops: weakref.WeakKeyDictionary[
-            asyncio.AbstractEventLoop, dict[str, _HostGateState]
-        ] = weakref.WeakKeyDictionary()
+        self._lock = threading.Lock()  # Leaf lock: never I/O, never logging, never nested locks.
+        self._hosts: dict[str, _HostGateState] = {}
 
-    def _state(self, host_or_url: str) -> _HostGateState:
-        loop = asyncio.get_running_loop()
+    def _get_state_locked(self, host_or_url: str) -> _HostGateState:
         host = _normalize_host(host_or_url)
-        hosts = self._loops.get(loop)
-        if hosts is None:
-            hosts = {}
-            self._loops[loop] = hosts
-        state = hosts.get(host)
+        state = self._hosts.get(host)
         if state is None:
             state = _HostGateState()
-            hosts[host] = state
+            self._hosts[host] = state
         return state
+
+    def _notify_waiters_locked(self, state: _HostGateState, *, max_wake: int = 1) -> None:
+        woken = 0
+        while woken < max_wake and state.waiters:
+            waiter_loop, ev = state.waiters.popleft()
+            if waiter_loop.is_closed():
+                continue
+            try:
+                waiter_loop.call_soon_threadsafe(ev.set)
+                woken += 1
+            except RuntimeError:
+                continue
 
     @asynccontextmanager
     async def high(self, host_or_url: str) -> AsyncIterator[None]:
-        state = self._state(host_or_url)
-        state.high_inflight += 1
+        with self._lock:
+            state = self._get_state_locked(host_or_url)
+            state.high_inflight += 1
         try:
             yield
         finally:
             # Synchronous release: zero await, immune to CancelledError
-            state.high_inflight = max(0, state.high_inflight - 1)
-            state.high_cooldown_until = max(
-                state.high_cooldown_until,
-                time.monotonic() + self._cooldown_seconds,
-            )
-            state.changed.set()
+            with self._lock:
+                state.high_inflight = max(0, state.high_inflight - 1)
+                cooldown_end = time.monotonic() + self._cooldown_seconds
+                if cooldown_end > state.high_cooldown_until:
+                    state.high_cooldown_until = cooldown_end
+                if state.high_inflight == 0:
+                    self._notify_waiters_locked(state, max_wake=1)
 
     @asynccontextmanager
     async def low(
@@ -418,12 +447,15 @@ class HostPriorityGate:
         *,
         max_wait: float = _LOW_DEFAULT_MAX_WAIT_SECONDS,
     ) -> AsyncIterator[bool]:
-        state = self._state(host_or_url)
+        running_loop = asyncio.get_running_loop()
         deadline = time.monotonic() + max(0.0, float(max_wait))
         acquired = False
-        try:
-            while True:
-                state.changed.clear()
+        state: _HostGateState | None = None
+        requeue_front = False
+
+        while True:
+            with self._lock:
+                state = self._get_state_locked(host_or_url)
                 now = time.monotonic()
                 cooldown_left = state.high_cooldown_until - now
                 if state.high_inflight == 0 and state.low_inflight == 0 and cooldown_left <= 0:
@@ -432,24 +464,51 @@ class HostPriorityGate:
                     break
                 remaining = deadline - now
                 if remaining <= 0:
-                    yield False
-                    return
+                    if state.high_inflight == 0 and state.low_inflight == 0:
+                        self._notify_waiters_locked(state, max_wake=1)
+                    break
+                ev = asyncio.Event()
+                waiter = (running_loop, ev)
+                if requeue_front:
+                    state.waiters.appendleft(waiter)
+                else:
+                    state.waiters.append(waiter)
                 wait_for_sec = (
                     remaining
                     if (state.high_inflight > 0 or state.low_inflight > 0)
                     else min(cooldown_left, remaining)
                 )
-                try:
-                    await asyncio.wait_for(state.changed.wait(), timeout=max(0.005, wait_for_sec))
-                except (TimeoutError, asyncio.TimeoutError):
-                    if time.monotonic() >= deadline:
-                        yield False
-                        return
+
+            cancelled = False
+            woken_by_signal = False
+            try:
+                await asyncio.wait_for(ev.wait(), timeout=max(0.005, wait_for_sec))
+                woken_by_signal = True
+            except (TimeoutError, asyncio.TimeoutError):
+                pass
+            except asyncio.CancelledError:
+                cancelled = True
+                raise
+            finally:
+                with self._lock:
+                    try:
+                        state.waiters.remove(waiter)
+                    except ValueError:
+                        pass
+                    if cancelled and state.high_inflight == 0 and state.low_inflight == 0:
+                        self._notify_waiters_locked(state, max_wake=1)
+            requeue_front = woken_by_signal
+
+        if not acquired:
+            yield False
+            return
+
+        try:
             yield True
         finally:
-            if acquired:
+            with self._lock:
                 state.low_inflight = max(0, state.low_inflight - 1)
-                state.changed.set()
+                self._notify_waiters_locked(state, max_wake=1)
 
 
 host_priority_gate = HostPriorityGate()
@@ -525,21 +584,33 @@ async def fetch_source_html_shared(adapter: DirectoryAdapter, url: str, *, kind:
     """Coalesce concurrent in-flight reads of the same source URL and retry once on transient errors."""
     loop = asyncio.get_running_loop()
     source_id = getattr(adapter, "site", None) or getattr(adapter, "adapter_id", "") or type(adapter).__name__
-    key = (id(loop), str(source_id), f"{kind or 'default'}:{url}")
-    shared = _inflight_source_reads.get(key)
-    if shared is None or shared.task.done():
-        shared = _SharedRead(asyncio.create_task(_fetch_with_transient_retry(adapter, url, kind=kind)))
-        _inflight_source_reads[key] = shared
-    shared.readers += 1
+    key = (str(source_id), f"{kind or 'default'}:{url}")
+    with _inflight_reads_lock:
+        loop_bucket = _inflight_source_reads.get(loop)
+        if loop_bucket is None:
+            loop_bucket = {}
+            _inflight_source_reads[loop] = loop_bucket
+        shared = loop_bucket.get(key)
+        if shared is None or shared.task.done():
+            shared = _SharedRead(asyncio.create_task(_fetch_with_transient_retry(adapter, url, kind=kind)))
+            loop_bucket[key] = shared
+        shared.readers += 1
     try:
         return await asyncio.shield(shared.task)
     finally:
-        shared.readers -= 1
-        if shared.readers <= 0:
-            if not shared.task.done():
-                shared.task.cancel()
-            if _inflight_source_reads.get(key) is shared:
-                _inflight_source_reads.pop(key, None)
+        should_cancel = False
+        with _inflight_reads_lock:
+            shared.readers -= 1
+            if shared.readers <= 0:
+                if not shared.task.done():
+                    should_cancel = True
+                current_bucket = _inflight_source_reads.get(loop)
+                if current_bucket is not None and current_bucket.get(key) is shared:
+                    current_bucket.pop(key, None)
+                    if not current_bucket:
+                        _inflight_source_reads.pop(loop, None)
+        if should_cancel:
+            shared.task.cancel()
 
 
 async def fetch_profile_metadata_html(adapter: DirectoryAdapter, requested_url: str) -> tuple[str, str]:

@@ -11,6 +11,14 @@
 
 import { MusicLikeButton } from './MusicActionButton';
 import { MusicSafeImage } from './MusicSafeImage';
+import { MusicArtistLinks } from './MusicArtistLinks';
+import {
+  buildArtistRouteFromCredit,
+  findSavedArtistForCredit,
+  navigateToMusicArtist,
+  resolveEntryArtistCredits,
+} from '../../../../services/musicArtistLinks';
+import { selectIsMusicLockedBySafeMode, useContentSafetyStore } from '../../../../store/useContentSafetyStore';
 import React, { useMemo } from 'react';
 import { Check, Disc3, ListMusic, Plus, UserRound, X } from 'lucide-react';
 import type { MusicRouteState } from '../../../../types/musicHub';
@@ -52,12 +60,15 @@ export const MusicContextPanel: React.FC<MusicContextPanelProps> = ({
   const savedArtists = useMusicStore((s) => s.savedArtists);
   const toggleLike = useMusicStore((s) => s.toggleLike);
   const toggleFollowArtist = useMusicStore((s) => s.toggleFollowArtist);
+  const safeModeLocked = useContentSafetyStore(selectIsMusicLockedBySafeMode);
 
   const rec = currentEntry?.recording_id ? recordings[currentEntry.recording_id] : null;
-  const primaryArtistName =
-    rec?.track_artists[0] ||
-    (currentEntry?.artist_display ? currentEntry.artist_display.split(/,\s*/)[0] : '') ||
-    '';
+  const resolvedEntryCredits = useMemo(
+    () => resolveEntryArtistCredits(currentEntry, recordings, savedArtists),
+    [currentEntry, recordings, savedArtists],
+  );
+  const primaryArtistCredit = resolvedEntryCredits.main[0] || resolvedEntryCredits.all[0] || null;
+  const primaryArtistName = primaryArtistCredit?.name || '';
 
   const artistReleases = useMemo(() => {
     if (!primaryArtistName) return [];
@@ -78,9 +89,22 @@ export const MusicContextPanel: React.FC<MusicContextPanelProps> = ({
 
   const recId = currentEntry.recording_id;
   const isLiked = Boolean(recId && likedTracks[recId]);
-  const artistKey = primaryArtistName ? `device:${primaryArtistName.toLowerCase()}` : '';
-  const isFollowing = Boolean(artistKey && savedArtists[artistKey]);
+  const savedArtist = primaryArtistCredit
+    ? findSavedArtistForCredit(savedArtists, primaryArtistCredit)
+    : undefined;
+  const artistKey =
+    savedArtist?.artist_key ||
+    (primaryArtistCredit?.artist
+      ? `${primaryArtistCredit.artist.provider}:${primaryArtistCredit.artist.id}`
+      : primaryArtistName
+        ? `device:${primaryArtistName}`
+        : '');
+  const isFollowing = Boolean(savedArtist || (artistKey && savedArtists[artistKey]));
   const nextUp = userQueue[0] || contextQueue[0] || null;
+  const nextUpCredits = nextUp
+    ? resolveEntryArtistCredits(nextUp, recordings, savedArtists).all
+    : [];
+  const contextArtistDisabled = safeModeLocked || currentEntry.kind !== 'song';
 
   const handleOpenOrigin = () => {
     if (!contextSource) return;
@@ -158,9 +182,15 @@ export const MusicContextPanel: React.FC<MusicContextPanelProps> = ({
                   ? `${currentEntry.title} (${currentEntry.version_tag})`
                   : currentEntry.title}
               </p>
-              <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)] truncate">
-                {currentEntry.artist_display}
-              </p>
+              <MusicArtistLinks
+                credits={resolvedEntryCredits.all}
+                fallbackText={currentEntry.artist_display}
+                mode="inline"
+                disabled={contextArtistDisabled}
+                className="text-xs text-[var(--tl-text-secondary,#94a3b8)]"
+                closeOverlays={false}
+                onNavigate={onNavigate}
+              />
             </div>
             {recId && currentEntry.kind === 'song' && (
               <MusicLikeButton
@@ -189,11 +219,11 @@ export const MusicContextPanel: React.FC<MusicContextPanelProps> = ({
                 onClick={() =>
                   void toggleFollowArtist({
                     artist_key: artistKey,
-                    ref: null,
+                    ref: primaryArtistCredit?.artist ?? savedArtist?.ref ?? null,
                     name: primaryArtistName,
-                    art: null,
-                    notify_releases: false,
-                    followed_at: Date.now(),
+                    art: savedArtist?.art ?? null,
+                    notify_releases: savedArtist?.notify_releases ?? false,
+                    followed_at: savedArtist?.followed_at ?? Date.now(),
                   })
                 }
                 aria-pressed={isFollowing}
@@ -209,13 +239,38 @@ export const MusicContextPanel: React.FC<MusicContextPanelProps> = ({
             </div>
 
             <div className="flex items-center gap-2.5">
-              <div className="w-10 h-10 rounded-full bg-[var(--tl-bg,#0b0f19)] flex items-center justify-center shrink-0">
-                <UserRound size={18} className="text-[var(--tl-text-secondary,#94a3b8)]" />
+              <div className="w-10 h-10 rounded-full overflow-hidden bg-[var(--tl-bg,#0b0f19)] flex items-center justify-center shrink-0">
+                <MusicSafeImage
+                  src={savedArtist?.art?.path ?? null}
+                  alt={primaryArtistName}
+                  className="w-full h-full object-cover"
+                  fallback={<UserRound size={18} className="text-[var(--tl-text-secondary,#94a3b8)]" />}
+                />
               </div>
               <div className="min-w-0">
-                <p className="text-sm font-bold text-[var(--tl-text-primary,#f1f5f9)] truncate">
-                  {primaryArtistName}
-                </p>
+                {primaryArtistCredit && !contextArtistDisabled ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = buildArtistRouteFromCredit(primaryArtistCredit, { savedArtists });
+                      if (target) {
+                        navigateToMusicArtist(primaryArtistCredit, {
+                          savedArtists,
+                          closeOverlays: false,
+                          onNavigate,
+                        });
+                      }
+                    }}
+                    aria-label={pt.goToArtistNamed.replace('{artist}', primaryArtistName)}
+                    className="music-artist-link block max-w-full text-left text-sm font-bold text-[var(--tl-text-primary,#f1f5f9)] truncate leading-normal"
+                  >
+                    {primaryArtistName}
+                  </button>
+                ) : (
+                  <p className="text-sm font-bold text-[var(--tl-text-primary,#f1f5f9)] truncate">
+                    {primaryArtistName}
+                  </p>
+                )}
                 <p className="text-[11px] text-[var(--tl-text-secondary,#94a3b8)]">
                   {artistReleases.length > 0
                     ? pt.confirmedReleasesCount.replace('{count}', String(artistReleases.length))
@@ -275,17 +330,51 @@ export const MusicContextPanel: React.FC<MusicContextPanelProps> = ({
             {pt.creditsCard}
           </h3>
           <div className="space-y-1.5 text-xs">
-            {(rec?.track_artists.length ? rec.track_artists : [primaryArtistName]).filter(Boolean).map((name) => (
-              <div key={name} className="flex items-center justify-between gap-2">
-                <span className="font-semibold text-[var(--tl-text-primary,#f1f5f9)] truncate">{name}</span>
+            {(resolvedEntryCredits.main.length > 0 ? resolvedEntryCredits.main : resolvedEntryCredits.all).map((credit) => (
+              <div key={`main:${credit.name}`} className="flex items-center justify-between gap-2">
+                {contextArtistDisabled ? (
+                  <span className="font-semibold text-[var(--tl-text-primary,#f1f5f9)] truncate">{credit.name}</span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      navigateToMusicArtist(credit, {
+                        savedArtists,
+                        closeOverlays: false,
+                        onNavigate,
+                      })
+                    }
+                    aria-label={pt.goToArtistNamed.replace('{artist}', credit.name)}
+                    className="music-artist-link text-left font-semibold text-[var(--tl-text-primary,#f1f5f9)] truncate leading-normal"
+                  >
+                    {credit.name}
+                  </button>
+                )}
                 <span className="text-[11px] text-[var(--tl-text-secondary,#94a3b8)] shrink-0">
                   {pt.roleMainArtist}
                 </span>
               </div>
             ))}
-            {rec?.featuring_artists.map((feat) => (
-              <div key={feat} className="flex items-center justify-between gap-2">
-                <span className="font-semibold text-[var(--tl-text-primary,#f1f5f9)] truncate">{feat}</span>
+            {resolvedEntryCredits.featuring.map((credit) => (
+              <div key={`feat:${credit.name}`} className="flex items-center justify-between gap-2">
+                {contextArtistDisabled ? (
+                  <span className="font-semibold text-[var(--tl-text-primary,#f1f5f9)] truncate">{credit.name}</span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      navigateToMusicArtist(credit, {
+                        savedArtists,
+                        closeOverlays: false,
+                        onNavigate,
+                      })
+                    }
+                    aria-label={pt.goToArtistNamed.replace('{artist}', credit.name)}
+                    className="music-artist-link text-left font-semibold text-[var(--tl-text-primary,#f1f5f9)] truncate leading-normal"
+                  >
+                    {credit.name}
+                  </button>
+                )}
                 <span className="text-[11px] text-[var(--tl-text-secondary,#94a3b8)] shrink-0">
                   {pt.roleFeaturing}
                 </span>
@@ -327,9 +416,15 @@ export const MusicContextPanel: React.FC<MusicContextPanelProps> = ({
                 <p className="text-xs font-bold text-[var(--tl-text-primary,#f1f5f9)] truncate">
                   {nextUp.title}
                 </p>
-                <p className="text-[11px] text-[var(--tl-text-secondary,#94a3b8)] truncate">
-                  {nextUp.artist_display}
-                </p>
+                <MusicArtistLinks
+                  credits={nextUpCredits}
+                  fallbackText={nextUp.artist_display}
+                  mode="inline"
+                  disabled={safeModeLocked || nextUp.kind !== 'song'}
+                  className="text-[11px] text-[var(--tl-text-secondary,#94a3b8)]"
+                  closeOverlays={false}
+                  onNavigate={onNavigate}
+                />
               </div>
             </div>
           ) : (

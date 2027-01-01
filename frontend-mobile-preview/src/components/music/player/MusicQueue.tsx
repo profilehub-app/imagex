@@ -11,6 +11,12 @@ import { MusicActionButton } from '../hub/parts/MusicActionButton';
 import { MusicToggleSwitch } from '../hub/parts/MusicToggleSwitch';
 import { MusicSafeImage } from '../hub/parts/MusicSafeImage';
 import { MusicTrackSwipeRow } from '../hub/parts/MusicTrackSwipeRow';
+import { MusicArtistLinks } from '../hub/parts/MusicArtistLinks';
+import { MusicArtistPickerSheet } from '../hub/parts/MusicArtistPickerSheet';
+import {
+  resolveEntryArtistCredits,
+  type ArtistCreditItem,
+} from '../../../services/musicArtistLinks';
 import React, { useState } from 'react';
 import {
   Disc3,
@@ -92,9 +98,17 @@ export const MusicQueue: React.FC<MusicQueueProps> = ({ onShowUndoToast, onSaved
 
   const createPlaylist = useMusicStore((s) => s.createPlaylist);
   const addToPlaylist = useMusicStore((s) => s.addToPlaylist);
+  const recordings = useMusicStore((s) => s.recordings);
+  const savedArtists = useMusicStore((s) => s.savedArtists);
+  const safeModeLocked = useContentSafetyStore(selectIsMusicLockedBySafeMode);
 
   const [tab, setTab] = useState<'queue' | 'history'>('queue');
   const [savingPlaylist, setSavingPlaylist] = useState(false);
+  const [pickerArtists, setPickerArtists] = useState<ArtistCreditItem[] | null>(null);
+
+  React.useEffect(() => {
+    if (safeModeLocked) setPickerArtists(null);
+  }, [safeModeLocked]);
 
   const handleClearUserQueue = () => {
     const prev = clearUserQueue();
@@ -146,49 +160,78 @@ export const MusicQueue: React.FC<MusicQueueProps> = ({ onShowUndoToast, onSaved
     entry: MusicQueueEntry,
     layer: 'user' | 'context' | 'autoplay' | 'history',
     onClick: () => void,
-  ) => (
-    <MusicTrackSwipeRow
-      key={entry.entry_id}
-      disabled={layer === 'history'}
-      leftActionKind="remove"
-      onSwipeLeft={layer !== 'history' ? () => handleRemoveItem(layer, entry) : undefined}
-    >
-      <div
-        className="flex items-center gap-2.5 px-2.5 py-2 rounded-xl hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))] group transition-colors"
+  ) => {
+    const rowTitle = entry.version_tag ? `${entry.title} (${entry.version_tag})` : entry.title;
+    const entryCredits = resolveEntryArtistCredits(entry, recordings, savedArtists).all;
+    return (
+      <MusicTrackSwipeRow
+        key={entry.entry_id}
+        disabled={layer === 'history'}
+        leftActionKind="remove"
+        onSwipeLeft={layer !== 'history' ? () => handleRemoveItem(layer, entry) : undefined}
       >
-        <button type="button" onClick={onClick} className="flex-1 min-w-0 flex items-center gap-2.5 text-left">
-          <div className="w-10 h-10 rounded-lg overflow-hidden shrink-0 bg-[var(--tl-bg,#0b0f19)] flex items-center justify-center">
-            <MusicQueueCover entry={entry} />
+        <div
+          className="flex items-center gap-2.5 px-2.5 py-2 rounded-xl hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))] group transition-colors"
+        >
+          <div className="flex-1 min-w-0 flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={onClick}
+              aria-label={rowTitle}
+              className="w-10 h-10 rounded-lg overflow-hidden shrink-0 bg-[var(--tl-bg,#0b0f19)] flex items-center justify-center"
+            >
+              <MusicQueueCover entry={entry} />
+            </button>
+            <div className="min-w-0 flex-1">
+              <button
+                type="button"
+                onClick={onClick}
+                className="block w-full text-left text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)] truncate leading-normal"
+              >
+                {rowTitle}
+              </button>
+              <MusicArtistLinks
+                credits={entryCredits}
+                fallbackText={entry.artist_display}
+                mode="compact-row"
+                disabled={safeModeLocked || entry.kind !== 'song'}
+                className="text-xs text-[var(--tl-text-secondary,#94a3b8)]"
+                trailingSuffix={
+                  entry.added_by_name ? (
+                    <span className="shrink-0 whitespace-pre">
+                      {` · ${entry.added_by_name}`}
+                    </span>
+                  ) : undefined
+                }
+                onOpenPicker={setPickerArtists}
+              />
+            </div>
+            {entry.duration_ms ? (
+              <button
+                type="button"
+                onClick={onClick}
+                aria-label={rowTitle}
+                className="text-xs font-mono tabular-nums text-[var(--tl-text-secondary,#94a3b8)] shrink-0"
+              >
+                {formatMusicClock(entry.duration_ms / 1000)}
+              </button>
+            ) : null}
           </div>
-          <div className="min-w-0 flex-1">
-            <p className="text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)] truncate">
-              {entry.version_tag ? `${entry.title} (${entry.version_tag})` : entry.title}
-            </p>
-            <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)] truncate">
-              {entry.artist_display}
-              {entry.added_by_name ? ` · ${entry.added_by_name}` : ''}
-            </p>
-          </div>
-          {entry.duration_ms ? (
-            <span className="text-xs font-mono tabular-nums text-[var(--tl-text-secondary,#94a3b8)] shrink-0">
-              {formatMusicClock(entry.duration_ms / 1000)}
-            </span>
-          ) : null}
-        </button>
 
-        {layer !== 'history' && (
-          <button
-            type="button"
-            onClick={() => handleRemoveItem(layer, entry)}
-            aria-label={t.close}
-            className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-rose-400 opacity-70 group-hover:opacity-100"
-          >
-            <X size={14} />
-          </button>
-        )}
-      </div>
-    </MusicTrackSwipeRow>
-  );
+          {layer !== 'history' && (
+            <button
+              type="button"
+              onClick={() => handleRemoveItem(layer, entry)}
+              aria-label={t.close}
+              className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-rose-400 opacity-70 group-hover:opacity-100"
+            >
+              <X size={14} />
+            </button>
+          )}
+        </div>
+      </MusicTrackSwipeRow>
+    );
+  };
 
   return (
     <div className="space-y-4">
@@ -260,9 +303,14 @@ export const MusicQueue: React.FC<MusicQueueProps> = ({ onShowUndoToast, onSaved
                       ? `${currentEntry.title} (${currentEntry.version_tag})`
                       : currentEntry.title}
                   </p>
-                  <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)] truncate">
-                    {currentEntry.artist_display}
-                  </p>
+                  <MusicArtistLinks
+                    credits={resolveEntryArtistCredits(currentEntry, recordings, savedArtists).all}
+                    fallbackText={currentEntry.artist_display}
+                    mode="compact-row"
+                    disabled={safeModeLocked || currentEntry.kind !== 'song'}
+                    className="text-xs text-[var(--tl-text-secondary,#94a3b8)]"
+                    onOpenPicker={setPickerArtists}
+                  />
                 </div>
               </div>
             </section>
@@ -352,6 +400,11 @@ export const MusicQueue: React.FC<MusicQueueProps> = ({ onShowUndoToast, onSaved
           )}
         </div>
       )}
+
+      <MusicArtistPickerSheet
+        artists={safeModeLocked ? null : pickerArtists}
+        onClose={() => setPickerArtists(null)}
+      />
     </div>
   );
 };

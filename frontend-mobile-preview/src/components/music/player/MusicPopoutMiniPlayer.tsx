@@ -10,6 +10,11 @@
 
 import { MusicPlayButton, MusicLikeButton } from '../hub/parts/MusicActionButton';
 import { MusicSafeImage } from '../hub/parts/MusicSafeImage';
+import { MusicArtistLinks } from '../hub/parts/MusicArtistLinks';
+import {
+  parseArtistDisplayFallback,
+  resolveEntryArtistCredits,
+} from '../../../services/musicArtistLinks';
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -98,6 +103,7 @@ export const MusicPopoutMiniPlayer: React.FC = () => {
 
   const likedTracks = useMusicStore((s) => s.likedTracks);
   const recordings = useMusicStore((s) => s.recordings);
+  const savedArtists = useMusicStore((s) => s.savedArtists);
   const toggleLike = useMusicStore((s) => s.toggleLike);
 
   const [pipContainer, setPipContainer] = useState<HTMLElement | null>(null);
@@ -215,6 +221,13 @@ export const MusicPopoutMiniPlayer: React.FC = () => {
   const displayArtist = isRemote
     ? controlledDevice?.current_artist || remoteLabel
     : currentEntry!.artist_display;
+  const isSpoken = !isRemote && Boolean(currentEntry && (currentEntry.kind === 'episode' || currentEntry.kind === 'chapter'));
+  const pipArtistCredits = isRemote
+    ? (controlledDevice?.current_title && controlledDevice.current_artist
+        ? parseArtistDisplayFallback(controlledDevice.current_artist).all
+        : [])
+    : resolveEntryArtistCredits(currentEntry, recordings, savedArtists).all;
+  const pipArtistDisabled = safeModeEnabled || isSpoken || (isRemote && !controlledDevice?.current_title);
   const effectiveDurationSec = isRemote ? (controlledDevice?.duration_sec ?? null) : durationSec;
   const effectiveTimeSec = isRemote
     ? resolveRemoteProgressSec(controlledDevice, remoteNowMs)
@@ -240,9 +253,14 @@ export const MusicPopoutMiniPlayer: React.FC = () => {
         </div>
         <div className="min-w-0 flex-1">
           <p className="text-sm font-bold truncate">{displayTitle}</p>
-          <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)] truncate">
-            {displayArtist}
-          </p>
+          <MusicArtistLinks
+            credits={pipArtistCredits}
+            fallbackText={displayArtist}
+            mode="inline"
+            disabled={pipArtistDisabled}
+            className="text-xs text-[var(--tl-text-secondary,#94a3b8)]"
+            onBeforeNavigate={() => window.focus()}
+          />
           <div className="flex items-center gap-2 mt-1">
             <button
               type="button"
@@ -319,11 +337,23 @@ export const MusicPopoutMiniPlayer: React.FC = () => {
           <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--tl-text-secondary,#94a3b8)]">
             {pt.upNextCard}
           </p>
-          {upcoming.map((item) => (
-            <div key={item.entry_id} className="text-xs truncate text-[var(--tl-text-secondary,#cbd5e1)]">
-              <span className="font-semibold text-white">{item.title}</span> · {item.artist_display}
-            </div>
-          ))}
+          {upcoming.map((item) => {
+            const upCredits = resolveEntryArtistCredits(item, recordings, savedArtists).all;
+            return (
+              <div key={item.entry_id} className="text-xs flex items-center gap-1 min-w-0 text-[var(--tl-text-secondary,#cbd5e1)]">
+                <span className="font-semibold text-white truncate shrink">{item.title}</span>
+                <span aria-hidden="true" className="shrink-0">·</span>
+                <MusicArtistLinks
+                  credits={upCredits}
+                  fallbackText={item.artist_display}
+                  mode="inline"
+                  disabled={safeModeEnabled || item.kind !== 'song'}
+                  className="min-w-0 flex-1"
+                  onBeforeNavigate={() => window.focus()}
+                />
+              </div>
+            );
+          })}
         </div>
       )}
     </div>,
