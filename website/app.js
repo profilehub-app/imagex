@@ -177,7 +177,7 @@ function renderReleaseMetadata() {
   if (headerDownload) headerDownload.href = latestReleaseInfo.downloadUrl || defaultReleasesUrl;
 
   if (versionBadge) {
-    versionBadge.textContent = latestReleaseInfo.version || 'v6.6.2';
+    versionBadge.textContent = latestReleaseInfo.version || 'v6.6.3';
   }
 
   if (metaText) {
